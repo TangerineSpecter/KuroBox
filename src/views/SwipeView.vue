@@ -64,9 +64,15 @@ function handleToggleMark() {
   runAnimated("anim-up", () => cleanup.swipeToggleMarkCurrent());
 }
 
-function handleDeleteDirect() {
+async function handleDeleteDirect() {
   if (!currentAsset.value) return;
-  runAnimated("anim-down", () => cleanup.swipeDeleteCurrentDirect());
+  const deleted = await cleanup.swipeDeleteCurrentDirect();
+  if (deleted) {
+    animClass.value = "anim-down";
+    setTimeout(() => {
+      animClass.value = "";
+    }, 150);
+  }
 }
 
 function openSwipeLightbox() {

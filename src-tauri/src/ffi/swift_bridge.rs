@@ -371,6 +371,8 @@ pub fn delete_photokit_assets(local_ids: &[String]) -> Result<(), String> {
     let rc = unsafe { mac_delete_photokit_assets(c_json.as_ptr()) };
     if rc == 0 {
         Ok(())
+    } else if rc == -11 {
+        Err("USER_CANCELLED".into())
     } else if rc == -10 {
         Err("无系统“照片”删除权限".into())
     } else {

@@ -2,7 +2,6 @@ import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { useLibraryStore } from "@/stores/library";
 import type { CategoryKey, MediaAssetDto } from "@/types/media";
-import { formatBytes } from "@/utils/format";
 
 export const CATEGORY_META: Record<
   CategoryKey,
@@ -137,8 +136,13 @@ export const useCleanupStore = defineStore("cleanup", () => {
     const targets = selectedItems.value;
     if (targets.length === 0) return;
 
-    await library.cleanAssets(targets, currentCategory.value);
-    const removedSet = new Set(targets.map((t) => t.id));
+    const res = await library.cleanAssets(targets, currentCategory.value);
+    if (res.deletedCount === 0) return;
+
+    const failedSet = new Set(res.failedIds);
+    const removedSet = new Set(
+      targets.filter((t) => !failedSet.has(t.id)).map((t) => t.id)
+    );
     swipeDeck.value = swipeDeck.value.filter((p) => !removedSet.has(p.id));
     swipeMarkedIds.value = swipeMarkedIds.value.filter((id) => !removedSet.has(id));
     closeModal();
@@ -236,33 +240,38 @@ export const useCleanupStore = defineStore("cleanup", () => {
     library.showToast("已清空所有待删标记");
   }
 
-  async function swipeDeleteCurrentDirect() {
+  async function swipeDeleteCurrentDirect(): Promise<boolean> {
     const cur = currentSwipeAsset.value;
-    if (!cur) return;
+    if (!cur) return false;
     const library = useLibraryStore();
-    await library.cleanAssets([cur], "swipe");
+    const res = await library.cleanAssets([cur], "swipe");
+    if (res.deletedCount === 0 || res.failedIds.includes(cur.id)) {
+      return false;
+    }
     swipeDeck.value = swipeDeck.value.filter((p) => p.id !== cur.id);
     swipeMarkedIds.value = swipeMarkedIds.value.filter((id) => id !== cur.id);
     if (swipeIndex.value >= swipeDeck.value.length) {
       swipeIndex.value = Math.max(0, swipeDeck.value.length - 1);
     }
+    return true;
   }
 
   async function finishSwipeMarkedCleanup() {
     const targets = markedSwipeAssets.value;
     if (targets.length === 0) return;
     const library = useLibraryStore();
-    const totalBytes = markedSwipeBytes.value;
-    await library.cleanAssets(targets, "swipe");
-    const removedSet = new Set(targets.map((t) => t.id));
+    const res = await library.cleanAssets(targets, "swipe");
+    if (res.deletedCount === 0) return;
+
+    const failedSet = new Set(res.failedIds);
+    const removedSet = new Set(
+      targets.filter((t) => !failedSet.has(t.id)).map((t) => t.id)
+    );
     swipeDeck.value = swipeDeck.value.filter((p) => !removedSet.has(p.id));
-    swipeMarkedIds.value = [];
+    swipeMarkedIds.value = swipeMarkedIds.value.filter((id) => !removedSet.has(id));
     swipeIndex.value = Math.min(
       swipeIndex.value,
       Math.max(0, swipeDeck.value.length - 1)
-    );
-    library.showToast(
-      `完成整理！已清理 ${targets.length} 张照片，释放 ${formatBytes(totalBytes)}`
     );
   }
 

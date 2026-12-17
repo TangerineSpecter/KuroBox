@@ -114,8 +114,17 @@ async function handleCleanUtility(targets: MediaAssetDto[], category: string) {
 
 async function handleCleanGallerySelected() {
   if (gallerySelectedItems.value.length === 0) return;
-  await library.cleanAssets(gallerySelectedItems.value, "all");
-  gallerySelectedIds.value = new Set();
+  const targets = gallerySelectedItems.value;
+  const res = await library.cleanAssets(targets, "all");
+  if (res.deletedCount === 0) return;
+  const failedSet = new Set(res.failedIds);
+  const next = new Set(gallerySelectedIds.value);
+  for (const t of targets) {
+    if (!failedSet.has(t.id)) {
+      next.delete(t.id);
+    }
+  }
+  gallerySelectedIds.value = next;
 }
 </script>
 

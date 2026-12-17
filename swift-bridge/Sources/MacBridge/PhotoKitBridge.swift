@@ -405,18 +405,25 @@ public func mac_delete_photokit_assets(_ localIdsJsonPtr: UnsafePointer<CChar>?)
     guard assets.count > 0 else { return 0 }
 
     let semaphore = DispatchSemaphore(value: 0)
-    final class BoolBox: @unchecked Sendable {
-        var value = false
+    final class DeleteOutcomeBox: @unchecked Sendable {
+        var resultCode: Int32 = -3
     }
-    let successBox = BoolBox()
+    let outcomeBox = DeleteOutcomeBox()
 
     PHPhotoLibrary.shared().performChanges({
         PHAssetChangeRequest.deleteAssets(assets)
-    }) { success, _ in
-        successBox.value = success
+    }) { success, error in
+        if success {
+            outcomeBox.resultCode = 0
+        } else if let nsErr = error as NSError?,
+                  nsErr.code == PHPhotosError.userCancelled.rawValue || nsErr.code == NSUserCancelledError {
+            outcomeBox.resultCode = -11
+        } else {
+            outcomeBox.resultCode = -3
+        }
         semaphore.signal()
     }
 
     semaphore.wait()
-    return successBox.value ? 0 : -3
+    return outcomeBox.resultCode
 }

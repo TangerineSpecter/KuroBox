@@ -182,6 +182,7 @@ pub struct CleanupResult {
     pub freed_local_bytes: i64,
     pub freed_cloud_bytes: i64,
     pub failed_ids: Vec<i64>,
+    pub cancelled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

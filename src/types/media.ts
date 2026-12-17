@@ -183,6 +183,7 @@ export interface CleanupResult {
   freedLocalBytes: number;
   freedCloudBytes: number;
   failedIds: number[];
+  cancelled?: boolean;
 }
 
 export interface CleanupLogDto {

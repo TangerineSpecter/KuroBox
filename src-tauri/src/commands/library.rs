@@ -69,6 +69,7 @@ pub fn cleanup_assets(
             freed_local_bytes: 0,
             freed_cloud_bytes: 0,
             failed_ids: Vec::new(),
+            cancelled: false,
         });
     }
 
@@ -110,11 +111,17 @@ pub fn cleanup_assets(
         }
     }
 
+    let mut cancelled = false;
     if !photokit_batch.is_empty() {
         let local_ids: Vec<String> = photokit_batch.iter().map(|e| e.1.clone()).collect();
         match swift_bridge::delete_photokit_assets(&local_ids) {
             Ok(_) => succeeded.extend(photokit_batch),
-            Err(_) => failed_ids.extend(photokit_batch.into_iter().map(|e| e.0)),
+            Err(err) => {
+                if err == "USER_CANCELLED" {
+                    cancelled = true;
+                }
+                failed_ids.extend(photokit_batch.into_iter().map(|e| e.0));
+            }
         }
     }
 
@@ -137,6 +144,7 @@ pub fn cleanup_assets(
         freed_local_bytes,
         freed_cloud_bytes,
         failed_ids,
+        cancelled,
     })
 }
 
@@ -152,6 +160,7 @@ pub fn slim_live_photos(
             freed_local_bytes: 0,
             freed_cloud_bytes: 0,
             failed_ids: Vec::new(),
+            cancelled: false,
         });
     }
 
@@ -206,6 +215,7 @@ pub fn slim_live_photos(
         freed_local_bytes: freed_bytes,
         freed_cloud_bytes: 0,
         failed_ids,
+        cancelled: false,
     })
 }
 

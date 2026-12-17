@@ -531,8 +531,8 @@ export const useLibraryStore = defineStore("library", () => {
     if (!isDemoMode.value && isTauriRuntime()) {
       const ids = targets.map((t) => t.id);
       const res = await invokeCleanupAssets(ids, String(category));
-      await refreshFromBackend(true);
       if (res.deletedCount > 0) {
+        await refreshFromBackend(true);
         triggerCatHappy();
         const totalFreed = res.freedLocalBytes + res.freedCloudBytes;
         const suffix =
@@ -542,6 +542,8 @@ export const useLibraryStore = defineStore("library", () => {
         showToast(
           `已安全移入废纸篓 ${res.deletedCount} 项，释放 ${formatBytes(totalFreed)}${suffix}`
         );
+      } else if (res.cancelled) {
+        showToast("已取消删除，照片保留原处");
       } else if (res.failedIds.length > 0) {
         showToast(`有 ${res.failedIds.length} 项未能移入废纸篓，请检查文件权限`);
       }
