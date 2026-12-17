@@ -2,6 +2,7 @@
 import { computed } from "vue";
 import { CATEGORY_META, useCleanupStore } from "@/stores/cleanup";
 import { useLibraryStore } from "@/stores/library";
+import { useLightboxStore } from "@/stores/lightbox";
 import {
   formatBytes,
   formatDateTime,
@@ -11,6 +12,7 @@ import {
 
 const cleanup = useCleanupStore();
 const library = useLibraryStore();
+const lightbox = useLightboxStore();
 
 const meta = computed(() => {
   const base = CATEGORY_META[cleanup.currentCategory] || {
@@ -32,6 +34,16 @@ const allSelected = computed(
 const isLivePhotoCategory = computed(
   () => cleanup.currentCategory === "livephotos"
 );
+
+function openItemLightbox(index: number) {
+  lightbox.open({
+    title: meta.value.title,
+    entries: cleanup.modalItems.map((asset) => ({ asset })),
+    startIndex: index,
+    isSelected: (id) => cleanup.selectedIds.has(id),
+    onToggleSelect: (id) => cleanup.toggleItemSelection(id)
+  });
+}
 </script>
 
 <template>
@@ -86,7 +98,7 @@ const isLivePhotoCategory = computed(
 
           <div v-else class="flex flex-col gap-2.5">
             <div
-              v-for="item in cleanup.modalItems"
+              v-for="(item, idx) in cleanup.modalItems"
               :key="item.id"
               class="flex items-center gap-3 rounded-[14px] border px-3 py-2.5 transition"
               :class="
@@ -95,11 +107,27 @@ const isLivePhotoCategory = computed(
                   : 'border-[var(--card-border)] bg-[var(--card-light)]'
               "
             >
-              <img
-                :src="item.thumbUrl"
-                :alt="item.filename"
-                class="h-[48px] w-[58px] shrink-0 rounded-[10px] bg-[#23211C] object-cover"
-              />
+              <button
+                type="button"
+                class="group relative h-[48px] w-[58px] shrink-0 cursor-zoom-in overflow-hidden rounded-[10px] bg-[#23211C]"
+                aria-label="放大查看此图"
+                title="点击放大查看高清原图（← → 切换上下项）"
+                @click.stop="openItemLightbox(idx)"
+              >
+                <img
+                  :src="item.thumbUrl"
+                  :alt="item.filename"
+                  class="h-full w-full object-cover"
+                />
+                <span
+                  class="absolute inset-0 flex items-center justify-center bg-black/40 text-white opacity-0 transition group-hover:opacity-100"
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="11" cy="11" r="7" />
+                    <path d="M21 21l-4.35-4.35M11 8v6M8 11h6" />
+                  </svg>
+                </span>
+              </button>
               <div class="min-w-0 flex-1">
                 <div class="flex items-center gap-1.5">
                   <span class="truncate text-[13.5px] font-bold text-[var(--ink-primary)]">

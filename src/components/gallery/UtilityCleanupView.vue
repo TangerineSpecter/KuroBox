@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useLibraryStore } from "@/stores/library";
+import { useLightboxStore } from "@/stores/lightbox";
 import type { MediaAssetDto } from "@/types/media";
 import { formatBytes } from "@/utils/format";
 
@@ -13,6 +14,7 @@ const emit = defineEmits<{
 }>();
 
 const library = useLibraryStore();
+const lightbox = useLightboxStore();
 
 interface UtilityCardGroup {
   key: string;
@@ -109,6 +111,16 @@ function toggle(id: number) {
   else next.add(id);
   selectedIds.value = next;
 }
+
+function openUtilityLightbox(group: UtilityCardGroup, index: number) {
+  lightbox.open({
+    title: group.title,
+    entries: group.items.map((asset) => ({ asset })),
+    startIndex: index,
+    isSelected: (id) => selectedIds.value.has(id),
+    onToggleSelect: toggle
+  });
+}
 </script>
 
 <template>
@@ -176,7 +188,7 @@ function toggle(id: number) {
 
         <div class="flex flex-col gap-2">
           <div
-            v-for="item in group.items"
+            v-for="(item, idx) in group.items"
             :key="item.id"
             class="flex cursor-pointer items-center gap-3 rounded-[13px] border p-2.5 transition"
             :class="
@@ -186,11 +198,27 @@ function toggle(id: number) {
             "
             @click="toggle(item.id)"
           >
-            <img
-              :src="item.thumbUrl"
-              :alt="item.filename"
-              class="h-[46px] w-[56px] shrink-0 rounded-[9px] bg-[#23211C] object-cover"
-            />
+            <button
+              type="button"
+              class="group relative h-[46px] w-[56px] shrink-0 cursor-zoom-in overflow-hidden rounded-[9px] bg-[#23211C]"
+              aria-label="放大查看此图"
+              title="放大查看原比例大图（← → 切换同组废片）"
+              @click.stop="openUtilityLightbox(group, idx)"
+            >
+              <img
+                :src="item.thumbUrl"
+                :alt="item.filename"
+                class="h-full w-full object-cover"
+              />
+              <span
+                class="absolute inset-0 flex items-center justify-center bg-black/40 text-white opacity-0 transition group-hover:opacity-100"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="M21 21l-4.35-4.35M11 8v6M8 11h6" />
+                </svg>
+              </span>
+            </button>
             <div class="min-w-0 flex-1">
               <div class="truncate text-[12.5px] font-bold text-[var(--ink-primary)]">
                 {{ item.filename }}

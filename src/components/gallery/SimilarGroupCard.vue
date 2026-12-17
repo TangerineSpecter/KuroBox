@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useLibraryStore } from "@/stores/library";
+import { useLightboxStore } from "@/stores/lightbox";
 import type { AssetGroupDto, MediaAssetDto } from "@/types/media";
 import { formatBytes, formatResolution, groupTypeLabel, toHdThumbUrl } from "@/utils/format";
 
@@ -13,6 +14,7 @@ const emit = defineEmits<{
 }>();
 
 const library = useLibraryStore();
+const lightbox = useLightboxStore();
 
 const selectedIds = ref<Set<number>>(
   new Set(props.group.members.filter((m) => !m.isRecommended).map((m) => m.asset.id))
@@ -42,6 +44,22 @@ function selectRecommendedKeep() {
   selectedIds.value = new Set(
     props.group.members.filter((m) => !m.isRecommended).map((m) => m.asset.id)
   );
+}
+
+function openMemberLightbox(index: number) {
+  lightbox.open({
+    title: groupTypeLabel(props.group.groupType),
+    entries: props.group.members.map((m) => ({
+      asset: m.asset,
+      badgeText: m.isRecommended
+        ? `★ 推荐保留 · ${m.bestScore.toFixed(0)}分`
+        : `综合 ${m.bestScore.toFixed(0)}分`,
+      reasonTags: m.reasonTags
+    })),
+    startIndex: index,
+    isSelected: (assetId) => selectedIds.value.has(assetId),
+    onToggleSelect: toggleMember
+  });
 }
 </script>
 
@@ -88,9 +106,9 @@ function selectRecommendedKeep() {
 
     <div class="grid grid-cols-2 gap-3 lg:grid-cols-3">
       <div
-        v-for="member in group.members"
+        v-for="(member, idx) in group.members"
         :key="member.asset.id"
-        class="relative flex cursor-pointer flex-col overflow-hidden rounded-[14px] border transition"
+        class="group relative flex cursor-pointer flex-col overflow-hidden rounded-[14px] border transition"
         :class="
           selectedIds.has(member.asset.id)
             ? 'border-[var(--accent-red)] bg-[#F9ECE8]'
@@ -131,6 +149,20 @@ function selectRecommendedKeep() {
           >
             {{ selectedIds.has(member.asset.id) ? "待移废纸篓" : "保留" }}
           </span>
+
+          <button
+            type="button"
+            class="absolute right-2 bottom-2 inline-flex cursor-pointer items-center gap-1 rounded-full bg-black/62 px-2 py-1 text-[10.5px] font-semibold text-[#FAF6EE] backdrop-blur-[2px] transition hover:bg-black/85"
+            aria-label="放大查看此图"
+            title="放大查看原比例大图（← → 可切换同组候选）"
+            @click.stop="openMemberLightbox(idx)"
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="7" />
+              <path d="M21 21l-4.35-4.35M11 8v6M8 11h6" />
+            </svg>
+            <span>放大</span>
+          </button>
         </div>
 
         <div class="flex flex-col gap-1.5 p-2.5">

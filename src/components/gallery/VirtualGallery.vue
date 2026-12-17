@@ -2,6 +2,7 @@
 import { useVirtualizer } from "@tanstack/vue-virtual";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useLibraryStore } from "@/stores/library";
+import { useLightboxStore } from "@/stores/lightbox";
 import type { MediaAssetDto } from "@/types/media";
 import { formatBytes, formatDateTime, formatDuration } from "@/utils/format";
 
@@ -16,6 +17,7 @@ const emit = defineEmits<{
 }>();
 
 const library = useLibraryStore();
+const lightbox = useLightboxStore();
 const scrollContainerRef = ref<HTMLElement | null>(null);
 const containerWidth = ref(860);
 
@@ -58,6 +60,20 @@ onBeforeUnmount(() => {
 function rowItems(rowIndex: number): MediaAssetDto[] {
   const start = rowIndex * cols.value;
   return props.items.slice(start, start + cols.value);
+}
+
+function openGalleryLightbox(item: MediaAssetDto) {
+  const idx = props.items.findIndex((i) => i.id === item.id);
+  lightbox.open({
+    title: "虚拟滚动画廊",
+    entries: props.items.map((asset) => ({ asset })),
+    startIndex: idx >= 0 ? idx : 0,
+    isSelected: (id) => props.selectedIds.has(id),
+    onToggleSelect: (id) => {
+      const target = props.items.find((i) => i.id === id);
+      if (target) emit("toggle", target);
+    }
+  });
 }
 </script>
 
@@ -131,6 +147,19 @@ function rowItems(rowIndex: number): MediaAssetDto[] {
             >
               {{ selectedIds.has(item.id) ? "待删" : formatBytes(item.fileSize) }}
             </span>
+
+            <button
+              type="button"
+              class="absolute right-1.5 bottom-1.5 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-black/62 text-[#FAF6EE] opacity-0 backdrop-blur-[2px] transition group-hover:opacity-100 hover:bg-black/85"
+              aria-label="放大查看此图"
+              title="放大查看原比例大图"
+              @click.stop="openGalleryLightbox(item)"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="7" />
+                <path d="M21 21l-4.35-4.35M11 8v6M8 11h6" />
+              </svg>
+            </button>
           </div>
 
           <div class="flex flex-col gap-0.5 px-2.5 py-2">

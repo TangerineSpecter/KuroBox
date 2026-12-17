@@ -4,10 +4,12 @@ import { isTauriRuntime } from "@/api/tauri";
 import DesktopSidebar from "@/components/layout/DesktopSidebar.vue";
 import DesktopTitlebar from "@/components/layout/DesktopTitlebar.vue";
 import CleanupModal from "@/components/modals/CleanupModal.vue";
+import PhotoLightboxModal from "@/components/modals/PhotoLightboxModal.vue";
 import ScanSourceModal from "@/components/modals/ScanSourceModal.vue";
 import SettingsModal from "@/components/modals/SettingsModal.vue";
 import { useCleanupStore } from "@/stores/cleanup";
 import { useLibraryStore } from "@/stores/library";
+import { useLightboxStore } from "@/stores/lightbox";
 import { useSettingsStore } from "@/stores/settings";
 import { formatBytes } from "@/utils/format";
 import AlbumsView from "@/views/AlbumsView.vue";
@@ -19,6 +21,7 @@ import WorkspaceView from "@/views/WorkspaceView.vue";
 const library = useLibraryStore();
 const cleanup = useCleanupStore();
 const settingsStore = useSettingsStore();
+const lightbox = useLightboxStore();
 
 const refreshing = ref(false);
 
@@ -74,7 +77,10 @@ async function handleRefresh() {
 
 function handleGlobalKeyDown(e: KeyboardEvent) {
   if (e.key !== "Escape" || e.isComposing) return;
-  if (settingsStore.scanSourceModalOpen) {
+  if (lightbox.isOpen) {
+    e.preventDefault();
+    lightbox.close();
+  } else if (settingsStore.scanSourceModalOpen) {
     e.preventDefault();
     settingsStore.closeScanSourceModal();
   } else if (settingsStore.settingsModalOpen) {
@@ -155,6 +161,7 @@ onBeforeUnmount(() => {
     <CleanupModal />
     <SettingsModal />
     <ScanSourceModal />
+    <PhotoLightboxModal />
 
     <!-- 全局轻量 Toast -->
     <Transition

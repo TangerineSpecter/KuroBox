@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useCleanupStore } from "@/stores/cleanup";
 import { useLibraryStore } from "@/stores/library";
+import { useLightboxStore } from "@/stores/lightbox";
 import { useSettingsStore } from "@/stores/settings";
 import type { CategoryKey } from "@/types/media";
 import {
@@ -15,6 +16,7 @@ import {
 const library = useLibraryStore();
 const cleanup = useCleanupStore();
 const settingsStore = useSettingsStore();
+const lightbox = useLightboxStore();
 
 const animClass = ref("");
 
@@ -67,9 +69,27 @@ function handleDeleteDirect() {
   runAnimated("anim-down", () => cleanup.swipeDeleteCurrentDirect());
 }
 
+function openSwipeLightbox() {
+  if (cleanup.swipeDeck.length === 0) return;
+  lightbox.open({
+    title: "划一划预览",
+    entries: cleanup.swipeDeck.map((asset) => ({ asset })),
+    startIndex: cleanup.swipeIndex,
+    isSelected: (id) => cleanup.swipeMarkedIds.includes(id),
+    onToggleSelect: (id) => {
+      if (cleanup.swipeMarkedIds.includes(id)) {
+        cleanup.swipeMarkedIds = cleanup.swipeMarkedIds.filter((i) => i !== id);
+      } else {
+        cleanup.swipeMarkedIds = [...cleanup.swipeMarkedIds, id];
+      }
+    }
+  });
+}
+
 function onKeyDown(e: KeyboardEvent) {
   if (library.activeView !== "swipe") return;
   if (
+    lightbox.isOpen ||
     cleanup.modalOpen ||
     settingsStore.settingsModalOpen ||
     settingsStore.scanSourceModalOpen
@@ -176,6 +196,18 @@ onBeforeUnmount(() => {
               :alt="currentAsset.filename"
               class="h-full w-full object-cover"
             />
+            <button
+              type="button"
+              class="absolute right-2.5 bottom-2.5 inline-flex cursor-pointer items-center gap-1 rounded-full border border-white/20 bg-black/65 px-2.5 py-1 text-[11px] font-semibold text-[#FAF6EE] backdrop-blur-[2px] transition hover:bg-black/85"
+              title="以原比例高清大图查看（支持 ← → 切换与 Z 放大细节）"
+              @click.stop="openSwipeLightbox"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="7" />
+                <path d="M21 21l-4.35-4.35M11 8v6M8 11h6" />
+              </svg>
+              <span>放大查看</span>
+            </button>
           </template>
           <div
             v-else
