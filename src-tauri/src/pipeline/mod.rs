@@ -8,14 +8,24 @@ use tauri::{AppHandle, Emitter};
 pub const EVENT_SCAN_PROGRESS: &str = "kurobox://scan-progress";
 pub const EVENT_SCAN_COMPLETED: &str = "kurobox://scan-completed";
 
-/// 触发多阶段流式扫描分析流水线（在独立后台线程运行，严禁阻塞 Tauri 主线程）。
+/// 触发多阶段流式扫描分析流水线（支持单个或多个数据源顺序执行，严禁阻塞主线程）。
 pub fn spawn_scan_pipeline(
     app: AppHandle,
     state: AppState,
-    source: Box<dyn MediaSource>,
+    sources: Vec<Box<dyn MediaSource>>,
     enable_vision_ai: bool,
     similarity_level: String,
 ) -> Result<(), String> {
+    if sources.is_empty() {
+        return Err("没有可扫描的数据源".into());
+    }
+
+    let first_name = if sources.len() == 1 {
+        sources[0].display_name()
+    } else {
+        format!("共 {} 个数据源", sources.len())
+    };
+
     {
         let mut progress = state
             .scan_progress
@@ -28,7 +38,7 @@ pub fn spawn_scan_pipeline(
             is_running: true,
             stage: 0,
             stage_label: "Stage 0 · 极速资产建库".into(),
-            source_name: source.display_name(),
+            source_name: first_name,
             processed: 0,
             total: 0,
             duplicates_found: 0,
@@ -40,13 +50,23 @@ pub fn spawn_scan_pipeline(
     state.scan_cancel.store(false, Ordering::SeqCst);
 
     tauri::async_runtime::spawn_blocking(move || {
-        let outcome = stages::run_all_stages(
-            &app,
-            &state,
-            source.as_ref(),
-            enable_vision_ai,
-            &similarity_level,
-        );
+        let mut outcome: Result<(), String> = Ok(());
+        for source in &sources {
+            if state.scan_cancel.load(Ordering::SeqCst) {
+                break;
+            }
+            state.update_progress(|p| p.source_name = source.display_name());
+            if let Err(err) = stages::run_all_stages(
+                Some(&app),
+                &state,
+                source.as_ref(),
+                enable_vision_ai,
+                &similarity_level,
+            ) {
+                outcome = Err(err);
+                break;
+            }
+        }
 
         let final_progress = state.update_progress(|p| {
             p.is_running = false;

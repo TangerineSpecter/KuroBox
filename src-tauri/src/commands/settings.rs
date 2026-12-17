@@ -34,6 +34,13 @@ pub struct SystemCapabilitiesDto {
     pub os: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThumbCacheStatsDto {
+    pub file_count: usize,
+    pub total_bytes: u64,
+}
+
 const SETTINGS_KEY: &str = "app_settings_v1";
 
 #[tauri::command]
@@ -70,4 +77,46 @@ pub fn get_system_capabilities(state: State<'_, AppState>) -> Result<SystemCapab
         arch: std::env::consts::ARCH.into(),
         os: std::env::consts::OS.into(),
     })
+}
+
+#[tauri::command]
+pub fn get_thumb_cache_stats(state: State<'_, AppState>) -> Result<ThumbCacheStatsDto, String> {
+    let mut file_count = 0usize;
+    let mut total_bytes = 0u64;
+    if let Ok(entries) = std::fs::read_dir(&state.thumb_cache_dir) {
+        for entry in entries.flatten() {
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_file() {
+                    file_count += 1;
+                    total_bytes += meta.len();
+                }
+            }
+        }
+    }
+    Ok(ThumbCacheStatsDto {
+        file_count,
+        total_bytes,
+    })
+}
+
+#[tauri::command]
+pub fn clear_thumb_cache(state: State<'_, AppState>) -> Result<ThumbCacheStatsDto, String> {
+    if state.thumb_cache_dir.exists() {
+        let _ = std::fs::remove_dir_all(&state.thumb_cache_dir);
+    }
+    let _ = std::fs::create_dir_all(&state.thumb_cache_dir);
+    Ok(ThumbCacheStatsDto {
+        file_count: 0,
+        total_bytes: 0,
+    })
+}
+
+#[tauri::command]
+pub fn reset_library_index(state: State<'_, AppState>) -> Result<(), String> {
+    state.db.reset_library_index()?;
+    if state.thumb_cache_dir.exists() {
+        let _ = std::fs::remove_dir_all(&state.thumb_cache_dir);
+    }
+    let _ = std::fs::create_dir_all(&state.thumb_cache_dir);
+    Ok(())
 }

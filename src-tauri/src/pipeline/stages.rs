@@ -1,7 +1,11 @@
-use crate::db::repository::AssetScanRow;
-use crate::engine::cluster::{cluster_by_phash, HashCandidate, SimilarityLevel};
+use crate::db::repository::{AssetScanRow, SUBTYPE_SCREENSHOT};
+use crate::engine::cluster::{
+    cluster_by_phash, DisjointSet, HashCandidate, InMemoryCosineIndex, SimilarityLevel,
+    VectorIndex,
+};
 use crate::engine::dedup::{
     compute_dhash_64, compute_full_blake3, compute_partial_hash, compute_quality_metrics,
+    hamming_distance,
 };
 use crate::engine::scoring::{score_group_candidates, ScoringCandidate};
 use crate::engine::utility::{classify_utility, UtilitySignals};
@@ -20,7 +24,7 @@ use tauri::{AppHandle, Emitter};
 const THUMB_BATCH_SIZE: usize = 32;
 
 pub fn run_all_stages(
-    app: &AppHandle,
+    app: Option<&AppHandle>,
     state: &AppState,
     source: &dyn MediaSource,
     enable_vision_ai: bool,
@@ -30,15 +34,34 @@ pub fn run_all_stages(
     let source_id = source.source_id();
     let display_name = source.display_name();
 
-    state.db.upsert_scan_source(source_type, &source_id, &display_name)?;
+    state
+        .db
+        .upsert_scan_source(source_type, &source_id, &display_name)?;
 
-    // ==================== Stage 0：极速资产建库 ====================
+    // ==================== Stage 0：极速资产建库 + 失效文件修剪 ====================
     emit_stage(app, state, 0, "Stage 0 · 极速资产建库", 0, 0);
     let descriptors = source.enumerate()?;
     let total_found = descriptors.len();
     let (_updated, _skipped) = state.db.upsert_assets_batch(&descriptors)?;
-    state.db.update_scan_source_count(&source_id, total_found as i64)?;
-    emit_stage(app, state, 0, "Stage 0 · 元数据建库完成", total_found, total_found);
+
+    let seen_ids: HashSet<String> = descriptors
+        .iter()
+        .map(|d| d.external_id.clone())
+        .collect();
+    let _ = state
+        .db
+        .prune_missing_assets_for_source(&source_id, &seen_ids);
+    state
+        .db
+        .update_scan_source_count(&source_id, total_found as i64)?;
+    emit_stage(
+        app,
+        state,
+        0,
+        "Stage 0 · 元数据建库完成",
+        total_found,
+        total_found,
+    );
 
     if cancelled(state) {
         return Ok(());
@@ -52,22 +75,36 @@ pub fn run_all_stages(
     let exact_groups = run_stage1_exact_dedup(state, &assets);
     let dup_extra_count: usize = exact_groups.iter().map(|g| g.len().saturating_sub(1)).sum();
     state.update_progress(|p| p.duplicates_found = dup_extra_count);
-    emit_stage(app, state, 1, "Stage 1 · 完全重复比对完成", total_assets, total_assets);
+    emit_stage(
+        app,
+        state,
+        1,
+        "Stage 1 · 完全重复比对完成",
+        total_assets,
+        total_assets,
+    );
 
     if cancelled(state) {
         return Ok(());
     }
 
     // ==================== Stage 2：硬件缩略图 + 64-bit dHash + 清晰度 ====================
-    let pending_images: Vec<&AssetScanRow> = assets
+    let pending_thumbs: Vec<&AssetScanRow> = assets
         .iter()
-        .filter(|a| a.media_type == "image" && (a.phash.is_none() || a.scan_stage < 2))
+        .filter(|a| a.phash.is_none() || a.scan_stage < 2)
         .collect();
-    let pending_total = pending_images.len();
-    emit_stage(app, state, 2, "Stage 2 · ImageIO 硬件缩略图与感知哈希", 0, pending_total);
+    let pending_total = pending_thumbs.len();
+    emit_stage(
+        app,
+        state,
+        2,
+        "Stage 2 · 硬件缩略图与感知哈希",
+        0,
+        pending_total,
+    );
 
     let processed_counter = AtomicUsize::new(0);
-    for chunk in pending_images.chunks(THUMB_BATCH_SIZE) {
+    for chunk in pending_thumbs.chunks(THUMB_BATCH_SIZE) {
         if cancelled(state) {
             return Ok(());
         }
@@ -90,7 +127,11 @@ pub fn run_all_stages(
                 };
                 let dhash = compute_dhash_64(&img);
                 let (blur, exposure) = compute_quality_metrics(&img);
-                let (w, h) = (img.width() as i32, img.height() as i32);
+                let (w, h) = if asset.width > 0 && asset.height > 0 {
+                    (asset.width, asset.height)
+                } else {
+                    (img.width() as i32, img.height() as i32)
+                };
                 (asset.id, Some((dhash, w, h, blur, exposure)))
             })
             .collect();
@@ -107,7 +148,7 @@ pub fn run_all_stages(
                     app,
                     state,
                     2,
-                    "Stage 2 · ImageIO 硬件缩略图与感知哈希",
+                    "Stage 2 · 硬件缩略图与感知哈希",
                     done,
                     pending_total,
                 );
@@ -119,16 +160,62 @@ pub fn run_all_stages(
         return Ok(());
     }
 
-    // ==================== Stage 3：单次复合 Vision AI 推理（可选 / 按需走 NPU） ====================
+    // ==================== Stage 3：本地规则废片判定 + 可选 Vision AI NPU 复合分析 ====================
     let refreshed_assets = state.db.load_active_assets_for_pipeline()?;
+
+    // 3A. 始终先执行确定性本地规则废片识别（极快，覆盖短视频、严重模糊、过曝、低清小图）
+    for asset in &refreshed_assets {
+        if cancelled(state) {
+            return Ok(());
+        }
+        if asset.scan_stage >= 3 {
+            continue;
+        }
+        if let Some(u) = classify_utility(&UtilitySignals {
+            media_type: &asset.media_type,
+            duration: asset.duration,
+            width: asset.width,
+            height: asset.height,
+            taken_at: asset.taken_at,
+            media_subtypes: asset.media_subtypes,
+            is_vision_utility: false,
+            has_barcode: false,
+            has_face: asset.has_face,
+            blur_score: asset.blur_score,
+            exposure_score: asset.exposure_score,
+            ocr_summary: None,
+        }) {
+            let _ = state.db.upsert_asset_utility(
+                asset.id,
+                u.is_utility,
+                Some(&u.category),
+                Some(&u.reason),
+                None,
+                false,
+                None,
+                None,
+                None,
+                false,
+            );
+        }
+    }
+
+    // 3B. 开启 Vision AI 时执行 NPU 复合推理（FeaturePrint + 美学 + isUtility + 分类 + 二维码 + 按需 OCR）
     let need_vision: Vec<&AssetScanRow> = refreshed_assets
         .iter()
         .filter(|a| a.media_type == "image" && a.scan_stage < 3)
         .collect();
 
     if enable_vision_ai && !need_vision.is_empty() {
-        let vision_total = need_vision.len().min(600); // V1 首扫保护上限，避免大库首次卡顿
-        emit_stage(app, state, 3, "Stage 3 · Apple Silicon Vision 视觉分析", 0, vision_total);
+        let vision_total = need_vision.len().min(600);
+        emit_stage(
+            app,
+            state,
+            3,
+            "Stage 3 · Apple Silicon Vision 视觉分析",
+            0,
+            vision_total,
+        );
 
         for (idx, asset) in need_vision.iter().take(vision_total).enumerate() {
             if cancelled(state) {
@@ -136,27 +223,45 @@ pub fn run_all_stages(
             }
             let cache_file = state.thumb_cache_path(asset.id);
             if let Ok(bytes) = std::fs::read(&cache_file) {
-                let is_screenshot = (asset.media_subtypes & 2) != 0;
+                let is_screenshot = (asset.media_subtypes & SUBTYPE_SCREENSHOT) != 0;
                 if let Ok(vision) = swift_bridge::analyze_image_vision(&bytes, is_screenshot) {
                     let labels_json = serde_json::to_string(&vision.labels).ok();
                     let util_class = classify_utility(&UtilitySignals {
                         media_type: &asset.media_type,
-                        duration: 0.0,
+                        duration: asset.duration,
                         width: asset.width,
                         height: asset.height,
                         taken_at: asset.taken_at,
                         media_subtypes: asset.media_subtypes,
                         is_vision_utility: vision.is_utility,
                         has_barcode: vision.has_barcode,
-                        has_face: false,
-                        blur_score: None,
-                        exposure_score: None,
+                        has_face: asset.has_face,
+                        blur_score: asset.blur_score,
+                        exposure_score: asset.exposure_score,
                         ocr_summary: vision.ocr_text.as_deref(),
                     });
 
-                    let (is_util, util_cat, util_reason) = match util_class {
+                    let (is_util, util_cat, mut util_reason) = match util_class {
                         Some(u) => (u.is_utility, Some(u.category), Some(u.reason)),
                         None => (vision.is_utility, None, None),
+                    };
+
+                    if is_util && util_cat.as_deref() == Some("document") {
+                        let ctx = serde_json::json!({
+                            "filename": asset.filename,
+                            "ocrSummary": vision.ocr_text,
+                            "isUtility": vision.is_utility,
+                            "hasBarcode": vision.has_barcode,
+                        });
+                        if let Ok(ai_summary) = swift_bridge::foundation_review_utility(&ctx.to_string()) {
+                            util_reason = Some(ai_summary);
+                        }
+                    }
+
+                    let vec_slice = if vision.feature_vec.is_empty() {
+                        None
+                    } else {
+                        Some(vision.feature_vec.as_slice())
                     };
 
                     let _ = state.db.upsert_asset_utility(
@@ -168,6 +273,8 @@ pub fn run_all_stages(
                         vision.has_barcode,
                         labels_json.as_deref(),
                         vision.ocr_text.as_deref(),
+                        vec_slice,
+                        true,
                     );
                 }
             }
@@ -188,32 +295,86 @@ pub fn run_all_stages(
         return Ok(());
     }
 
-    // ==================== Stage 4 & 5：分层相似聚类 + 组内优选打分 ====================
-    emit_stage(app, state, 4, "Stage 4 · 分层聚类与最优照片打分", 0, refreshed_assets.len());
+    // ==================== Stage 4 & 5：分层相似聚类 + 候选人脸分析 + 优选打分 ====================
+    emit_stage(
+        app,
+        state,
+        4,
+        "Stage 4 · 分层聚类与最优照片打分",
+        0,
+        refreshed_assets.len(),
+    );
 
-    let asset_map: HashMap<i64, &AssetScanRow> =
-        refreshed_assets.iter().map(|a| (a.id, a)).collect();
+    let (groups_count, dup_count) = run_clustering_and_scoring(state, similarity_level)?;
+    state.update_progress(|p| {
+        p.similar_groups_found = groups_count;
+        p.duplicates_found = dup_count;
+    });
 
-    let mut exact_member_set: HashSet<i64> = HashSet::new();
-    let mut final_groups: Vec<(i64, String, Vec<(i64, f32, bool, Vec<String>)>)> = Vec::new();
-    let mut next_group_id: i64 = 1;
+    emit_stage(
+        app,
+        state,
+        5,
+        "Stage 5 · 优选打分与索引落盘完成",
+        refreshed_assets.len(),
+        refreshed_assets.len(),
+    );
 
+    Ok(())
+}
+
+/// 独立可复用的 Stage 4 & 5 聚类打分引擎：支持在切换相似度档位时秒级重算。
+pub fn run_clustering_and_scoring(
+    state: &AppState,
+    similarity_level: &str,
+) -> Result<(usize, usize), String> {
+    let mut assets = state.db.load_active_assets_for_pipeline()?;
+    let exact_groups = run_stage1_exact_dedup(state, &assets);
+    let dup_extra_count: usize = exact_groups.iter().map(|g| g.len().saturating_sub(1)).sum();
+
+    let mut grouped_member_ids: HashSet<i64> = HashSet::new();
+    let mut raw_groups: Vec<(String, Vec<i64>)> = Vec::new();
+
+    // 1. 本地完全重复组（BLAKE3 一致）
     for member_ids in exact_groups {
         if member_ids.len() < 2 {
             continue;
         }
         for &id in &member_ids {
-            exact_member_set.insert(id);
+            grouped_member_ids.insert(id);
         }
-        let scored = score_members(&member_ids, &asset_map);
-        final_groups.push((next_group_id, "exact".into(), scored));
-        next_group_id += 1;
+        raw_groups.push(("exact".into(), member_ids));
     }
 
+    // 2. 同目录同名 RAW + JPG/HEIC 双格式配对组
+    let mut raw_pair_buckets: HashMap<String, Vec<i64>> = HashMap::new();
+    for asset in &assets {
+        if grouped_member_ids.contains(&asset.id) {
+            continue;
+        }
+        if let Some(cid) = asset.content_id.as_deref() {
+            if cid.starts_with("raw:") {
+                raw_pair_buckets
+                    .entry(cid.to_string())
+                    .or_default()
+                    .push(asset.id);
+            }
+        }
+    }
+    for member_ids in raw_pair_buckets.into_values() {
+        if member_ids.len() >= 2 {
+            for &id in &member_ids {
+                grouped_member_ids.insert(id);
+            }
+            raw_groups.push(("raw_pair".into(), member_ids));
+        }
+    }
+
+    // 3. 图片 dHash 聚类（5分钟连拍时间窗 + 多索引哈希分桶 + 云端重复识别）
     let level = SimilarityLevel::from_str_key(similarity_level);
-    let hash_candidates: Vec<HashCandidate> = refreshed_assets
+    let hash_candidates: Vec<HashCandidate> = assets
         .iter()
-        .filter(|a| a.media_type == "image" && !exact_member_set.contains(&a.id))
+        .filter(|a| a.media_type == "image" && !grouped_member_ids.contains(&a.id))
         .filter_map(|a| {
             a.phash.map(|ph| HashCandidate {
                 asset_id: a.id,
@@ -227,26 +388,134 @@ pub fn run_all_stages(
         })
         .collect();
 
-    let similar_clusters = cluster_by_phash(&hash_candidates, level);
-    for (group_type, member_ids) in similar_clusters {
+    for (group_type, member_ids) in cluster_by_phash(&hash_candidates, level) {
+        for &id in &member_ids {
+            grouped_member_ids.insert(id);
+        }
+        raw_groups.push((group_type, member_ids));
+    }
+
+    // 4. 若已有 Vision FeaturePrint 向量，补充跨角度语义相似聚类
+    let feature_vecs = state.db.load_feature_vectors()?;
+    let vec_candidates: Vec<(i64, Vec<f32>)> = feature_vecs
+        .into_iter()
+        .filter(|(id, _)| !grouped_member_ids.contains(id))
+        .collect();
+
+    if vec_candidates.len() >= 2 {
+        let min_cosine = match level {
+            SimilarityLevel::Strict => 0.94,
+            SimilarityLevel::Standard => 0.89,
+            SimilarityLevel::Loose => 0.84,
+        };
+        let mut index = InMemoryCosineIndex::default();
+        for (id, vec) in &vec_candidates {
+            index.insert(*id, vec.clone());
+        }
+        let id_to_idx: HashMap<i64, usize> = vec_candidates
+            .iter()
+            .enumerate()
+            .map(|(i, (id, _))| (*id, i))
+            .collect();
+        let mut dsu = DisjointSet::new(vec_candidates.len());
+        for (i, (id, vec)) in vec_candidates.iter().enumerate() {
+            for (hit_id, _sim) in index.search_similar(vec, 8, min_cosine) {
+                if hit_id != *id {
+                    if let Some(&j) = id_to_idx.get(&hit_id) {
+                        dsu.union(i, j);
+                    }
+                }
+            }
+        }
+        let mut clusters: HashMap<usize, Vec<i64>> = HashMap::new();
+        for (i, (id, _)) in vec_candidates.iter().enumerate() {
+            clusters.entry(dsu.find(i)).or_default().push(*id);
+        }
+        for member_ids in clusters.into_values() {
+            if member_ids.len() >= 2 {
+                for &id in &member_ids {
+                    grouped_member_ids.insert(id);
+                }
+                raw_groups.push(("similar".into(), member_ids));
+            }
+        }
+    }
+
+    // 5. 同封面 + 近似时长重复视频组
+    let video_candidates: Vec<&AssetScanRow> = assets
+        .iter()
+        .filter(|a| a.media_type == "video" && a.phash.is_some() && !grouped_member_ids.contains(&a.id))
+        .collect();
+    if video_candidates.len() >= 2 {
+        let mut dsu = DisjointSet::new(video_candidates.len());
+        for i in 0..video_candidates.len() {
+            for j in (i + 1)..video_candidates.len() {
+                let a = video_candidates[i];
+                let b = video_candidates[j];
+                if let (Some(ha), Some(hb)) = (a.phash, b.phash) {
+                    if hamming_distance(ha, hb) <= 2 && (a.duration - b.duration).abs() <= 1.2 {
+                        dsu.union(i, j);
+                    }
+                }
+            }
+        }
+        let mut v_clusters: HashMap<usize, Vec<i64>> = HashMap::new();
+        for (i, v) in video_candidates.iter().enumerate() {
+            v_clusters.entry(dsu.find(i)).or_default().push(v.id);
+        }
+        for member_ids in v_clusters.into_values() {
+            if member_ids.len() >= 2 {
+                raw_groups.push(("similar".into(), member_ids));
+            }
+        }
+    }
+
+    // Stage 5: 仅对已成组的相似/连拍候选图片运行人脸质量与闭眼/微笑检测（架构方案 4.6 节）
+    let mut need_face_ids: Vec<i64> = Vec::new();
+    let asset_lookup: HashMap<i64, &AssetScanRow> = assets.iter().map(|a| (a.id, a)).collect();
+    for (gt, member_ids) in &raw_groups {
+        if gt == "burst" || gt == "similar" {
+            for &id in member_ids {
+                if let Some(a) = asset_lookup.get(&id) {
+                    if a.media_type == "image" && a.face_quality.is_none() {
+                        need_face_ids.push(id);
+                    }
+                }
+            }
+        }
+    }
+
+    if !need_face_ids.is_empty() {
+        for id in need_face_ids.into_iter().take(240) {
+            let cache_file = state.thumb_cache_path(id);
+            if let Ok(bytes) = std::fs::read(&cache_file) {
+                if let Ok(face) = swift_bridge::analyze_faces(&bytes) {
+                    let _ = state.db.update_asset_face_analysis(
+                        id,
+                        face.has_face,
+                        face.face_quality,
+                        face.has_closed_eye,
+                        face.has_smile,
+                    );
+                }
+            }
+        }
+        // 重新拉取包含最新人脸字段的资产行用于优选打分
+        assets = state.db.load_active_assets_for_pipeline()?;
+    }
+
+    let asset_map: HashMap<i64, &AssetScanRow> = assets.iter().map(|a| (a.id, a)).collect();
+    let mut final_groups: Vec<(i64, String, Vec<(i64, f32, bool, Vec<String>)>)> =
+        Vec::with_capacity(raw_groups.len());
+
+    for (idx, (group_type, member_ids)) in raw_groups.into_iter().enumerate() {
         let scored = score_members(&member_ids, &asset_map);
-        final_groups.push((next_group_id, group_type, scored));
-        next_group_id += 1;
+        final_groups.push(((idx + 1) as i64, group_type, scored));
     }
 
     let groups_count = final_groups.len();
     state.db.replace_asset_groups(&final_groups)?;
-    state.update_progress(|p| p.similar_groups_found = groups_count);
-    emit_stage(
-        app,
-        state,
-        5,
-        "Stage 5 · 优选打分与索引落盘完成",
-        refreshed_assets.len(),
-        refreshed_assets.len(),
-    );
-
-    Ok(())
+    Ok((groups_count, dup_extra_count))
 }
 
 /// Stage 1：按 file_size 分桶 -> 淘汰唯一大小文件（过滤 90%+）-> 头尾 16KB 哈希 -> 全量 BLAKE3。
@@ -331,10 +600,10 @@ fn score_members(
                 aesthetic_score: row.aesthetic_score,
                 blur_score: row.blur_score,
                 exposure_score: row.exposure_score,
-                has_face: false,
-                face_quality: None,
-                has_closed_eye: false,
-                has_smile: false,
+                has_face: row.has_face,
+                face_quality: row.face_quality,
+                has_closed_eye: row.has_closed_eye,
+                has_smile: row.has_smile,
             }
         })
         .collect();
@@ -350,7 +619,7 @@ fn cancelled(state: &AppState) -> bool {
 }
 
 fn emit_stage(
-    app: &AppHandle,
+    app: Option<&AppHandle>,
     state: &AppState,
     stage: u8,
     label: &str,
@@ -363,5 +632,126 @@ fn emit_stage(
         p.processed = processed;
         p.total = total;
     });
-    let _ = app.emit(EVENT_SCAN_PROGRESS, &snapshot);
+    if let Some(app_handle) = app {
+        let _ = app_handle.emit(EVENT_SCAN_PROGRESS, &snapshot);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::repository::AssetQueryFilter;
+    use crate::db::Database;
+    use crate::scanner::local::LocalDirectorySource;
+
+    #[test]
+    fn e2e_local_directory_pipeline_detects_exact_burst_raw_and_utility() {
+        let root = std::env::temp_dir().join("kurobox_e2e_pipeline_test");
+        let _ = std::fs::remove_dir_all(&root);
+        let photos_dir = root.join("photos");
+        let cache_dir = root.join("thumbs");
+        std::fs::create_dir_all(&photos_dir).expect("create photos dir");
+
+        // 1. 两张字节完全一致的 JPG -> exact 组
+        let base_img = image::RgbImage::from_fn(800, 600, |x, y| {
+            let v = ((x * 7 + y * 13) % 255) as u8;
+            image::Rgb([v, v.wrapping_add(40), 180])
+        });
+        let jpg_a = photos_dir.join("IMG_1001.jpg");
+        let jpg_b = photos_dir.join("IMG_1001_copy.jpg");
+        base_img.save(&jpg_a).expect("save jpg_a");
+        std::fs::copy(&jpg_a, &jpg_b).expect("copy jpg_b");
+
+        // 2. 两张极近似连拍 PNG -> burst 组
+        let burst_a = image::RgbaImage::from_fn(800, 600, |x, y| {
+            let stripe = if ((x / 16) + (y / 16)) % 2 == 0 { 220 } else { 40 };
+            image::Rgba([stripe, 110, 80, 255])
+        });
+        let mut burst_b = burst_a.clone();
+        burst_b.put_pixel(10, 10, image::Rgba([255, 255, 255, 255]));
+        burst_a
+            .save(photos_dir.join("Burst_01.png"))
+            .expect("save burst_01");
+        burst_b
+            .save(photos_dir.join("Burst_02.png"))
+            .expect("save burst_02");
+
+        // 3. 严重纯黑/极低清晰度废片 -> utility (blurry)
+        let dark_img = image::RgbaImage::from_pixel(800, 600, image::Rgba([2, 2, 2, 255]));
+        dark_img
+            .save(photos_dir.join("Pocket_Dark.png"))
+            .expect("save dark_img");
+
+        // 4. 低清小图 -> utility (meme)
+        let tiny_img = image::RgbaImage::from_fn(280, 280, |x, y| {
+            image::Rgba([(x % 200) as u8, (y % 200) as u8, 150, 255])
+        });
+        tiny_img
+            .save(photos_dir.join("Meme_Tiny.png"))
+            .expect("save tiny_img");
+
+        // 5. 命名截图 -> SUBTYPE_SCREENSHOT
+        let shot_img = image::RgbaImage::from_fn(1170, 2532, |x, y| {
+            image::Rgba([((x + y) % 240) as u8, 220, 200, 255])
+        });
+        shot_img
+            .save(photos_dir.join("Screenshot_20250101.png"))
+            .expect("save screenshot");
+
+        // 6. RAW + JPG 双份冗余 -> raw_pair 组（独立图像内容，避免与 exact 组字节碰撞）
+        let raw_jpg = image::RgbImage::from_fn(800, 600, |x, y| {
+            let v = ((x * 11 + y * 5) % 255) as u8;
+            image::Rgb([200, v, v.wrapping_add(20)])
+        });
+        raw_jpg
+            .save(photos_dir.join("IMG_2000.jpg"))
+            .expect("save raw pair jpg");
+        std::fs::write(photos_dir.join("IMG_2000.dng"), b"DUMMY_DNG_BYTES_FOR_TEST")
+            .expect("save dummy dng");
+
+        let db = Database::open(&root.join("test.db")).expect("open sqlite db");
+        let state = AppState::new(db, cache_dir);
+        let source = LocalDirectorySource::new(photos_dir.clone());
+
+        run_all_stages(None, &state, &source, false, "standard")
+            .expect("run_all_stages should succeed");
+
+        let overview = state
+            .db
+            .get_library_overview(300)
+            .expect("get_library_overview");
+        assert!(overview.has_real_data);
+        assert_eq!(overview.total_count, 9);
+        assert_eq!(overview.screenshots_count, 1);
+        assert!(overview.duplicates_count >= 1);
+        assert!(overview.similar_groups_count >= 3);
+        assert!(overview.utility_count >= 2);
+
+        let groups = state.db.query_asset_groups(None, 50).expect("query groups");
+        assert!(groups.iter().any(|g| g.group_type == "exact"));
+        assert!(groups.iter().any(|g| g.group_type == "raw_pair"));
+        assert!(groups
+            .iter()
+            .any(|g| g.group_type == "burst" || g.group_type == "similar"));
+
+        let page = state
+            .db
+            .query_assets_page(&AssetQueryFilter {
+                search: Some("Screenshot".into()),
+                ..Default::default()
+            })
+            .expect("query_assets_page");
+        assert_eq!(page.total_count, 1);
+        assert_eq!(page.items[0].filename, "Screenshot_20250101.png");
+
+        let id = page.items[0].id;
+        state
+            .db
+            .mark_assets_reviewed(&[id], true)
+            .expect("mark reviewed");
+        let after_overview = state.db.get_library_overview(300).expect("overview after review");
+        assert_eq!(after_overview.unreviewed_total, 8);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

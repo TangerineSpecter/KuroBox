@@ -1,6 +1,7 @@
 pub mod repository;
 
 use rusqlite::Connection;
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -18,6 +19,8 @@ impl Database {
 
         let conn = Connection::open(db_path)
             .map_err(|e| format!("failed to open SQLite database: {e}"))?;
+
+        ensure_migrations(&conn).map_err(|e| format!("failed to migrate SQLite schema: {e}"))?;
 
         conn.execute_batch(include_str!("schema.sql"))
             .map_err(|e| format!("failed to initialize SQLite schema: {e}"))?;
@@ -37,4 +40,47 @@ impl Database {
             .map_err(|_| "database mutex poisoned".to_string())?;
         f(&mut guard).map_err(|e| format!("sqlite error: {e}"))
     }
+}
+
+/// 兼容旧版本已落盘数据库，按需补齐新增列（在创建新索引之前执行）。
+fn ensure_migrations(conn: &Connection) -> rusqlite::Result<()> {
+    if table_exists(conn, "assets")? {
+        let cols = table_columns(conn, "assets")?;
+        if !cols.contains("source_root") {
+            conn.execute("ALTER TABLE assets ADD COLUMN source_root TEXT DEFAULT ''", [])?;
+        }
+    }
+
+    if table_exists(conn, "asset_analysis")? {
+        let cols = table_columns(conn, "asset_analysis")?;
+        if !cols.contains("has_smile") {
+            conn.execute(
+                "ALTER TABLE asset_analysis ADD COLUMN has_smile INTEGER DEFAULT 0",
+                [],
+            )?;
+        }
+        if !cols.contains("feature_vec") {
+            conn.execute("ALTER TABLE asset_analysis ADD COLUMN feature_vec BLOB", [])?;
+        }
+    }
+
+    Ok(())
+}
+
+fn table_exists(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [table],
+        |r| r.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+fn table_columns(conn: &Connection, table: &str) -> rusqlite::Result<HashSet<String>> {
+    let sql = format!("PRAGMA table_info({table})");
+    let mut stmt = conn.prepare(&sql)?;
+    let cols = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<rusqlite::Result<HashSet<String>>>()?;
+    Ok(cols)
 }

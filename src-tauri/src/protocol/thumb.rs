@@ -70,8 +70,10 @@ pub fn generate_and_cache_thumbnail(
         }
     } else {
         if media_type == "video" {
-            // 本地视频在 Phase 1 先走 ImageIO 尝试封面或回退占位，绝不全片解码
-            swift_bridge::decode_local_thumbnail(external_id, 384).ok()
+            // 本地视频使用 AVFoundation 截取单帧封面（绝不整片解码）
+            swift_bridge::decode_video_thumbnail(external_id, 384)
+                .ok()
+                .or_else(|| swift_bridge::decode_local_thumbnail(external_id, 384).ok())
         } else {
             swift_bridge::decode_local_thumbnail(external_id, 384)
                 .ok()

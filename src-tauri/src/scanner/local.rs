@@ -1,8 +1,10 @@
 use crate::db::repository::{
     SUBTYPE_LIVE_PHOTO, SUBTYPE_RAW, SUBTYPE_SCREENSHOT, SUBTYPE_SCREEN_RECORDING,
 };
+use crate::ffi::swift_bridge;
 use crate::scanner::{MediaDescriptor, MediaSource};
 use jwalk::WalkDir;
+use rayon::prelude::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -49,8 +51,10 @@ impl MediaSource for LocalDirectorySource {
             return Err("不支持直接扫描 .photoslibrary 内部包，请改用「系统照片图库」数据源接入".into());
         }
 
+        let source_root = self.source_id();
         let mut raw_paths: Vec<PathBuf> = Vec::new();
         let mut mov_stems: HashSet<(PathBuf, String)> = HashSet::new();
+        let mut raw_stems: HashSet<(PathBuf, String)> = HashSet::new();
 
         for entry in WalkDir::new(&self.root)
             .skip_hidden(true)
@@ -89,94 +93,116 @@ impl MediaSource for LocalDirectorySource {
                     mov_stems.insert((parent.to_path_buf(), stem.to_ascii_lowercase()));
                 }
             }
+            if RAW_EXTS.contains(&ext.as_str()) {
+                if let (Some(parent), Some(stem)) = (
+                    path.parent(),
+                    path.file_stem().and_then(|s| s.to_str()),
+                ) {
+                    raw_stems.insert((parent.to_path_buf(), stem.to_ascii_lowercase()));
+                }
+            }
 
             if is_supported_ext(&ext) {
                 raw_paths.push(path);
             }
         }
 
-        let mut descriptors = Vec::with_capacity(raw_paths.len());
-        for path in raw_paths {
-            let Ok(meta) = std::fs::metadata(&path) else {
-                continue;
-            };
-            let file_size = meta.len() as i64;
-            if file_size <= 0 {
-                continue;
-            }
+        let descriptors: Vec<MediaDescriptor> = raw_paths
+            .par_iter()
+            .filter_map(|path| {
+                let meta = std::fs::metadata(path).ok()?;
+                let file_size = meta.len() as i64;
+                if file_size <= 0 {
+                    return None;
+                }
 
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
-            let created = meta
-                .created()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(mtime);
-            let taken_at = if created > 0 { created.min(mtime) } else { mtime };
+                let mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                let created = meta
+                    .created()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(mtime);
+                let fallback_ts = if created > 0 { created.min(mtime) } else { mtime };
 
-            let filename = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|s| s.to_ascii_lowercase())
-                .unwrap_or_default();
-            let lower_name = filename.to_ascii_lowercase();
+                let filename = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_default();
+                let lower_name = filename.to_ascii_lowercase();
 
-            let is_raw = RAW_EXTS.contains(&ext.as_str());
-            let is_video = VIDEO_EXTS.contains(&ext.as_str());
-            let media_type = if is_video { "video" } else { "image" }.to_string();
+                let is_raw = RAW_EXTS.contains(&ext.as_str());
+                let is_video = VIDEO_EXTS.contains(&ext.as_str());
+                let media_type = if is_video { "video" } else { "image" }.to_string();
 
-            let mut subtypes: u32 = 0;
-            if is_raw {
-                subtypes |= SUBTYPE_RAW;
-            }
-            if !is_video && is_screenshot_filename(&lower_name, &ext) {
-                subtypes |= SUBTYPE_SCREENSHOT;
-            }
-            if is_video && is_screen_recording_filename(&lower_name) {
-                subtypes |= SUBTYPE_SCREEN_RECORDING;
-            }
+                let ext_id = path.to_string_lossy().into_owned();
+                let native_meta = swift_bridge::read_media_metadata(&ext_id, is_video).unwrap_or_default();
+                let taken_at = if native_meta.taken_at > 0 {
+                    native_meta.taken_at
+                } else {
+                    fallback_ts
+                };
 
-            // 同目录同名图片 + .mov 识别为本地 Live Photo 候选对
-            let mut content_id = None;
-            if !is_video && !is_raw {
+                let mut subtypes: u32 = 0;
+                if is_raw {
+                    subtypes |= SUBTYPE_RAW;
+                }
+                if !is_video
+                    && (is_screenshot_filename(&lower_name, &ext)
+                        || (ext == "png"
+                            && !native_meta.has_camera_exif
+                            && is_screen_like_dims(native_meta.width, native_meta.height)))
+                {
+                    subtypes |= SUBTYPE_SCREENSHOT;
+                }
+                if is_video && is_screen_recording_filename(&lower_name) {
+                    subtypes |= SUBTYPE_SCREEN_RECORDING;
+                }
+
+                // 同目录同名图片 + .mov 识别为本地 Live Photo；同目录同名 RAW + JPG/HEIC 记录配对标识
+                let mut content_id = None;
                 if let (Some(parent), Some(stem)) = (
                     path.parent(),
                     path.file_stem().and_then(|s| s.to_str()),
                 ) {
                     let key = (parent.to_path_buf(), stem.to_ascii_lowercase());
-                    if mov_stems.contains(&key) {
+                    if !is_video && !is_raw && mov_stems.contains(&key) {
                         subtypes |= SUBTYPE_LIVE_PHOTO;
                         content_id = Some(format!("live:{}", key.1));
+                    } else if !is_video && raw_stems.contains(&key) {
+                        content_id = Some(format!("raw:{}:{}", parent.to_string_lossy(), key.1));
                     }
                 }
-            }
 
-            descriptors.push(MediaDescriptor {
-                source_type: "local".into(),
-                external_id: path.to_string_lossy().into_owned(),
-                filename,
-                format_ext: ext,
-                media_type,
-                is_cloud_only: false,
-                file_size,
-                duration: 0.0,
-                mtime,
-                taken_at,
-                width: 0,
-                height: 0,
-                media_subtypes: subtypes,
-                content_id,
-            });
-        }
+                Some(MediaDescriptor {
+                    source_type: "local".into(),
+                    source_root: source_root.clone(),
+                    external_id: ext_id,
+                    filename,
+                    format_ext: ext,
+                    media_type,
+                    is_cloud_only: false,
+                    file_size,
+                    duration: native_meta.duration,
+                    mtime,
+                    taken_at,
+                    width: native_meta.width,
+                    height: native_meta.height,
+                    media_subtypes: subtypes,
+                    content_id,
+                })
+            })
+            .collect();
 
         Ok(descriptors)
     }
@@ -199,6 +225,16 @@ fn is_screenshot_filename(lower_name: &str, ext: &str) -> bool {
         || lower_name.contains("截屏")
         || lower_name.contains("截图")
         || (ext == "png" && lower_name.starts_with("img_") && lower_name.contains("shot"))
+}
+
+fn is_screen_like_dims(width: i32, height: i32) -> bool {
+    if width <= 0 || height <= 0 {
+        return false;
+    }
+    let long = width.max(height);
+    let short = width.min(height);
+    // 常见 iPhone/Mac 屏幕比例且分辨率 >= 1000px
+    long >= 1000 && short >= 600 && (long * 10 / short) >= 15
 }
 
 fn is_screen_recording_filename(lower_name: &str) -> bool {

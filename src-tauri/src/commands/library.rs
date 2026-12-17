@@ -1,7 +1,12 @@
-use crate::db::repository::{AssetGroupDto, CleanupResult, LibraryOverview, MediaAssetDto};
-use crate::ffi::swift_bridge;
+use crate::db::repository::{
+    AssetGroupDto, AssetPageDto, AssetQueryFilter, CleanupLogDto, CleanupResult, LibraryOverview,
+    MediaAssetDto, SUBTYPE_LIVE_PHOTO,
+};
+use crate::ffi::swift_bridge::{self, PhotoKitAlbumDto};
 use crate::state::AppState;
 use rusqlite::params;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use tauri::State;
 
 #[tauri::command]
@@ -21,13 +26,23 @@ pub fn get_category_assets(
     limit: Option<usize>,
     offset: Option<usize>,
     large_video_threshold_mb: Option<i64>,
+    only_unreviewed: Option<bool>,
 ) -> Result<Vec<MediaAssetDto>, String> {
     state.db.query_category_assets(
         &category,
         limit.unwrap_or(100),
         offset.unwrap_or(0),
         large_video_threshold_mb.unwrap_or(300),
+        only_unreviewed.unwrap_or(true),
     )
+}
+
+#[tauri::command]
+pub fn query_assets(
+    state: State<'_, AppState>,
+    filter: AssetQueryFilter,
+) -> Result<AssetPageDto, String> {
+    state.db.query_assets_page(&filter)
 }
 
 #[tauri::command]
@@ -38,7 +53,7 @@ pub fn get_asset_groups(
 ) -> Result<Vec<AssetGroupDto>, String> {
     state
         .db
-        .query_asset_groups(group_type.as_deref(), limit.unwrap_or(60))
+        .query_asset_groups(group_type.as_deref(), limit.unwrap_or(80))
 }
 
 /// 统一安全删除入口（红线：绝不静默永久删除；本地文件移入 macOS 废纸篓，PhotoKit 移入“最近删除”保留 30 天）
@@ -125,17 +140,148 @@ pub fn cleanup_assets(
     })
 }
 
+/// Live Photo 转静态图瘦身：保留静态照片，将本地配对的 `.mov` 短视频移入 macOS 废纸篓。
+#[tauri::command]
+pub fn slim_live_photos(
+    state: State<'_, AppState>,
+    asset_ids: Vec<i64>,
+) -> Result<CleanupResult, String> {
+    if asset_ids.is_empty() {
+        return Ok(CleanupResult {
+            deleted_count: 0,
+            freed_local_bytes: 0,
+            freed_cloud_bytes: 0,
+            failed_ids: Vec::new(),
+        });
+    }
+
+    let targets: Vec<(i64, String, String, u32)> = state.db.with_conn(|conn| {
+        let mut out = Vec::new();
+        let mut stmt = conn.prepare(
+            "SELECT id, source_type, external_id, media_subtypes
+             FROM assets WHERE id = ?1 AND deleted_at IS NULL",
+        )?;
+        for id in &asset_ids {
+            if let Ok(row) = stmt.query_row(params![id], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)? as u32,
+                ))
+            }) {
+                out.push(row);
+            }
+        }
+        Ok(out)
+    })?;
+
+    let mut slimmed = 0usize;
+    let mut freed_bytes = 0i64;
+    let mut failed_ids = Vec::new();
+
+    for (id, source_type, ext_id, subtypes) in targets {
+        if source_type != "local" || (subtypes & SUBTYPE_LIVE_PHOTO == 0) {
+            failed_ids.push(id);
+            continue;
+        }
+        let img_path = Path::new(&ext_id);
+        let Some(mov_path) = find_paired_mov_file(img_path) else {
+            failed_ids.push(id);
+            continue;
+        };
+        let mov_size = std::fs::metadata(&mov_path).map(|m| m.len() as i64).unwrap_or(0);
+        if trash::delete(&mov_path).is_ok() {
+            let mov_str = mov_path.to_string_lossy().into_owned();
+            let _ = state.db.mark_live_photo_slimmed(id, &mov_str, mov_size);
+            slimmed += 1;
+            freed_bytes += mov_size;
+        } else {
+            failed_ids.push(id);
+        }
+    }
+
+    Ok(CleanupResult {
+        deleted_count: slimmed,
+        freed_local_bytes: freed_bytes,
+        freed_cloud_bytes: 0,
+        failed_ids,
+    })
+}
+
+fn find_paired_mov_file(img_path: &Path) -> Option<PathBuf> {
+    let parent = img_path.parent()?;
+    let stem = img_path.file_stem()?.to_string_lossy().to_ascii_lowercase();
+    for ext in ["mov", "MOV", "Mov"] {
+        let candidate = parent.join(format!("{stem}.{ext}"));
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(parent) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if let (Some(s), Some(e)) = (
+                p.file_stem().and_then(|v| v.to_str()),
+                p.extension().and_then(|v| v.to_str()),
+            ) {
+                if e.eq_ignore_ascii_case("mov") && s.to_ascii_lowercase() == stem {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
 #[tauri::command]
 pub fn mark_asset_reviewed(
     state: State<'_, AppState>,
     asset_id: i64,
     reviewed: bool,
 ) -> Result<(), String> {
-    state.db.with_conn(|conn| {
-        conn.execute(
-            "UPDATE assets SET reviewed = ?2 WHERE id = ?1",
-            params![asset_id, i32::from(reviewed)],
-        )?;
-        Ok(())
-    })
+    state.db.mark_assets_reviewed(&[asset_id], reviewed)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn mark_assets_reviewed(
+    state: State<'_, AppState>,
+    asset_ids: Vec<i64>,
+    reviewed: bool,
+) -> Result<usize, String> {
+    state.db.mark_assets_reviewed(&asset_ids, reviewed)
+}
+
+#[tauri::command]
+pub fn reveal_in_finder(path: String) -> Result<(), String> {
+    let p = Path::new(&path);
+    if !p.exists() {
+        return Err("文件不存在或已被移动".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let status = Command::new("open")
+            .arg("-R")
+            .arg(&path)
+            .status()
+            .map_err(|e| format!("无法打开访达: {e}"))?;
+        if !status.success() {
+            return Err("访达高亮文件失败".into());
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_cleanup_logs(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<CleanupLogDto>, String> {
+    state.db.list_cleanup_logs(limit.unwrap_or(20))
+}
+
+#[tauri::command]
+pub fn get_photokit_albums() -> Result<Vec<PhotoKitAlbumDto>, String> {
+    swift_bridge::enumerate_photokit_albums()
 }

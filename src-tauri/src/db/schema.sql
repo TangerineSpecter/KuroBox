@@ -6,6 +6,7 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS assets (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     source_type     TEXT NOT NULL,          -- 'local' | 'photokit'
+    source_root     TEXT DEFAULT '',        -- 所属根目录路径或 'macos-photos-library'
     external_id     TEXT NOT NULL UNIQUE,   -- 文件绝对路径 或 PHAsset.localIdentifier
     filename        TEXT NOT NULL,
     format_ext      TEXT DEFAULT '',        -- 'heic' | 'jpg' | 'png' | 'mov' | 'mp4' | 'raw' ...
@@ -37,7 +38,9 @@ CREATE TABLE IF NOT EXISTS asset_analysis (
     has_face        INTEGER DEFAULT 0,
     face_quality    REAL,
     has_closed_eye  INTEGER DEFAULT 0,
+    has_smile       INTEGER DEFAULT 0,
     has_barcode     INTEGER DEFAULT 0,
+    feature_vec     BLOB,                   -- Vision FeaturePrint 768 维特征向量（f32 LE 字节流）
     top_labels      TEXT,                   -- JSON 数组，如 ["food", "indoor"]
     ocr_summary     TEXT,                   -- 截断后的 OCR 关键文本
     utility_category TEXT,                  -- 'expired_voucher' | 'qrcode' | 'document' | 'blurry' | 'meme' | 'short_video'
@@ -88,4 +91,5 @@ CREATE INDEX IF NOT EXISTS idx_assets_taken_at ON assets(taken_at);
 CREATE INDEX IF NOT EXISTS idx_assets_stage ON assets(scan_stage);
 CREATE INDEX IF NOT EXISTS idx_assets_deleted ON assets(deleted_at);
 CREATE INDEX IF NOT EXISTS idx_assets_phash ON assets(phash);
+CREATE INDEX IF NOT EXISTS idx_assets_source_root ON assets(source_root);
 CREATE INDEX IF NOT EXISTS idx_groups_type ON asset_groups(group_type);

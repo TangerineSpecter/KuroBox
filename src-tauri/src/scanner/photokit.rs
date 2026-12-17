@@ -43,6 +43,7 @@ impl MediaSource for PhotoKitSource {
                     });
                 MediaDescriptor {
                     source_type: "photokit".into(),
+                    source_root: "macos-photos-library".into(),
                     external_id: r.local_id,
                     filename: r.filename,
                     format_ext: ext,

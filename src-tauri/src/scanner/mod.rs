@@ -4,6 +4,7 @@ pub mod photokit;
 #[derive(Debug, Clone)]
 pub struct MediaDescriptor {
     pub source_type: String,
+    pub source_root: String,
     pub external_id: String,
     pub filename: String,
     pub format_ext: String,
