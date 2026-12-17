@@ -6,6 +6,7 @@ import {
   fetchCategoryAssets,
   fetchCleanupLogs,
   fetchLibraryOverview,
+  fetchPhotoKitAlbumAssets,
   fetchPhotoKitAlbums,
   fetchScanProgress,
   fetchScanSources,
@@ -453,6 +454,15 @@ export const useLibraryStore = defineStore("library", () => {
     );
   }
 
+  async function loadPhotoKitAlbumAssets(
+    albumLocalId: string
+  ): Promise<MediaAssetDto[]> {
+    if (isDemoMode.value || !isTauriRuntime()) {
+      return demoCategories.value.all;
+    }
+    return fetchPhotoKitAlbumAssets(albumLocalId, 500);
+  }
+
   async function markAssetsReviewed(assetIds: number[], reviewed: boolean) {
     if (assetIds.length === 0) return;
     if (!isDemoMode.value && isTauriRuntime()) {
@@ -695,6 +705,7 @@ export const useLibraryStore = defineStore("library", () => {
     resetLibraryIndex,
     cancelActiveScan,
     loadCategoryAssets,
+    loadPhotoKitAlbumAssets,
     markAssetsReviewed,
     slimLivePhotos,
     revealAssetInFinder,

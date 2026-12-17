@@ -1414,6 +1414,56 @@ impl Database {
         })
     }
 
+    /// 按 external_id 集合分批查询已建库资产（用于按系统相册精准过滤展示，规避 SQLite 参数上限）。
+    pub fn query_assets_by_external_ids(
+        &self,
+        source_type: &str,
+        external_ids: &[String],
+        limit: usize,
+    ) -> Result<Vec<MediaAssetDto>, String> {
+        if external_ids.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+
+        let mut results: Vec<MediaAssetDto> = Vec::new();
+        self.with_conn(|conn| {
+            for chunk in external_ids.chunks(400) {
+                let mut placeholders = Vec::with_capacity(chunk.len());
+                let mut params_vec: Vec<Value> = Vec::with_capacity(chunk.len() + 1);
+                params_vec.push(Value::Text(source_type.to_string()));
+                for (idx, ext_id) in chunk.iter().enumerate() {
+                    placeholders.push(format!("?{}", idx + 2));
+                    params_vec.push(Value::Text(ext_id.clone()));
+                }
+                let sql = format!(
+                    "SELECT a.id, a.source_type, COALESCE(a.source_root, ''), a.external_id, a.filename, a.format_ext,
+                            a.media_type, a.is_cloud_only, a.file_size, a.duration,
+                            COALESCE(a.taken_at, a.mtime), a.width, a.height,
+                            a.media_subtypes, a.scan_stage, a.reviewed,
+                            an.aesthetic_score, an.blur_score, COALESCE(an.is_utility, 0),
+                            an.utility_category, an.utility_reason, an.ocr_summary
+                     FROM assets a
+                     LEFT JOIN asset_analysis an ON an.asset_id = a.id
+                     WHERE a.deleted_at IS NULL
+                       AND a.source_type = ?1
+                       AND a.external_id IN ({})",
+                    placeholders.join(", ")
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let batch = stmt
+                    .query_map(params_from_iter(params_vec.iter()), map_asset_row)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                results.extend(batch);
+            }
+            Ok(())
+        })?;
+
+        results.sort_by(|a, b| b.taken_at.cmp(&a.taken_at).then_with(|| b.id.cmp(&a.id)));
+        results.dedup_by_key(|a| a.id);
+        results.truncate(limit);
+        Ok(results)
+    }
+
     pub fn query_asset_groups(
         &self,
         group_type_filter: Option<&str>,

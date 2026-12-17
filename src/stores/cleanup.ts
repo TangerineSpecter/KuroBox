@@ -29,6 +29,7 @@ export const useCleanupStore = defineStore("cleanup", () => {
   const customModalTitle = ref<string | null>(null);
   const customModalSubtitle = ref<string | null>(null);
   const currentSourceRoot = ref<string | undefined>(undefined);
+  const currentAlbumLocalId = ref<string | undefined>(undefined);
   const modalItems = ref<MediaAssetDto[]>([]);
   const modalLoading = ref(false);
   const selectedIds = ref<Set<number>>(new Set());
@@ -82,21 +83,26 @@ export const useCleanupStore = defineStore("cleanup", () => {
 
   async function openCategoryModal(
     category: CategoryKey,
-    options?: { sourceRoot?: string; title?: string; subtitle?: string }
+    options?: {
+      sourceRoot?: string;
+      albumLocalId?: string;
+      title?: string;
+      subtitle?: string;
+    }
   ) {
     const library = useLibraryStore();
     currentCategory.value = category;
     currentSourceRoot.value = options?.sourceRoot;
+    currentAlbumLocalId.value = options?.albumLocalId;
     customModalTitle.value = options?.title ?? null;
     customModalSubtitle.value = options?.subtitle ?? null;
     selectedIds.value = new Set();
     modalOpen.value = true;
     modalLoading.value = true;
     try {
-      modalItems.value = await library.loadCategoryAssets(
-        category,
-        options?.sourceRoot
-      );
+      modalItems.value = options?.albumLocalId
+        ? await library.loadPhotoKitAlbumAssets(options.albumLocalId)
+        : await library.loadCategoryAssets(category, options?.sourceRoot);
     } finally {
       modalLoading.value = false;
     }
@@ -108,6 +114,7 @@ export const useCleanupStore = defineStore("cleanup", () => {
     customModalTitle.value = null;
     customModalSubtitle.value = null;
     currentSourceRoot.value = undefined;
+    currentAlbumLocalId.value = undefined;
   }
 
   function toggleItemSelection(id: number) {
@@ -165,10 +172,12 @@ export const useCleanupStore = defineStore("cleanup", () => {
     const targets = selectedItems.value;
     if (targets.length === 0) return;
     await library.slimLivePhotos(targets);
-    modalItems.value = await library.loadCategoryAssets(
-      currentCategory.value,
-      currentSourceRoot.value
-    );
+    modalItems.value = currentAlbumLocalId.value
+      ? await library.loadPhotoKitAlbumAssets(currentAlbumLocalId.value)
+      : await library.loadCategoryAssets(
+          currentCategory.value,
+          currentSourceRoot.value
+        );
     selectedIds.value = new Set();
   }
 

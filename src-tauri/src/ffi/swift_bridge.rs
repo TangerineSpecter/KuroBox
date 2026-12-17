@@ -125,6 +125,11 @@ extern "C" {
 
     fn mac_enumerate_photokit_albums(out_json_ptr: *mut *mut c_char) -> i32;
 
+    fn mac_enumerate_photokit_album_asset_ids(
+        album_local_id: *const c_char,
+        out_json_ptr: *mut *mut c_char,
+    ) -> i32;
+
     fn mac_fetch_photokit_thumbnail(
         local_id: *const c_char,
         max_pixel_size: u32,
@@ -297,6 +302,30 @@ pub fn enumerate_photokit_albums() -> Result<Vec<PhotoKitAlbumDto>, String> {
 
 #[cfg(not(target_os = "macos"))]
 pub fn enumerate_photokit_albums() -> Result<Vec<PhotoKitAlbumDto>, String> {
+    Ok(Vec::new())
+}
+
+#[cfg(target_os = "macos")]
+pub fn enumerate_photokit_album_asset_ids(album_local_id: &str) -> Result<Vec<String>, String> {
+    let c_id = CString::new(album_local_id).map_err(|e| format!("invalid album id: {e}"))?;
+    let mut ptr_out: *mut c_char = ptr::null_mut();
+    let rc = unsafe { mac_enumerate_photokit_album_asset_ids(c_id.as_ptr(), &mut ptr_out) };
+    if rc == -10 {
+        return Err("尚未获得系统“照片”访问权限，请在系统设置中授权后重试".into());
+    }
+    if rc != 0 || ptr_out.is_null() {
+        return Err(format!("mac_enumerate_photokit_album_asset_ids failed with code {rc}"));
+    }
+    let json = unsafe {
+        let s = CStr::from_ptr(ptr_out).to_string_lossy().into_owned();
+        mac_free_c_string(ptr_out);
+        s
+    };
+    serde_json::from_str(&json).map_err(|e| format!("failed to parse PhotoKit album asset IDs: {e}"))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn enumerate_photokit_album_asset_ids(_album_local_id: &str) -> Result<Vec<String>, String> {
     Ok(Vec::new())
 }
 

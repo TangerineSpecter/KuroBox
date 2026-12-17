@@ -295,3 +295,15 @@ pub fn get_cleanup_logs(
 pub fn get_photokit_albums() -> Result<Vec<PhotoKitAlbumDto>, String> {
     swift_bridge::enumerate_photokit_albums()
 }
+
+#[tauri::command]
+pub fn get_photokit_album_assets(
+    state: State<'_, AppState>,
+    album_local_id: String,
+    limit: Option<usize>,
+) -> Result<Vec<MediaAssetDto>, String> {
+    let asset_ids = swift_bridge::enumerate_photokit_album_asset_ids(&album_local_id)?;
+    state
+        .db
+        .query_assets_by_external_ids("photokit", &asset_ids, limit.unwrap_or(500))
+}

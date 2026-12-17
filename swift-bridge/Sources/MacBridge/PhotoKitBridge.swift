@@ -199,6 +199,46 @@ public func mac_enumerate_photokit_albums(
     return 0
 }
 
+/// 枚举指定系统相册内全部资产的 localIdentifier 列表（按拍摄时间倒序）。
+@_cdecl("mac_enumerate_photokit_album_asset_ids")
+public func mac_enumerate_photokit_album_asset_ids(
+    _ albumLocalIdPtr: UnsafePointer<CChar>?,
+    _ outJsonPtr: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) -> Int32 {
+    guard let albumLocalIdPtr, let outJsonPtr else { return -1 }
+
+    let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    guard status == .authorized || status == .limited else {
+        return -10
+    }
+
+    let albumId = String(cString: albumLocalIdPtr)
+    let collections = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [albumId], options: nil)
+    guard let collection = collections.firstObject else {
+        guard let emptyJson = encodeJSON([String]()), let cStr = allocateCString(emptyJson) else {
+            return -2
+        }
+        outJsonPtr.pointee = cStr
+        return 0
+    }
+
+    let options = PHFetchOptions()
+    options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+    let assets = PHAsset.fetchAssets(in: collection, options: options)
+
+    var ids: [String] = []
+    ids.reserveCapacity(assets.count)
+    assets.enumerateObjects { asset, _, _ in
+        ids.append(asset.localIdentifier)
+    }
+
+    guard let json = encodeJSON(ids), let cStr = allocateCString(json) else {
+        return -2
+    }
+    outJsonPtr.pointee = cStr
+    return 0
+}
+
 private func requestPhotoKitImageJPEG(
     asset: PHAsset,
     targetPixels: Int,

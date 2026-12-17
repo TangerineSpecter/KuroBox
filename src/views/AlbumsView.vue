@@ -2,7 +2,7 @@
 import { useCleanupStore } from "@/stores/cleanup";
 import { useLibraryStore } from "@/stores/library";
 import { useSettingsStore } from "@/stores/settings";
-import type { CategoryKey, ScanSourceDto } from "@/types/media";
+import type { CategoryKey, PhotoKitAlbumDto, ScanSourceDto } from "@/types/media";
 import { formatBytes, formatDateTime } from "@/utils/format";
 
 const library = useLibraryStore();
@@ -18,6 +18,14 @@ function openSourceAssets(src: ScanSourceDto) {
     sourceRoot: src.pathOrId,
     title: src.displayName,
     subtitle: `${src.pathOrId} · 共 ${src.assetCount} 项媒体`
+  });
+}
+
+function openPhotoKitAlbum(alb: PhotoKitAlbumDto) {
+  cleanup.openCategoryModal("all", {
+    albumLocalId: alb.localId,
+    title: alb.title,
+    subtitle: `macOS 系统相册 · 共 ${alb.assetCount} 项媒体`
   });
 }
 </script>
@@ -218,7 +226,7 @@ function openSourceAssets(src: ScanSourceDto) {
           :key="alb.localId"
           type="button"
           class="cursor-pointer rounded-[12px] border border-[var(--card-border)] bg-[#FAF6EC] px-3 py-2.5 text-left transition hover:bg-[#F3ECDC]"
-          @click="openAlbum('all')"
+          @click="openPhotoKitAlbum(alb)"
         >
           <div class="truncate text-[13px] font-bold text-[var(--ink-primary)]">
             {{ alb.title }}

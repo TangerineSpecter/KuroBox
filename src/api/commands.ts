@@ -166,6 +166,17 @@ export async function fetchPhotoKitAlbums(): Promise<PhotoKitAlbumDto[]> {
   return tauriInvoke<PhotoKitAlbumDto[]>("get_photokit_albums");
 }
 
+export async function fetchPhotoKitAlbumAssets(
+  albumLocalId: string,
+  limit = 500
+): Promise<MediaAssetDto[]> {
+  if (!isTauriRuntime()) return [];
+  return tauriInvoke<MediaAssetDto[]>("get_photokit_album_assets", {
+    albumLocalId,
+    limit
+  });
+}
+
 export async function fetchAppSettings(): Promise<AppSettings | null> {
   if (!isTauriRuntime()) return null;
   return tauriInvoke<AppSettings>("get_app_settings");
