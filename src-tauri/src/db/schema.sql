@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS assets (
 -- AI 分析与质量评分表
 CREATE TABLE IF NOT EXISTS asset_analysis (
     asset_id        INTEGER PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
-    aesthetic_score REAL,                   -- Vision 美学分
+    aesthetic_score REAL,                   -- Vision 美学分 [-1, 1]
+    overall_score   REAL,                   -- 综合可用评分 [0, 100]
     is_utility      INTEGER DEFAULT 0,      -- Vision 工具图标记
     blur_score      REAL,                   -- 拉普拉斯清晰度
     exposure_score  REAL,                   -- 曝光健康度
@@ -93,3 +94,4 @@ CREATE INDEX IF NOT EXISTS idx_assets_deleted ON assets(deleted_at);
 CREATE INDEX IF NOT EXISTS idx_assets_phash ON assets(phash);
 CREATE INDEX IF NOT EXISTS idx_assets_source_root ON assets(source_root);
 CREATE INDEX IF NOT EXISTS idx_groups_type ON asset_groups(group_type);
+CREATE INDEX IF NOT EXISTS idx_analysis_overall_score ON asset_analysis(overall_score);

@@ -7,7 +7,9 @@ use crate::engine::dedup::{
     compute_dhash_64, compute_full_blake3, compute_partial_hash, compute_quality_metrics,
     hamming_distance,
 };
-use crate::engine::scoring::{score_group_candidates, ScoringCandidate};
+use crate::engine::scoring::{
+    compute_asset_overall_score, score_group_candidates, ScoringCandidate, SingleAssetScoreInput,
+};
 use crate::engine::utility::{classify_utility, UtilitySignals};
 use crate::ffi::swift_bridge;
 use crate::pipeline::{EVENT_LIBRARY_UPDATED, EVENT_SCAN_PROGRESS};
@@ -112,9 +114,9 @@ pub fn run_all_stages(
             return Ok(());
         }
 
-        let results: Vec<(i64, Option<(i64, i32, i32, f32, f32)>)> = chunk
+        let results: Vec<(&AssetScanRow, Option<(i64, i32, i32, f32, f32)>)> = chunk
             .par_iter()
-            .map(|asset| {
+            .map(|&asset| {
                 let cache_file = state.thumb_cache_path(asset.id);
                 let Some(jpeg_bytes) = generate_and_cache_thumbnail(
                     &asset.source_type,
@@ -122,11 +124,11 @@ pub fn run_all_stages(
                     &asset.media_type,
                     &cache_file,
                 ) else {
-                    return (asset.id, None);
+                    return (asset, None);
                 };
 
                 let Ok(img) = image::load_from_memory(&jpeg_bytes) else {
-                    return (asset.id, None);
+                    return (asset, None);
                 };
                 let dhash = compute_dhash_64(&img);
                 let (blur, exposure) = compute_quality_metrics(&img);
@@ -135,15 +137,40 @@ pub fn run_all_stages(
                 } else {
                     (img.width() as i32, img.height() as i32)
                 };
-                (asset.id, Some((dhash, w, h, blur, exposure)))
+                (asset, Some((dhash, w, h, blur, exposure)))
             })
             .collect();
 
-        for (asset_id, computed) in results {
+        for (asset, computed) in results {
             if let Some((dhash, w, h, blur, exposure)) = computed {
-                let _ = state
-                    .db
-                    .update_asset_phash_and_dims(asset_id, dhash, w, h, blur, exposure);
+                let ext = Path::new(&asset.filename)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_default();
+                let overall = compute_asset_overall_score(&SingleAssetScoreInput {
+                    width: w,
+                    height: h,
+                    format_ext: &ext,
+                    media_subtypes: asset.media_subtypes,
+                    aesthetic_score: asset.aesthetic_score,
+                    blur_score: Some(blur),
+                    exposure_score: Some(exposure),
+                    has_face: asset.has_face,
+                    face_quality: asset.face_quality,
+                    has_closed_eye: asset.has_closed_eye,
+                    has_smile: asset.has_smile,
+                    is_utility: asset.is_utility,
+                });
+                let _ = state.db.update_asset_phash_and_dims(
+                    asset.id,
+                    dhash,
+                    w,
+                    h,
+                    blur,
+                    exposure,
+                    overall,
+                );
             }
             let done = processed_counter.fetch_add(1, Ordering::Relaxed) + 1;
             if done % 16 == 0 || done == pending_total {
@@ -279,6 +306,33 @@ pub fn run_all_stages(
                         vec_slice,
                         true,
                     );
+                    let ext = Path::new(&asset.filename)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|s| s.to_ascii_lowercase())
+                        .unwrap_or_default();
+                    let overall = compute_asset_overall_score(&SingleAssetScoreInput {
+                        width: asset.width,
+                        height: asset.height,
+                        format_ext: &ext,
+                        media_subtypes: asset.media_subtypes,
+                        aesthetic_score: Some(vision.aesthetic_score),
+                        blur_score: asset.blur_score,
+                        exposure_score: asset.exposure_score,
+                        has_face: asset.has_face,
+                        face_quality: asset.face_quality,
+                        has_closed_eye: asset.has_closed_eye,
+                        has_smile: asset.has_smile,
+                        is_utility: is_util,
+                    });
+                    let _ = state.db.update_asset_aesthetics_and_score(
+                        asset.id,
+                        vision.aesthetic_score,
+                        vision.is_utility,
+                        asset.blur_score,
+                        asset.exposure_score,
+                        overall,
+                    );
                 }
             }
             if (idx + 1) % 8 == 0 || idx + 1 == vision_total {
@@ -373,7 +427,7 @@ pub fn run_clustering_and_scoring(
         }
     }
 
-    // 3. 图片 dHash 聚类（5分钟连拍时间窗 + 多索引哈希分桶 + 云端重复识别）
+    // 3. 图片 dHash 聚类（5分钟连拍时间窗 + 多索引哈希分桶 + 截图隔离 + 云端重复识别）
     let level = SimilarityLevel::from_str_key(similarity_level);
     let hash_candidates: Vec<HashCandidate> = assets
         .iter()
@@ -387,6 +441,7 @@ pub fn run_clustering_and_scoring(
                 width: a.width,
                 height: a.height,
                 is_cloud_only: a.is_cloud_only,
+                is_screenshot: (a.media_subtypes & SUBTYPE_SCREENSHOT) != 0,
             })
         })
         .collect();
@@ -460,16 +515,48 @@ pub fn run_clustering_and_scoring(
         raw_groups.push(("similar".into(), member_ids));
     }
 
-    // Stage 5: 仅对已成组的相似/连拍候选图片运行人脸质量与闭眼/微笑检测（架构方案 4.6 节）
+    // Stage 5: 对已成组相似/连拍/重复候选图片精准运行 Apple Vision 美学与人脸质量检测
     let mut need_face_ids: Vec<i64> = Vec::new();
+    let mut need_aesthetics_rows: Vec<AssetScanRow> = Vec::new();
+    let mut seen_aesthetics: HashSet<i64> = HashSet::new();
     let asset_lookup: HashMap<i64, &AssetScanRow> = assets.iter().map(|a| (a.id, a)).collect();
+
     for (gt, member_ids) in &raw_groups {
-        if gt == "burst" || gt == "similar" {
-            for &id in member_ids {
-                if let Some(a) = asset_lookup.get(&id) {
-                    if a.media_type == "image" && a.face_quality.is_none() {
-                        need_face_ids.push(id);
-                    }
+        for &id in member_ids {
+            let Some(a) = asset_lookup.get(&id) else {
+                continue;
+            };
+            if a.media_type != "image" {
+                continue;
+            }
+            if (gt == "burst" || gt == "similar" || gt == "cloud_dup")
+                && a.aesthetic_score.is_none()
+                && seen_aesthetics.insert(id)
+            {
+                need_aesthetics_rows.push((*a).clone());
+            }
+            if (gt == "burst" || gt == "similar") && a.face_quality.is_none() {
+                need_face_ids.push(id);
+            }
+        }
+    }
+
+    let mut refreshed_needed = false;
+
+    if !need_aesthetics_rows.is_empty() {
+        let batch_rows: Vec<AssetScanRow> = need_aesthetics_rows.into_iter().take(600).collect();
+        for chunk in batch_rows.chunks(16) {
+            let scored_chunk: Vec<_> = chunk
+                .par_iter()
+                .filter_map(|row| score_single_row_with_vision(state, row))
+                .collect();
+            for (row, aes, is_vis_util, blur, exposure, overall) in scored_chunk {
+                if state
+                    .db
+                    .update_asset_aesthetics_and_score(row.id, aes, is_vis_util, blur, exposure, overall)
+                    .is_ok()
+                {
+                    refreshed_needed = true;
                 }
             }
         }
@@ -480,17 +567,26 @@ pub fn run_clustering_and_scoring(
             let cache_file = state.thumb_cache_path(id);
             if let Ok(bytes) = std::fs::read(&cache_file) {
                 if let Ok(face) = swift_bridge::analyze_faces(&bytes) {
-                    let _ = state.db.update_asset_face_analysis(
-                        id,
-                        face.has_face,
-                        face.face_quality,
-                        face.has_closed_eye,
-                        face.has_smile,
-                    );
+                    if state
+                        .db
+                        .update_asset_face_analysis(
+                            id,
+                            face.has_face,
+                            face.face_quality,
+                            face.has_closed_eye,
+                            face.has_smile,
+                        )
+                        .is_ok()
+                    {
+                        refreshed_needed = true;
+                    }
                 }
             }
         }
-        // 重新拉取包含最新人脸字段的资产行用于优选打分
+    }
+
+    if refreshed_needed {
+        // 重新拉取包含最新 Apple Vision 美学分与人脸字段的资产行用于优选打分
         assets = state.db.load_active_assets_for_pipeline()?;
     }
 
@@ -506,6 +602,105 @@ pub fn run_clustering_and_scoring(
     let groups_count = final_groups.len();
     state.db.replace_asset_groups(&final_groups)?;
     Ok((groups_count, dup_extra_count))
+}
+
+fn score_single_row_with_vision(
+    state: &AppState,
+    row: &AssetScanRow,
+) -> Option<(AssetScanRow, f32, bool, Option<f32>, Option<f32>, f32)> {
+    let cache_file = state.thumb_cache_path(row.id);
+    let bytes = generate_and_cache_thumbnail(
+        &row.source_type,
+        &row.external_id,
+        &row.media_type,
+        &cache_file,
+    )?;
+    let (aes, is_vis_util) = swift_bridge::score_image_aesthetics(&bytes).ok()?;
+    let (blur, exposure) = image::load_from_memory(&bytes)
+        .ok()
+        .map(|img| compute_quality_metrics(&img))
+        .map(|(b, e)| (Some(b), Some(e)))
+        .unwrap_or((row.blur_score, row.exposure_score));
+
+    let ext = Path::new(&row.filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let overall = compute_asset_overall_score(&SingleAssetScoreInput {
+        width: row.width,
+        height: row.height,
+        format_ext: &ext,
+        media_subtypes: row.media_subtypes,
+        aesthetic_score: Some(aes),
+        blur_score: blur,
+        exposure_score: exposure,
+        has_face: row.has_face,
+        face_quality: row.face_quality,
+        has_closed_eye: row.has_closed_eye,
+        has_smile: row.has_smile,
+        is_utility: row.is_utility || is_vis_util,
+    });
+
+    Some((row.clone(), aes, is_vis_util, blur, exposure, overall))
+}
+
+/// 批量用 Apple Vision 美学评分模型评估未评分图片，实时落盘并推送 0~100 分布刷新事件。
+pub fn run_batch_vision_scoring(
+    app: Option<&AppHandle>,
+    state: &AppState,
+    max_count: usize,
+    similarity_level: &str,
+) -> Result<(usize, usize), String> {
+    let candidates = state.db.load_images_for_vision_scoring(max_count)?;
+    let total = candidates.len();
+    emit_stage(app, state, 3, "Apple Vision 美学评分中", 0, total);
+
+    let mut processed = 0usize;
+    let mut updated_any = false;
+
+    for chunk in candidates.chunks(THUMB_BATCH_SIZE) {
+        if cancelled(state) {
+            break;
+        }
+        let results: Vec<_> = chunk
+            .par_iter()
+            .filter_map(|row| score_single_row_with_vision(state, row))
+            .collect();
+
+        for (row, aes, is_vis_util, blur, exposure, overall) in results {
+            if state
+                .db
+                .update_asset_aesthetics_and_score(row.id, aes, is_vis_util, blur, exposure, overall)
+                .is_ok()
+            {
+                updated_any = true;
+            }
+        }
+
+        processed += chunk.len();
+        emit_stage(
+            app,
+            state,
+            3,
+            "Apple Vision 美学评分中",
+            processed.min(total),
+            total,
+        );
+
+        if updated_any && processed % 160 == 0 {
+            if let Some(app_handle) = app {
+                let _ = app_handle.emit(EVENT_LIBRARY_UPDATED, processed);
+            }
+        }
+    }
+
+    if updated_any && !cancelled(state) {
+        return run_clustering_and_scoring(state, similarity_level);
+    }
+
+    let groups_count = state.db.query_asset_groups(None, 500).map(|g| g.len()).unwrap_or(0);
+    Ok((groups_count, 0))
 }
 
 /// Stage 1：按 file_size 分桶 -> 淘汰唯一大小文件（过滤 90%+）-> 头尾 16KB 哈希 -> 全量 BLAKE3。
@@ -784,6 +979,24 @@ mod tests {
             .expect("mark reviewed");
         let after_overview = state.db.get_library_overview(300).expect("overview after review");
         assert_eq!(after_overview.unreviewed_total, 8);
+        assert_eq!(after_overview.insights.score_distribution.len(), 10);
+        assert!(after_overview.insights.total_scored_count >= 7);
+
+        let scored_page = state
+            .db
+            .query_assets_page(&AssetQueryFilter {
+                score_min: Some(0.0),
+                score_max: Some(100.0),
+                sort_by: Some("score_desc".into()),
+                ..Default::default()
+            })
+            .expect("query scored assets desc");
+        assert!(scored_page.total_count >= 7);
+        for pair in scored_page.items.windows(2) {
+            let s0 = pair[0].overall_score.unwrap_or(0.0);
+            let s1 = pair[1].overall_score.unwrap_or(0.0);
+            assert!(s0 >= s1);
+        }
 
         let _ = std::fs::remove_dir_all(&root);
     }

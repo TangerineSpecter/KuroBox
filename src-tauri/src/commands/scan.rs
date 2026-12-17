@@ -1,7 +1,7 @@
 use crate::db::repository::ScanSourceDto;
 use crate::ffi::swift_bridge;
 use crate::pipeline::stages::run_clustering_and_scoring;
-use crate::pipeline::{spawn_scan_pipeline, EVENT_SCAN_COMPLETED};
+use crate::pipeline::{spawn_scan_pipeline, spawn_vision_scoring_task, EVENT_SCAN_COMPLETED};
 use crate::scanner::local::LocalDirectorySource;
 use crate::scanner::photokit::PhotoKitSource;
 use crate::scanner::MediaSource;
@@ -121,4 +121,19 @@ pub fn recluster_groups(
     });
     let _ = app.emit(EVENT_SCAN_COMPLETED, &progress);
     Ok(groups_count)
+}
+
+#[tauri::command]
+pub fn start_vision_scoring(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    max_count: Option<usize>,
+    similarity_level: Option<String>,
+) -> Result<ScanProgress, String> {
+    spawn_vision_scoring_task(
+        app,
+        state.inner().clone(),
+        max_count.unwrap_or(0),
+        similarity_level.unwrap_or_else(|| "standard".into()),
+    )
 }

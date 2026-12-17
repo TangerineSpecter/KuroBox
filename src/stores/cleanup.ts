@@ -30,6 +30,7 @@ export const useCleanupStore = defineStore("cleanup", () => {
   const customModalSubtitle = ref<string | null>(null);
   const currentSourceRoot = ref<string | undefined>(undefined);
   const currentAlbumLocalId = ref<string | undefined>(undefined);
+  const currentScoreRange = ref<{ min: number; max: number } | undefined>(undefined);
   const modalItems = ref<MediaAssetDto[]>([]);
   const modalLoading = ref(false);
   const selectedIds = ref<Set<number>>(new Set());
@@ -86,6 +87,8 @@ export const useCleanupStore = defineStore("cleanup", () => {
     options?: {
       sourceRoot?: string;
       albumLocalId?: string;
+      scoreMin?: number;
+      scoreMax?: number;
       title?: string;
       subtitle?: string;
     }
@@ -94,15 +97,24 @@ export const useCleanupStore = defineStore("cleanup", () => {
     currentCategory.value = category;
     currentSourceRoot.value = options?.sourceRoot;
     currentAlbumLocalId.value = options?.albumLocalId;
+    currentScoreRange.value =
+      options?.scoreMin !== undefined && options?.scoreMax !== undefined
+        ? { min: options.scoreMin, max: options.scoreMax }
+        : undefined;
     customModalTitle.value = options?.title ?? null;
     customModalSubtitle.value = options?.subtitle ?? null;
     selectedIds.value = new Set();
     modalOpen.value = true;
     modalLoading.value = true;
     try {
-      modalItems.value = options?.albumLocalId
-        ? await library.loadPhotoKitAlbumAssets(options.albumLocalId)
-        : await library.loadCategoryAssets(category, options?.sourceRoot);
+      modalItems.value = currentScoreRange.value
+        ? await library.loadScoreRangeAssets(
+            currentScoreRange.value.min,
+            currentScoreRange.value.max
+          )
+        : options?.albumLocalId
+          ? await library.loadPhotoKitAlbumAssets(options.albumLocalId)
+          : await library.loadCategoryAssets(category, options?.sourceRoot);
     } finally {
       modalLoading.value = false;
     }
@@ -115,6 +127,7 @@ export const useCleanupStore = defineStore("cleanup", () => {
     customModalSubtitle.value = null;
     currentSourceRoot.value = undefined;
     currentAlbumLocalId.value = undefined;
+    currentScoreRange.value = undefined;
   }
 
   function toggleItemSelection(id: number) {
@@ -172,12 +185,17 @@ export const useCleanupStore = defineStore("cleanup", () => {
     const targets = selectedItems.value;
     if (targets.length === 0) return;
     await library.slimLivePhotos(targets);
-    modalItems.value = currentAlbumLocalId.value
-      ? await library.loadPhotoKitAlbumAssets(currentAlbumLocalId.value)
-      : await library.loadCategoryAssets(
-          currentCategory.value,
-          currentSourceRoot.value
-        );
+    modalItems.value = currentScoreRange.value
+      ? await library.loadScoreRangeAssets(
+          currentScoreRange.value.min,
+          currentScoreRange.value.max
+        )
+      : currentAlbumLocalId.value
+        ? await library.loadPhotoKitAlbumAssets(currentAlbumLocalId.value)
+        : await library.loadCategoryAssets(
+            currentCategory.value,
+            currentSourceRoot.value
+          );
     selectedIds.value = new Set();
   }
 

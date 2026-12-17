@@ -38,7 +38,13 @@ const isLivePhotoCategory = computed(
 function openItemLightbox(index: number) {
   lightbox.open({
     title: meta.value.title,
-    entries: cleanup.modalItems.map((asset) => ({ asset })),
+    entries: cleanup.modalItems.map((asset) => ({
+      asset,
+      badgeText:
+        asset.overallScore != null
+          ? `${asset.overallScore.toFixed(1)}分${asset.aestheticScore != null ? " · Apple Vision" : ""}`
+          : undefined
+    })),
     startIndex: index,
     isSelected: (id) => cleanup.selectedIds.has(id),
     onToggleSelect: (id) => cleanup.toggleItemSelection(id)
@@ -132,6 +138,18 @@ function openItemLightbox(index: number) {
                 <div class="flex items-center gap-1.5">
                   <span class="truncate text-[13.5px] font-bold text-[var(--ink-primary)]">
                     {{ item.filename }}
+                  </span>
+                  <span
+                    v-if="item.overallScore != null"
+                    class="serif-num shrink-0 rounded-full px-1.5 py-0.5 text-[10.5px] font-bold"
+                    :class="
+                      item.overallScore >= 70
+                        ? 'bg-[#FAF0EC] text-[var(--accent-red)]'
+                        : 'bg-[#F3ECD8] text-[#6B5120]'
+                    "
+                    :title="item.aestheticScore != null ? '含 Apple Silicon Vision 美学模型评分' : '画质与元数据初评'"
+                  >
+                    {{ item.overallScore.toFixed(1) }}分
                   </span>
                   <span
                     v-if="item.reviewed"

@@ -95,6 +95,16 @@ export async function invokeRescanAllSources(
   });
 }
 
+export async function invokeStartVisionScoring(
+  maxCount = 0,
+  similarityLevel = "standard"
+): Promise<ScanProgress> {
+  return tauriInvoke<ScanProgress>("start_vision_scoring", {
+    maxCount,
+    similarityLevel
+  });
+}
+
 export async function invokeCancelScan(): Promise<void> {
   if (!isTauriRuntime()) return;
   await tauriInvoke<void>("cancel_scan");

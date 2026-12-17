@@ -64,6 +64,7 @@ pub fn run() {
             commands::scan::remove_scan_source,
             commands::scan::request_photokit_permission,
             commands::scan::recluster_groups,
+            commands::scan::start_vision_scoring,
             commands::library::get_library_overview,
             commands::library::get_category_assets,
             commands::library::query_assets,

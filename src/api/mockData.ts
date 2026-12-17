@@ -86,7 +86,16 @@ export function createEmptyOverview(largeVideoThresholdMb = 300): LibraryOvervie
         month: idx + 1,
         count: 0
       })),
-      monthlyByYear: []
+      monthlyByYear: [],
+      scoreDistribution: Array.from({ length: 10 }, (_, idx) => ({
+        min: idx * 10,
+        max: (idx + 1) * 10,
+        label: `${idx * 10}~${(idx + 1) * 10}`,
+        count: 0
+      })),
+      visionScoredCount: 0,
+      totalScoredCount: 0,
+      avgScore: 0
     },
     freedTotalBytes: 0
   };
@@ -125,6 +134,7 @@ function demoAsset(
     reviewed: false,
     aestheticScore: 0.72,
     blurScore: 84,
+    overallScore: Number((62 + ((id * 13) % 34) + 0.4).toFixed(1)),
     isUtility: false,
     utilityCategory: null,
     utilityReason: null,
@@ -359,7 +369,22 @@ export function createDemoOverview(): LibraryOverview {
             { month: 12, count: 1 }
           ]
         }
-      ]
+      ],
+      scoreDistribution: [
+        { min: 0, max: 10, label: "0~10", count: 2 },
+        { min: 10, max: 20, label: "10~20", count: 4 },
+        { min: 20, max: 30, label: "20~30", count: 7 },
+        { min: 30, max: 40, label: "30~40", count: 12 },
+        { min: 40, max: 50, label: "40~50", count: 18 },
+        { min: 50, max: 60, label: "50~60", count: 29 },
+        { min: 60, max: 70, label: "60~70", count: 44 },
+        { min: 70, max: 80, label: "70~80", count: 51 },
+        { min: 80, max: 90, label: "80~90", count: 31 },
+        { min: 90, max: 100, label: "90~100", count: 11 }
+      ],
+      visionScoredCount: 209,
+      totalScoredCount: 209,
+      avgScore: 69.4
     },
     freedTotalBytes: 0
   };

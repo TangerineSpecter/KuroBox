@@ -93,3 +93,69 @@ pub fn spawn_scan_pipeline(
 
     Ok(())
 }
+
+/// 异步后台批量执行 Apple Silicon Vision 美学评分，每批实时回写 0~100 分与刷新统计。
+pub fn spawn_vision_scoring_task(
+    app: AppHandle,
+    state: AppState,
+    max_count: usize,
+    similarity_level: String,
+) -> Result<ScanProgress, String> {
+    {
+        let mut progress = state
+            .scan_progress
+            .lock()
+            .map_err(|_| "scan progress lock poisoned".to_string())?;
+        if progress.is_running {
+            return Err("当前已有分析任务正在运行，请等待完成或先取消".into());
+        }
+        *progress = ScanProgress {
+            is_running: true,
+            stage: 3,
+            stage_label: "Apple Vision 美学评分中".into(),
+            source_name: "Apple Silicon Vision NPU".into(),
+            processed: 0,
+            total: 0,
+            duplicates_found: 0,
+            similar_groups_found: 0,
+            last_error: None,
+        };
+    }
+
+    state.scan_cancel.store(false, Ordering::SeqCst);
+    let initial_snapshot = state.current_progress();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let outcome = stages::run_batch_vision_scoring(
+            Some(&app),
+            &state,
+            max_count,
+            &similarity_level,
+        );
+
+        let final_progress = state.update_progress(|p| {
+            p.is_running = false;
+            match &outcome {
+                Ok((groups, dups)) => {
+                    if state.scan_cancel.load(Ordering::SeqCst) {
+                        p.stage_label = "已取消 Apple Vision 评分".into();
+                    } else {
+                        p.stage = 5;
+                        p.stage_label = "Apple Vision 美学评分完成".into();
+                        p.similar_groups_found = *groups;
+                        p.duplicates_found = *dups;
+                    }
+                }
+                Err(err) => {
+                    p.stage_label = "美学评分中断".into();
+                    p.last_error = Some(err.clone());
+                }
+            }
+        });
+
+        let _ = app.emit(EVENT_SCAN_PROGRESS, &final_progress);
+        let _ = app.emit(EVENT_SCAN_COMPLETED, &final_progress);
+    });
+
+    Ok(initial_snapshot)
+}

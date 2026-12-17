@@ -42,6 +42,7 @@ export interface MediaAssetDto {
   reviewed: boolean;
   aestheticScore: number | null;
   blurScore: number | null;
+  overallScore?: number | null;
   isUtility: boolean;
   utilityCategory: string | null;
   utilityReason: string | null;
@@ -92,6 +93,13 @@ export interface YearlyMonthlyItem {
   months: MonthCountItem[];
 }
 
+export interface ScoreBucketItem {
+  min: number;
+  max: number;
+  label: string;
+  count: number;
+}
+
 export interface LibraryInsights {
   spanYears: number;
   spanMonths: number;
@@ -107,6 +115,10 @@ export interface LibraryInsights {
   yearlyDistribution: YearCountItem[];
   peakYearMonthly: MonthCountItem[];
   monthlyByYear: YearlyMonthlyItem[];
+  scoreDistribution: ScoreBucketItem[];
+  visionScoredCount: number;
+  totalScoredCount: number;
+  avgScore: number;
 }
 
 export interface LibraryOverview {
@@ -203,10 +215,12 @@ export interface AssetQueryFilter {
   mediaType?: "all" | "image" | "video" | "screenshot";
   onlyUnreviewed?: boolean;
   search?: string;
-  sortBy?: "date_desc" | "size_desc" | "random";
+  sortBy?: "date_desc" | "size_desc" | "score_desc" | "random";
   limit?: number;
   offset?: number;
   largeVideoThresholdMb?: number;
+  scoreMin?: number;
+  scoreMax?: number;
 }
 
 export interface AssetPageDto {

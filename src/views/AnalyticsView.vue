@@ -2,7 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { useCleanupStore } from "@/stores/cleanup";
 import { useLibraryStore } from "@/stores/library";
-import type { CategoryKey, YearlyMonthlyItem } from "@/types/media";
+import type { CategoryKey, ScoreBucketItem, YearlyMonthlyItem } from "@/types/media";
 import { formatBytes } from "@/utils/format";
 
 const library = useLibraryStore();
@@ -65,6 +65,14 @@ const maxMonthlyCount = computed(() =>
   Math.max(1, ...activeMonths.value.map((m) => m.count))
 );
 
+const scoreDistribution = computed<ScoreBucketItem[]>(
+  () => library.overview.insights.scoreDistribution ?? []
+);
+
+const maxScoreBucketCount = computed(() =>
+  Math.max(1, ...scoreDistribution.value.map((b) => b.count))
+);
+
 const activeYearPeakMonth = computed(() => {
   const year = activeYearEntry.value?.year ?? 0;
   let best = { month: 0, count: 0 };
@@ -87,6 +95,21 @@ function pctOfReclaim(bytes: number): string {
 function monthHeight(count: number): string {
   if (count <= 0) return "4px";
   return `${Math.max(6, Math.round((count / maxMonthlyCount.value) * 60))}px`;
+}
+
+function scoreBarHeight(count: number): string {
+  if (count <= 0) return "4px";
+  return `${Math.max(8, Math.round((count / maxScoreBucketCount.value) * 64))}px`;
+}
+
+function openScoreBucket(bucket: ScoreBucketItem) {
+  if (bucket.count <= 0) return;
+  cleanup.openCategoryModal("all", {
+    scoreMin: bucket.min,
+    scoreMax: bucket.max,
+    title: `评分 ${bucket.label} 分的照片`,
+    subtitle: `按综合评分从高到低排列（共 ${bucket.count} 项 · 点击左侧缩略图可放大对比）`
+  });
 }
 
 function openCat(cat: CategoryKey) {
@@ -474,6 +497,92 @@ function openCat(cat: CategoryKey) {
             {{ m.month }}月
           </span>
         </div>
+      </div>
+    </section>
+
+    <!-- Row 5: Photo Quality & Apple Vision Score Distribution (0~100) -->
+    <section class="flex flex-col gap-3 rounded-[18px] border border-[var(--card-border)] bg-[var(--card-light)] p-4">
+      <div class="flex flex-wrap items-center justify-between gap-2.5">
+        <div>
+          <div class="flex items-center gap-2">
+            <h3 class="text-[15.5px] font-extrabold text-[var(--ink-primary)]">
+              照片评分分布（0 ~ 100 分）
+            </h3>
+            <span
+              v-if="library.overview.insights.visionScoredCount > 0"
+              class="rounded-full bg-[#EEF3F7] px-2 py-0.5 text-[10.5px] font-bold text-[var(--accent-blue)]"
+            >
+              Apple Vision · {{ library.overview.insights.visionScoredCount }} 张
+            </span>
+          </div>
+          <p class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
+            <template v-if="library.overview.insights.totalScoredCount > 0">
+              已评 {{ library.overview.insights.totalScoredCount }} 张照片 · 平均
+              <strong class="serif-num text-[var(--ink-primary)]">
+                {{ library.overview.insights.avgScore.toFixed(1) }} 分
+              </strong>
+              · 点击任意分数区间柱状图按分值从高到低查看
+            </template>
+            <template v-else>
+              点击右侧按钮即可调用 Apple Silicon Vision 美学模型批量评分
+            </template>
+          </p>
+        </div>
+
+        <button
+          type="button"
+          :disabled="library.scanProgress.isRunning || library.overview.photosCount === 0"
+          class="shrink-0 whitespace-nowrap cursor-pointer rounded-full border border-[var(--card-border)] bg-[var(--card-dark)] px-3.5 py-1.5 text-[11.5px] font-bold text-[var(--ink-on-dark)] transition hover:bg-[var(--accent-red)] disabled:cursor-not-allowed disabled:opacity-45"
+          @click="library.startVisionScoring"
+        >
+          {{
+            library.scanProgress.isRunning
+              ? "评分分析进行中…"
+              : library.overview.insights.visionScoredCount >= library.overview.photosCount &&
+                  library.overview.photosCount > 0
+                ? "Apple Vision 已全量完成"
+                : "运行 Apple Vision 评分"
+          }}
+        </button>
+      </div>
+
+      <div class="grid h-[106px] grid-cols-10 items-end gap-2 pt-1">
+        <button
+          v-for="bucket in scoreDistribution"
+          :key="bucket.label"
+          type="button"
+          :disabled="bucket.count === 0"
+          class="group flex h-[102px] flex-col items-center justify-end gap-1 rounded-[10px] px-1 py-1 transition"
+          :class="
+            bucket.count > 0
+              ? 'cursor-pointer hover:bg-[#F4EFE2]'
+              : 'cursor-default opacity-60'
+          "
+          :title="`${bucket.label} 分 · ${bucket.count} 张${bucket.count > 0 ? '（点击从高到低查看）' : ''}`"
+          @click="openScoreBucket(bucket)"
+        >
+          <span class="serif-num text-[10px] text-[var(--ink-secondary)]">
+            {{ bucket.count }}
+          </span>
+          <div class="flex h-[64px] w-full items-end justify-center">
+            <div
+              class="w-full max-w-[26px] rounded-t-[6px] rounded-b-[3px] transition-all group-hover:opacity-90"
+              :class="
+                bucket.count === 0
+                  ? 'bg-[#E5DEC9]'
+                  : bucket.min >= 70
+                    ? 'bg-[var(--accent-red)]'
+                    : bucket.min >= 40
+                      ? 'bg-[var(--accent-gold-bar)]'
+                      : 'bg-[#C4BBA6]'
+              "
+              :style="{ height: scoreBarHeight(bucket.count) }"
+            ></div>
+          </div>
+          <span class="serif-num text-[10px] text-[var(--ink-muted)]">
+            {{ bucket.label }}
+          </span>
+        </button>
       </div>
     </section>
   </div>

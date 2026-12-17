@@ -121,6 +121,39 @@ public func mac_analyze_image_vision(
     return 0
 }
 
+/// 轻量仅调用 Apple Silicon Vision 美学评分请求（VNCalculateImageAestheticsScoresRequest，单张约 5ms）。
+@_cdecl("mac_score_image_aesthetics")
+public func mac_score_image_aesthetics(
+    _ imageBytes: UnsafePointer<UInt8>?,
+    _ imageLen: Int,
+    _ outScore: UnsafeMutablePointer<Float>?,
+    _ outIsUtility: UnsafeMutablePointer<Bool>?
+) -> Int32 {
+    guard let imageBytes, imageLen > 0, let outScore, let outIsUtility else {
+        return -1
+    }
+    guard #available(macOS 15.0, *) else {
+        return -10
+    }
+
+    let data = Data(bytes: imageBytes, count: imageLen)
+    let handler = VNImageRequestHandler(data: data, options: [:])
+    let aestheticsRequest = VNCalculateImageAestheticsScoresRequest()
+
+    do {
+        try handler.perform([aestheticsRequest])
+    } catch {
+        return -2
+    }
+
+    guard let aesthetics = aestheticsRequest.results?.first else {
+        return -3
+    }
+    outScore.pointee = aesthetics.overallScore
+    outIsUtility.pointee = aesthetics.isUtility
+    return 0
+}
+
 /// 仅对相似组候选图执行人脸质量评分（Vision）与闭眼/微笑检测（Core Image）。
 @_cdecl("mac_analyze_faces")
 public func mac_analyze_faces(

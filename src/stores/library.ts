@@ -20,7 +20,8 @@ import {
   invokeRevealInFinder,
   invokeSlimLivePhotos,
   invokeStartLocalScan,
-  invokeStartPhotoKitScan
+  invokeStartPhotoKitScan,
+  invokeStartVisionScoring
 } from "@/api/commands";
 import {
   createDemoAssetGroups,
@@ -375,6 +376,25 @@ export const useLibraryStore = defineStore("library", () => {
     }
   }
 
+  async function startVisionScoring(): Promise<boolean> {
+    if (!isTauriRuntime()) {
+      showToast("Apple Silicon Vision 美学评分需在 macOS 原生桌面端运行");
+      return false;
+    }
+    const settingsStore = useSettingsStore();
+    try {
+      scanProgress.value = await invokeStartVisionScoring(
+        0,
+        settingsStore.settings.similarityLevel
+      );
+      showToast("已启动 Apple Silicon Vision 美学评分（可在顶部随时取消）");
+      return true;
+    } catch (err) {
+      showToast(`启动美学评分失败：${String(err)}`);
+      return false;
+    }
+  }
+
   async function removeScanSource(sourceId: number) {
     if (!isTauriRuntime()) return;
     try {
@@ -461,6 +481,34 @@ export const useLibraryStore = defineStore("library", () => {
       return demoCategories.value.all;
     }
     return fetchPhotoKitAlbumAssets(albumLocalId, 500);
+  }
+
+  async function loadScoreRangeAssets(
+    scoreMin: number,
+    scoreMax: number
+  ): Promise<MediaAssetDto[]> {
+    if (isDemoMode.value || !isTauriRuntime()) {
+      return [...demoCategories.value.all]
+        .filter((i) => {
+          if (i.mediaType !== "image") return false;
+          const s = i.overallScore ?? 68;
+          return scoreMax >= 100
+            ? s >= scoreMin && s <= scoreMax
+            : s >= scoreMin && s < scoreMax;
+        })
+        .sort((a, b) => (b.overallScore ?? 0) - (a.overallScore ?? 0));
+    }
+    const settingsStore = useSettingsStore();
+    const page = await fetchAssetsPage({
+      mediaType: "image",
+      scoreMin,
+      scoreMax,
+      sortBy: "score_desc",
+      limit: 300,
+      offset: 0,
+      largeVideoThresholdMb: settingsStore.settings.largeVideoThresholdMb
+    });
+    return page.items;
   }
 
   async function markAssetsReviewed(assetIds: number[], reviewed: boolean) {
@@ -706,7 +754,9 @@ export const useLibraryStore = defineStore("library", () => {
     cancelActiveScan,
     loadCategoryAssets,
     loadPhotoKitAlbumAssets,
+    loadScoreRangeAssets,
     markAssetsReviewed,
+    startVisionScoring,
     slimLivePhotos,
     revealAssetInFinder,
     cleanAssets,

@@ -122,6 +122,7 @@ pub struct HashCandidate {
     pub width: i32,
     pub height: i32,
     pub is_cloud_only: bool,
+    pub is_screenshot: bool,
 }
 
 /// 时间窗口预聚类（5 分钟连拍窗口）+ dHash 汉明距离聚类，返回 (group_type, member_asset_ids)。
@@ -146,6 +147,9 @@ pub fn cluster_by_phash(
         for j in (i + 1)..n {
             if sorted[j].taken_at - sorted[i].taken_at > BURST_WINDOW_SECS {
                 break;
+            }
+            if sorted[i].is_screenshot != sorted[j].is_screenshot {
+                continue;
             }
             if hamming_distance(sorted[i].phash, sorted[j].phash) <= threshold {
                 dsu.union(i, j);
@@ -172,6 +176,9 @@ pub fn cluster_by_phash(
                 for b in (a + 1)..indices.len() {
                     let i = indices[a];
                     let j = indices[b];
+                    if sorted[i].is_screenshot != sorted[j].is_screenshot {
+                        continue;
+                    }
                     if hamming_distance(sorted[i].phash, sorted[j].phash) <= threshold {
                         dsu.union(i, j);
                     }
@@ -233,6 +240,7 @@ mod tests {
                 width: 4032,
                 height: 3024,
                 is_cloud_only: false,
+                is_screenshot: false,
             },
             HashCandidate {
                 asset_id: 11,
@@ -242,6 +250,7 @@ mod tests {
                 width: 4032,
                 height: 3024,
                 is_cloud_only: false,
+                is_screenshot: false,
             },
             HashCandidate {
                 asset_id: 12,
@@ -251,6 +260,17 @@ mod tests {
                 width: 4032,
                 height: 3024,
                 is_cloud_only: false,
+                is_screenshot: false,
+            },
+            HashCandidate {
+                asset_id: 13,
+                phash: 0b1010_1010_1111_0000, // 同 pHash 但为系统截图，禁止混入实拍组
+                taken_at: 1_700_000_001,
+                file_size: 1_200_000,
+                width: 1170,
+                height: 2532,
+                is_cloud_only: false,
+                is_screenshot: true,
             },
         ];
 

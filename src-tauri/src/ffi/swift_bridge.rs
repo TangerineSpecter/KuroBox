@@ -147,6 +147,13 @@ extern "C" {
         out_result: *mut VisionAnalysisResultRaw,
     ) -> i32;
 
+    fn mac_score_image_aesthetics(
+        image_bytes: *const u8,
+        image_len: usize,
+        out_score: *mut f32,
+        out_is_utility: *mut bool,
+    ) -> i32;
+
     fn mac_analyze_faces(
         image_bytes: *const u8,
         image_len: usize,
@@ -471,6 +478,32 @@ pub fn analyze_image_vision(image_bytes: &[u8], run_ocr: bool) -> Result<VisionA
 #[cfg(not(target_os = "macos"))]
 pub fn analyze_image_vision(_image_bytes: &[u8], _run_ocr: bool) -> Result<VisionAnalysis, String> {
     Err("Vision bridge is only available on macOS".into())
+}
+
+#[cfg(target_os = "macos")]
+pub fn score_image_aesthetics(image_bytes: &[u8]) -> Result<(f32, bool), String> {
+    let mut score: f32 = 0.0;
+    let mut is_utility = false;
+    let rc = unsafe {
+        mac_score_image_aesthetics(
+            image_bytes.as_ptr(),
+            image_bytes.len(),
+            &mut score,
+            &mut is_utility,
+        )
+    };
+    if rc == 0 {
+        Ok((score, is_utility))
+    } else if rc == -10 {
+        Err("Apple Vision 美学评分需要 macOS 15+".into())
+    } else {
+        Err(format!("mac_score_image_aesthetics failed with code {rc}"))
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn score_image_aesthetics(_image_bytes: &[u8]) -> Result<(f32, bool), String> {
+    Err("Vision aesthetics bridge is only available on macOS".into())
 }
 
 #[cfg(target_os = "macos")]
