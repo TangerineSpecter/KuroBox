@@ -171,7 +171,7 @@ public func mac_decode_thumbnail(
     let targetPixels = max(64, Int(maxPixelSize))
     let thumbOptions: [CFString: Any] = [
         kCGImageSourceCreateThumbnailFromImageIfAbsent: true,
-        kCGImageSourceCreateThumbnailFromImageAlways: false,
+        kCGImageSourceCreateThumbnailFromImageAlways: targetPixels >= 768,
         kCGImageSourceThumbnailMaxPixelSize: targetPixels,
         kCGImageSourceCreateThumbnailWithTransform: true,
         kCGImageSourceShouldCacheImmediately: true

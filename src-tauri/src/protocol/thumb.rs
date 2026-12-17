@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use tauri::http::{header, Response, StatusCode};
 use tauri::{Manager, Runtime, UriSchemeContext, UriSchemeResponder};
 
-/// Tauri 2.0 异步自定义缩略图协议：`thumb://localhost/{asset_id}`
-/// 严禁通过 invoke 传输 Base64；独立线程池按需读取缓存或调用 Swift ImageIO/PhotoKit 硬件生成 384px 缩略图。
+/// Tauri 2.0 异步自定义缩略图协议：`thumb://localhost/{asset_id}`（支持 `?size=hd` 按需 1024px 高清预览）
+/// 严禁通过 invoke 传输 Base64；独立线程池按需读取缓存或调用 Swift ImageIO/PhotoKit 硬件生成。
 pub fn handle_thumb_protocol<R: Runtime>(
     ctx: UriSchemeContext<'_, R>,
     request: tauri::http::Request<Vec<u8>>,
@@ -13,6 +13,11 @@ pub fn handle_thumb_protocol<R: Runtime>(
 ) {
     let app = ctx.app_handle().clone();
     let uri_path = request.uri().path().trim_start_matches('/').to_string();
+    let is_hd = request
+        .uri()
+        .query()
+        .map(|q| q.split('&').any(|kv| kv == "size=hd"))
+        .unwrap_or(false);
 
     tauri::async_runtime::spawn_blocking(move || {
         let Ok(asset_id) = uri_path.split('?').next().unwrap_or("").parse::<i64>() else {
@@ -21,15 +26,20 @@ pub fn handle_thumb_protocol<R: Runtime>(
         };
 
         let state = app.state::<AppState>();
-        let cache_file = state.thumb_cache_path(asset_id);
+        let cache_file = if is_hd {
+            state.thumb_hd_cache_path(asset_id)
+        } else {
+            state.thumb_cache_path(asset_id)
+        };
+        let max_pixel_size = if is_hd { 1024 } else { 384 };
 
-        // 1. 优先命中本地磁盘缩略图缓存
+        // 1. 优先命中本地磁盘对应规格缓存
         if let Ok(bytes) = std::fs::read(&cache_file) {
             responder.respond(build_image_response("image/jpeg", bytes));
             return;
         }
 
-        // 2. 缓存未命中：查数据库并按数据源生成 384px 硬件缩略图
+        // 2. 缓存未命中：查数据库并按数据源按需生成 384px / 1024px 高质量预览
         let Ok(Some((source_type, external_id, media_type, _is_cloud))) =
             state.db.get_asset_source_info(asset_id)
         else {
@@ -37,9 +47,16 @@ pub fn handle_thumb_protocol<R: Runtime>(
             return;
         };
 
-        if let Some(jpeg_bytes) =
-            generate_and_cache_thumbnail(&source_type, &external_id, &media_type, &cache_file)
-        {
+        if let Some(jpeg_bytes) = generate_and_cache_thumbnail_with_size(
+            &source_type,
+            &external_id,
+            &media_type,
+            max_pixel_size,
+            &cache_file,
+        ) {
+            if is_hd {
+                prune_hd_cache_if_needed(&state.thumb_cache_dir.join("hd"), 400);
+            }
             responder.respond(build_image_response("image/jpeg", jpeg_bytes));
             return;
         }
@@ -50,11 +67,22 @@ pub fn handle_thumb_protocol<R: Runtime>(
     });
 }
 
-/// 供流水线 Stage 2 与 thumb:// 协议复用的缩略图解码与落盘缓存逻辑。
+/// 供流水线 Stage 2 复用的 384px 缩略图解码与落盘缓存逻辑。
 pub fn generate_and_cache_thumbnail(
     source_type: &str,
     external_id: &str,
     media_type: &str,
+    cache_file: &Path,
+) -> Option<Vec<u8>> {
+    generate_and_cache_thumbnail_with_size(source_type, external_id, media_type, 384, cache_file)
+}
+
+/// 支持自定义像素上限的缩略图/预览图解码与落盘缓存逻辑。
+pub fn generate_and_cache_thumbnail_with_size(
+    source_type: &str,
+    external_id: &str,
+    media_type: &str,
+    max_pixel_size: u32,
     cache_file: &Path,
 ) -> Option<Vec<u8>> {
     if let Ok(existing) = std::fs::read(cache_file) {
@@ -62,22 +90,22 @@ pub fn generate_and_cache_thumbnail(
     }
 
     let bytes = if source_type == "photokit" {
-        // 两阶段拉取（架构方案 3.2）：阶段 1 严格 0 流量本地 proxy；仅返回 -20 云端缺失时按 384px 兜底
-        match swift_bridge::fetch_photokit_thumbnail(external_id, 384, false) {
+        // 两阶段拉取：阶段 1 严格 0 流量本地 proxy；仅缺失或降质时按 max_pixel_size 拉取轻量预览
+        match swift_bridge::fetch_photokit_thumbnail(external_id, max_pixel_size, false) {
             Ok(b) => Some(b),
-            Err(-20) => swift_bridge::fetch_photokit_thumbnail(external_id, 384, true).ok(),
+            Err(-20) => swift_bridge::fetch_photokit_thumbnail(external_id, max_pixel_size, true).ok(),
             Err(_) => None,
         }
     } else {
         if media_type == "video" {
             // 本地视频使用 AVFoundation 截取单帧封面（绝不整片解码）
-            swift_bridge::decode_video_thumbnail(external_id, 384)
+            swift_bridge::decode_video_thumbnail(external_id, max_pixel_size)
                 .ok()
-                .or_else(|| swift_bridge::decode_local_thumbnail(external_id, 384).ok())
+                .or_else(|| swift_bridge::decode_local_thumbnail(external_id, max_pixel_size).ok())
         } else {
-            swift_bridge::decode_local_thumbnail(external_id, 384)
+            swift_bridge::decode_local_thumbnail(external_id, max_pixel_size)
                 .ok()
-                .or_else(|| fallback_rust_decode_thumbnail(Path::new(external_id)))
+                .or_else(|| fallback_rust_decode_thumbnail(Path::new(external_id), max_pixel_size))
         }
     }?;
 
@@ -88,9 +116,9 @@ pub fn generate_and_cache_thumbnail(
     Some(bytes)
 }
 
-fn fallback_rust_decode_thumbnail(path: &Path) -> Option<Vec<u8>> {
+fn fallback_rust_decode_thumbnail(path: &Path, max_pixel_size: u32) -> Option<Vec<u8>> {
     let img = image::open(path).ok()?;
-    let thumb = img.thumbnail(384, 384);
+    let thumb = img.thumbnail(max_pixel_size, max_pixel_size);
     let mut cursor = std::io::Cursor::new(Vec::new());
     thumb
         .write_to(&mut cursor, image::ImageFormat::Jpeg)
@@ -100,6 +128,38 @@ fn fallback_rust_decode_thumbnail(path: &Path) -> Option<Vec<u8>> {
 
 pub fn thumb_cache_file(cache_dir: &Path, asset_id: i64) -> PathBuf {
     cache_dir.join(format!("{asset_id}.jpg"))
+}
+
+pub fn thumb_hd_cache_file(cache_dir: &Path, asset_id: i64) -> PathBuf {
+    cache_dir.join("hd").join(format!("{asset_id}.jpg"))
+}
+
+/// 限制高清按需预览磁盘缓存上限（超过 max_files 时淘汰最旧文件至 80%），防止占用过多空间。
+fn prune_hd_cache_if_needed(hd_dir: &Path, max_files: usize) {
+    let Ok(entries) = std::fs::read_dir(hd_dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let modified = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            Some((modified, e.path()))
+        })
+        .collect();
+
+    if files.len() <= max_files {
+        return;
+    }
+    files.sort_by_key(|(mtime, _)| *mtime);
+    let keep_target = (max_files * 4) / 5;
+    let remove_count = files.len().saturating_sub(keep_target);
+    for (_, path) in files.into_iter().take(remove_count) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 fn build_image_response(content_type: &str, body: Vec<u8>) -> Response<Vec<u8>> {

@@ -1,6 +1,7 @@
 use crate::ffi::swift_bridge::{self, BridgeCapabilities};
-use crate::state::AppState;
+use crate::state::{write_thumb_cache_marker, AppState};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 use tauri::State;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,12 +80,15 @@ pub fn get_system_capabilities(state: State<'_, AppState>) -> Result<SystemCapab
     })
 }
 
-#[tauri::command]
-pub fn get_thumb_cache_stats(state: State<'_, AppState>) -> Result<ThumbCacheStatsDto, String> {
+fn sum_jpg_dir_stats(dir: &Path) -> (usize, u64) {
     let mut file_count = 0usize;
     let mut total_bytes = 0u64;
-    if let Ok(entries) = std::fs::read_dir(&state.thumb_cache_dir) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("jpg") {
+                continue;
+            }
             if let Ok(meta) = entry.metadata() {
                 if meta.is_file() {
                     file_count += 1;
@@ -93,9 +97,16 @@ pub fn get_thumb_cache_stats(state: State<'_, AppState>) -> Result<ThumbCacheSta
             }
         }
     }
+    (file_count, total_bytes)
+}
+
+#[tauri::command]
+pub fn get_thumb_cache_stats(state: State<'_, AppState>) -> Result<ThumbCacheStatsDto, String> {
+    let (base_count, base_bytes) = sum_jpg_dir_stats(&state.thumb_cache_dir);
+    let (hd_count, hd_bytes) = sum_jpg_dir_stats(&state.thumb_cache_dir.join("hd"));
     Ok(ThumbCacheStatsDto {
-        file_count,
-        total_bytes,
+        file_count: base_count + hd_count,
+        total_bytes: base_bytes + hd_bytes,
     })
 }
 
@@ -105,6 +116,7 @@ pub fn clear_thumb_cache(state: State<'_, AppState>) -> Result<ThumbCacheStatsDt
         let _ = std::fs::remove_dir_all(&state.thumb_cache_dir);
     }
     let _ = std::fs::create_dir_all(&state.thumb_cache_dir);
+    write_thumb_cache_marker(&state.thumb_cache_dir);
     Ok(ThumbCacheStatsDto {
         file_count: 0,
         total_bytes: 0,
@@ -118,5 +130,6 @@ pub fn reset_library_index(state: State<'_, AppState>) -> Result<(), String> {
         let _ = std::fs::remove_dir_all(&state.thumb_cache_dir);
     }
     let _ = std::fs::create_dir_all(&state.thumb_cache_dir);
+    write_thumb_cache_marker(&state.thumb_cache_dir);
     Ok(())
 }

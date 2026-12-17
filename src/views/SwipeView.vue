@@ -8,7 +8,8 @@ import {
   formatBytes,
   formatDateTime,
   formatDuration,
-  formatResolution
+  formatResolution,
+  toHdThumbUrl
 } from "@/utils/format";
 
 const library = useLibraryStore();
@@ -171,7 +172,7 @@ onBeforeUnmount(() => {
 
           <template v-if="currentAsset">
             <img
-              :src="currentAsset.thumbUrl"
+              :src="toHdThumbUrl(currentAsset.thumbUrl)"
               :alt="currentAsset.filename"
               class="h-full w-full object-cover"
             />

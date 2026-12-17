@@ -199,7 +199,52 @@ public func mac_enumerate_photokit_albums(
     return 0
 }
 
-/// PhotoKit 两阶段缩略图拉取（严格遵循零原图下载红线：固定 targetSize，绝不请求 PHImageManagerMaximumSize）。
+private func requestPhotoKitImageJPEG(
+    asset: PHAsset,
+    targetPixels: Int,
+    deliveryMode: PHImageRequestOptionsDeliveryMode,
+    allowNetwork: Bool
+) -> (data: Data?, inCloudMissing: Bool, isDegraded: Bool, maxSide: Int) {
+    let options = PHImageRequestOptions()
+    options.isSynchronous = true
+    options.deliveryMode = deliveryMode
+    options.resizeMode = .exact
+    // 红线控制：阶段 1 allowNetwork=false 严格 0 流量；阶段 2 仅按 384px~1024px 预览尺寸兜底，绝不请求 PHImageManagerMaximumSize
+    options.isNetworkAccessAllowed = allowNetwork
+
+    let targetSize = CGSize(width: targetPixels, height: targetPixels)
+    var resultData: Data?
+    var inCloudMissing = false
+    var isDegraded = false
+    var maxSide = 0
+    let jpegQuality: CGFloat = targetPixels >= 768 ? 0.86 : 0.82
+
+    PHImageManager.default().requestImage(
+        for: asset,
+        targetSize: targetSize,
+        contentMode: .aspectFit,
+        options: options
+    ) { image, info in
+        if let info {
+            if let inCloud = info[PHImageResultIsInCloudKey] as? Bool, inCloud, image == nil {
+                inCloudMissing = true
+                return
+            }
+            if let degraded = info[PHImageResultIsDegradedKey] as? Bool, degraded {
+                isDegraded = true
+            }
+        }
+        guard let nsImage = image else { return }
+        if let cgImage = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            maxSide = max(cgImage.width, cgImage.height)
+            resultData = encodeCGImageAsJPEG(cgImage, quality: jpegQuality)
+        }
+    }
+
+    return (resultData, inCloudMissing, isDegraded, maxSide)
+}
+
+/// PhotoKit 两阶段缩略图拉取（严格遵循零原图下载红线：固定 targetSize 最高 1600px，绝不请求 PHImageManagerMaximumSize）。
 @_cdecl("mac_fetch_photokit_thumbnail")
 public func mac_fetch_photokit_thumbnail(
     _ localIdPtr: UnsafePointer<CChar>?,
@@ -221,42 +266,65 @@ public func mac_fetch_photokit_thumbnail(
         return -2
     }
 
-    let clamped = min(max(128, Int(maxPixelSize)), 512)
-    let targetSize = CGSize(width: clamped, height: clamped)
-    let options = PHImageRequestOptions()
-    options.isSynchronous = true
-    options.deliveryMode = .fastFormat
-    options.resizeMode = .fast
-    // 红线控制：阶段 1 allowNetwork=false 严格 0 流量；阶段 2 仅兜底拉取 384px 小缩略图
-    options.isNetworkAccessAllowed = allowNetwork
+    let clamped = min(max(128, Int(maxPixelSize)), 1600)
+    let primary = requestPhotoKitImageJPEG(
+        asset: asset,
+        targetPixels: clamped,
+        deliveryMode: .highQualityFormat,
+        allowNetwork: allowNetwork
+    )
 
-    var resultData: Data?
-    var inCloudMissing = false
-
-    PHImageManager.default().requestImage(
-        for: asset,
-        targetSize: targetSize,
-        contentMode: .aspectFill,
-        options: options
-    ) { image, info in
-        if let info, let isInCloud = info[PHImageResultIsInCloudKey] as? Bool, isInCloud, image == nil {
-            inCloudMissing = true
-            return
+    if !allowNetwork {
+        if primary.inCloudMissing {
+            return -20
         }
-        guard let nsImage = image else { return }
-        var proposedRect = CGRect(origin: .zero, size: nsImage.size)
-        if let cgImage = nsImage.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil) {
-            resultData = encodeCGImageAsJPEG(cgImage, quality: 0.80)
+        let minAcceptableHd = min(clamped / 2, 320)
+        if clamped >= 768 && (primary.isDegraded || primary.maxSide < minAcceptableHd) {
+            return -20
         }
+        if let data = primary.data {
+            let (ptr, len) = allocateBytes(data)
+            outBuf.pointee = ptr
+            outLen.pointee = len
+            return 0
+        }
+        // 兜底尝试一次本地 fastFormat（仍保持 0 网络流量）
+        let localFast = requestPhotoKitImageJPEG(
+            asset: asset,
+            targetPixels: clamped,
+            deliveryMode: .fastFormat,
+            allowNetwork: false
+        )
+        if let data = localFast.data {
+            let (ptr, len) = allocateBytes(data)
+            outBuf.pointee = ptr
+            outLen.pointee = len
+            return 0
+        }
+        return -3
     }
 
-    if let data = resultData {
+    if let data = primary.data {
         let (ptr, len) = allocateBytes(data)
         outBuf.pointee = ptr
         outLen.pointee = len
         return 0
     }
-    return inCloudMissing ? -20 : -3
+
+    // 若离线或网络拉取失败，仍回退本地缓存微缩图避免页面破图
+    let offlineFallback = requestPhotoKitImageJPEG(
+        asset: asset,
+        targetPixels: clamped,
+        deliveryMode: .fastFormat,
+        allowNetwork: false
+    )
+    if let data = offlineFallback.data {
+        let (ptr, len) = allocateBytes(data)
+        outBuf.pointee = ptr
+        outLen.pointee = len
+        return 0
+    }
+    return primary.inCloudMissing ? -20 : -3
 }
 
 /// 安全删除系统相册资产（直接移入系统“最近删除”保留 30 天，不触发云端原图下载）。

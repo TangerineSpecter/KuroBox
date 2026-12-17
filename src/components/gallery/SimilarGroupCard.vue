@@ -2,7 +2,7 @@
 import { computed, ref } from "vue";
 import { useLibraryStore } from "@/stores/library";
 import type { AssetGroupDto, MediaAssetDto } from "@/types/media";
-import { formatBytes, formatResolution, groupTypeLabel } from "@/utils/format";
+import { formatBytes, formatResolution, groupTypeLabel, toHdThumbUrl } from "@/utils/format";
 
 const props = defineProps<{
   group: AssetGroupDto;
@@ -102,7 +102,7 @@ function selectRecommendedKeep() {
       >
         <div class="relative h-[138px] w-full overflow-hidden bg-[#23211C]">
           <img
-            :src="member.asset.thumbUrl"
+            :src="toHdThumbUrl(member.asset.thumbUrl)"
             :alt="member.asset.filename"
             loading="lazy"
             class="h-full w-full object-cover"

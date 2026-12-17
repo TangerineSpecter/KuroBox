@@ -1,9 +1,11 @@
 use crate::db::Database;
-use crate::protocol::thumb::thumb_cache_file;
+use crate::protocol::thumb::{thumb_cache_file, thumb_hd_cache_file};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
+
+pub const THUMB_CACHE_MARKER_FILE: &str = ".cache_v2";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +48,7 @@ pub struct AppState {
 impl AppState {
     pub fn new(db: Database, thumb_cache_dir: PathBuf) -> Self {
         let _ = std::fs::create_dir_all(&thumb_cache_dir);
+        ensure_thumb_cache_version(&thumb_cache_dir);
         Self {
             db,
             thumb_cache_dir,
@@ -56,6 +59,10 @@ impl AppState {
 
     pub fn thumb_cache_path(&self, asset_id: i64) -> PathBuf {
         thumb_cache_file(&self.thumb_cache_dir, asset_id)
+    }
+
+    pub fn thumb_hd_cache_path(&self, asset_id: i64) -> PathBuf {
+        thumb_hd_cache_file(&self.thumb_cache_dir, asset_id)
     }
 
     pub fn current_progress(&self) -> ScanProgress {
@@ -76,4 +83,29 @@ impl AppState {
             ScanProgress::default()
         }
     }
+}
+
+pub fn write_thumb_cache_marker(cache_dir: &Path) {
+    let _ = std::fs::write(cache_dir.join(THUMB_CACHE_MARKER_FILE), b"v2\n");
+}
+
+fn ensure_thumb_cache_version(cache_dir: &Path) {
+    let marker = cache_dir.join(THUMB_CACHE_MARKER_FILE);
+    if marker.exists() {
+        return;
+    }
+    // 升级到高质量预览缓存 v2 时自动清理旧版 fastFormat 模糊缓存
+    if let Ok(entries) = std::fs::read_dir(cache_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("jpg") {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    let hd_dir = cache_dir.join("hd");
+    if hd_dir.exists() {
+        let _ = std::fs::remove_dir_all(&hd_dir);
+    }
+    write_thumb_cache_marker(cache_dir);
 }

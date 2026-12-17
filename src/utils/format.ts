@@ -72,6 +72,15 @@ export function groupTypeLabel(type: string): string {
   }
 }
 
+export function toHdThumbUrl(url: string): string {
+  if (!url) return "";
+  if (url.startsWith("thumb://") || url.includes("thumb.localhost")) {
+    if (url.includes("size=hd")) return url;
+    return url.includes("?") ? `${url}&size=hd` : `${url}?size=hd`;
+  }
+  return url;
+}
+
 export function buildDemoSceneSvgDataUri(scene: string, title: string): string {
   const scenes: Record<string, string> = {
     sunset: `<rect width="380" height="244" fill="url(#g)"/><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#E6C39A"/><stop offset="55%" stop-color="#C97856"/><stop offset="100%" stop-color="#3E2E35"/></linearGradient></defs><circle cx="190" cy="126" r="42" fill="#FBE3B5" opacity="0.92"/><rect y="148" width="380" height="96" fill="#443239" opacity="0.82"/><ellipse cx="190" cy="166" rx="76" ry="7" fill="#F6C892" opacity="0.55"/>`,
