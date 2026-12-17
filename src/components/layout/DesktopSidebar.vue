@@ -55,8 +55,8 @@ function openQuickCategory(cat: CategoryKey) {
           <span class="truncate text-[17.5px] leading-[1.15] font-extrabold text-[var(--ink-primary)]">
             黑猫相册
           </span>
-          <span class="brand-version-plate serif-num" :title="`当前版本 v${appVersion}`">
-            <span class="brand-version-prefix">v</span><span>{{ appVersion }}</span>
+          <span class="brand-version-plate serif-num" :title="`当前版本 ${appVersion}`">
+            {{ appVersion }}
           </span>
         </div>
         <div class="mt-0.5 text-[11px] text-[var(--ink-muted)]">KuroBox · Studio</div>
@@ -269,8 +269,7 @@ function openQuickCategory(cat: CategoryKey) {
 .brand-version-plate {
   position: relative;
   display: inline-flex;
-  align-items: baseline;
-  gap: 0.5px;
+  align-items: center;
   padding: 2.5px 9px;
   border-radius: 5px;
   font-size: 10px;
@@ -317,12 +316,5 @@ function openQuickCategory(cat: CategoryKey) {
     inset 0 1px 0 rgba(246, 227, 176, 0.3),
     inset 0 -1px 0 rgba(0, 0, 0, 0.45),
     0 2px 5px rgba(28, 27, 23, 0.22);
-}
-
-.brand-version-prefix {
-  font-size: 9px;
-  font-weight: 600;
-  opacity: 0.76;
-  margin-right: 0.5px;
 }
 </style>
