@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useCleanupStore } from "@/stores/cleanup";
 import { useLibraryStore } from "@/stores/library";
 import { useLightboxStore } from "@/stores/lightbox";
@@ -19,6 +19,7 @@ const settingsStore = useSettingsStore();
 const lightbox = useLightboxStore();
 
 const animClass = ref("");
+const imageLoaded = ref(false);
 
 const sliceOptions: Array<{ key: CategoryKey; label: string }> = [
   { key: "unreviewed", label: "待整理" },
@@ -34,6 +35,24 @@ const isCurrentMarked = computed(() =>
   currentAsset.value
     ? cleanup.swipeMarkedIds.includes(currentAsset.value.id)
     : false
+);
+
+watch(
+  () => currentAsset.value?.id,
+  () => {
+    imageLoaded.value = false;
+    const deck = cleanup.swipeDeck;
+    if (deck.length > 1) {
+      for (const offset of [1, 2]) {
+        const next = deck[(cleanup.swipeIndex + offset) % deck.length];
+        if (next) {
+          const preload = new Image();
+          preload.src = toHdThumbUrl(next.thumbUrl);
+        }
+      }
+    }
+  },
+  { immediate: true }
 );
 
 function runAnimated(cls: string, action: () => void | Promise<void>) {
@@ -197,10 +216,23 @@ onBeforeUnmount(() => {
           <span v-if="isCurrentMarked" class="swipe-mark-stamp">已标记待删</span>
 
           <template v-if="currentAsset">
+            <div
+              v-if="!imageLoaded"
+              class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#23211C] text-[#CFC7B5]"
+            >
+              <span class="h-5 w-5 animate-spin rounded-full border-2 border-[#E0BC64]/35 border-t-[#E0BC64]"></span>
+              <span class="text-[11.5px] font-medium">
+                {{ currentAsset.mediaType === "video" ? "正在加载视频封面…" : "正在加载预览…" }}
+              </span>
+            </div>
             <img
+              :key="currentAsset.id"
               :src="toHdThumbUrl(currentAsset.thumbUrl)"
               :alt="currentAsset.filename"
-              class="h-full w-full object-cover"
+              class="h-full w-full object-cover transition-opacity duration-150"
+              :class="imageLoaded ? 'opacity-100' : 'opacity-0'"
+              @load="imageLoaded = true"
+              @error="imageLoaded = true"
             />
             <button
               type="button"

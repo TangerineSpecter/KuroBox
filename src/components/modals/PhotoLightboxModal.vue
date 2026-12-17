@@ -14,6 +14,7 @@ const library = useLibraryStore();
 const lightbox = useLightboxStore();
 
 const zoomed = ref(false);
+const imageLoaded = ref(false);
 const pan = ref({ x: 0, y: 0 });
 const dragging = ref(false);
 const dragStart = ref({ x: 0, y: 0, originX: 0, originY: 0 });
@@ -107,6 +108,7 @@ watch(
   [() => lightbox.isOpen, () => lightbox.currentIndex],
   ([open, idx]) => {
     resetZoom();
+    imageLoaded.value = false;
     if (open) {
       preloadNeighbors(idx);
     }
@@ -242,7 +244,7 @@ onBeforeUnmount(() => {
         </button>
 
         <div
-          class="flex h-full w-full items-center justify-center overflow-hidden"
+          class="relative flex h-full w-full items-center justify-center overflow-hidden"
           :class="
             zoomed
               ? dragging
@@ -256,17 +258,30 @@ onBeforeUnmount(() => {
           @pointercancel="handlePointerUp"
           @click.self="lightbox.close"
         >
+          <div
+            v-if="!imageLoaded"
+            class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 text-[#CFC7B5]"
+          >
+            <span class="h-6 w-6 animate-spin rounded-full border-2 border-[#E0BC64]/35 border-t-[#E0BC64]"></span>
+            <span class="text-[12px] font-medium">正在加载高清预览…</span>
+          </div>
           <img
+            :key="lightbox.currentEntry.asset.id"
             :src="activeHdUrl"
             :alt="lightbox.currentEntry.asset.filename"
             draggable="false"
-            class="max-h-full max-w-full rounded-[10px] object-contain shadow-[0_18px_48px_rgba(0,0,0,0.55)] transition-transform"
-            :class="dragging ? 'duration-0' : 'duration-200 ease-out'"
+            class="max-h-full max-w-full rounded-[10px] object-contain shadow-[0_18px_48px_rgba(0,0,0,0.55)] transition"
+            :class="[
+              dragging ? 'duration-0' : 'duration-200 ease-out',
+              imageLoaded ? 'opacity-100' : 'opacity-0'
+            ]"
             :style="{
               transform: zoomed
                 ? `translate(${pan.x}px, ${pan.y}px) scale(2)`
                 : 'translate(0px, 0px) scale(1)'
             }"
+            @load="imageLoaded = true"
+            @error="imageLoaded = true"
             @click.stop="handleStageImageClick"
           />
         </div>
