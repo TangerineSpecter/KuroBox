@@ -175,6 +175,10 @@ export const useLibraryStore = defineStore("library", () => {
       scanProgress.value = payload;
     });
 
+    await tauriListen<number>("kurobox://library-updated", async () => {
+      await refreshFromBackend(true);
+    });
+
     await tauriListen<ScanProgress>("kurobox://scan-completed", async (payload) => {
       scanProgress.value = payload;
       if (payload.lastError) {
@@ -333,7 +337,7 @@ export const useLibraryStore = defineStore("library", () => {
     const settingsStore = useSettingsStore();
     try {
       scanProgress.value = await invokeStartPhotoKitScan(
-        10000,
+        0,
         settingsStore.settings.enableVisionAi,
         settingsStore.settings.similarityLevel
       );

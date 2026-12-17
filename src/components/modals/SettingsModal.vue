@@ -68,7 +68,7 @@ async function handleResetIndex() {
       @click.self="settingsStore.closeSettings"
     >
       <div
-        class="flex max-h-[86vh] w-full max-w-[520px] flex-col overflow-hidden rounded-[24px] border border-[var(--card-border)] bg-[var(--bg-paper)] shadow-[0_22px_48px_rgba(20,18,14,0.28)]"
+        class="flex max-h-[86vh] w-full max-w-[560px] flex-col overflow-hidden rounded-[24px] border border-[var(--card-border)] bg-[var(--bg-paper)] shadow-[0_22px_48px_rgba(20,18,14,0.28)]"
       >
         <div
           class="flex items-center justify-between border-b border-[var(--divider-light)] bg-[var(--card-light)] px-5 py-4"
@@ -124,7 +124,7 @@ async function handleResetIndex() {
             </div>
             <button
               type="button"
-              class="serif-num cursor-pointer rounded-full border border-[#E5C8BE] bg-[#FAF0EC] px-3 py-1 text-[12.5px] font-bold text-[var(--accent-red)]"
+              class="serif-num shrink-0 whitespace-nowrap cursor-pointer rounded-full border border-[#E5C8BE] bg-[#FAF0EC] px-3 py-1 text-[12.5px] font-bold text-[var(--accent-red)]"
               @click="cycleThreshold"
             >
               {{ settingsStore.settings.largeVideoThresholdMb }} MB
@@ -138,13 +138,13 @@ async function handleResetIndex() {
                 控制 dHash 汉明距离与 FeaturePrint 余弦阈值
               </div>
             </div>
-            <div class="flex items-center gap-1.5">
-              <div class="inline-flex rounded-full border border-[var(--card-border)] bg-[#F4EFE2] p-0.5">
+            <div class="flex shrink-0 items-center gap-1.5">
+              <div class="inline-flex shrink-0 rounded-full border border-[var(--card-border)] bg-[#F4EFE2] p-0.5">
                 <button
                   v-for="opt in similarityOptions"
                   :key="opt.key"
                   type="button"
-                  class="cursor-pointer rounded-full px-2.5 py-1 text-[11.5px] font-semibold transition"
+                  class="shrink-0 whitespace-nowrap cursor-pointer rounded-full px-2.5 py-1 text-[11.5px] font-semibold transition"
                   :class="
                     settingsStore.settings.similarityLevel === opt.key
                       ? 'bg-[var(--card-dark)] text-[var(--ink-on-dark)]'
@@ -159,7 +159,7 @@ async function handleResetIndex() {
                 v-if="inTauri && library.overview.totalCount > 0"
                 type="button"
                 :disabled="reclusterBusy"
-                class="cursor-pointer rounded-full border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1 text-[11px] font-bold text-[var(--ink-primary)] hover:bg-[#EFE8D8]"
+                class="shrink-0 whitespace-nowrap cursor-pointer rounded-full border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1 text-[11px] font-bold text-[var(--ink-primary)] hover:bg-[#EFE8D8]"
                 @click="handleRecluster"
               >
                 {{ reclusterBusy ? "计算中" : "重算聚类" }}
@@ -216,7 +216,7 @@ async function handleResetIndex() {
             </div>
             <button
               type="button"
-              class="cursor-pointer rounded-full border border-[var(--card-border)] bg-[#FAF6EC] px-3 py-1 text-[11.5px] font-semibold text-[var(--ink-primary)] hover:bg-[#EFE8D8]"
+              class="shrink-0 whitespace-nowrap cursor-pointer rounded-full border border-[var(--card-border)] bg-[#FAF6EC] px-3 py-1 text-[11.5px] font-semibold text-[var(--ink-primary)] hover:bg-[#EFE8D8]"
               @click="handleClearCache"
             >
               清空缓存
@@ -258,7 +258,7 @@ async function handleResetIndex() {
               <button
                 v-if="inTauri"
                 type="button"
-                class="cursor-pointer rounded-full border border-[#D4C8B1] bg-[#FCF9F2] px-2.5 py-0.5 text-[10.5px] font-semibold text-[var(--ink-primary)] hover:bg-[#F4EFE2]"
+                class="shrink-0 whitespace-nowrap cursor-pointer rounded-full border border-[#D4C8B1] bg-[#FCF9F2] px-2.5 py-0.5 text-[10.5px] font-semibold text-[var(--ink-primary)] hover:bg-[#F4EFE2]"
                 @click="handleRequestPhotoKit"
               >
                 请求/刷新相册权限
@@ -290,14 +290,14 @@ async function handleResetIndex() {
         >
           <button
             type="button"
-            class="cursor-pointer rounded-[12px] border border-[var(--card-border)] bg-transparent px-3.5 py-2 text-[13px] font-semibold text-[var(--ink-secondary)] hover:bg-[#F4EFE2]"
+            class="shrink-0 whitespace-nowrap cursor-pointer rounded-[12px] border border-[var(--card-border)] bg-transparent px-3.5 py-2 text-[13px] font-semibold text-[var(--ink-secondary)] hover:bg-[#F4EFE2]"
             @click="handleResetIndex"
           >
             {{ inTauri ? "清空本地索引" : "恢复初始示例数据" }}
           </button>
           <button
             type="button"
-            class="cursor-pointer rounded-[12px] bg-[var(--card-dark)] px-4 py-2 text-[13.5px] font-bold text-[var(--ink-on-dark)] hover:opacity-90"
+            class="shrink-0 whitespace-nowrap cursor-pointer rounded-[12px] bg-[var(--card-dark)] px-4 py-2 text-[13.5px] font-bold text-[var(--ink-on-dark)] hover:opacity-90"
             @click="settingsStore.closeSettings"
           >
             完成
@@ -318,6 +318,11 @@ async function handleResetIndex() {
   background: var(--card-light);
   border: 1px solid var(--card-border);
   border-radius: 14px;
+}
+
+.setting-row > :first-child {
+  min-width: 0;
+  flex: 1;
 }
 
 .toggle-switch {

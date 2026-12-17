@@ -10,7 +10,7 @@ use crate::engine::dedup::{
 use crate::engine::scoring::{score_group_candidates, ScoringCandidate};
 use crate::engine::utility::{classify_utility, UtilitySignals};
 use crate::ffi::swift_bridge;
-use crate::pipeline::EVENT_SCAN_PROGRESS;
+use crate::pipeline::{EVENT_LIBRARY_UPDATED, EVENT_SCAN_PROGRESS};
 use crate::protocol::thumb::generate_and_cache_thumbnail;
 use crate::scanner::MediaSource;
 use crate::state::AppState;
@@ -62,6 +62,9 @@ pub fn run_all_stages(
         total_found,
         total_found,
     );
+    if let Some(app_handle) = app {
+        let _ = app_handle.emit(EVENT_LIBRARY_UPDATED, total_found);
+    }
 
     if cancelled(state) {
         return Ok(());
@@ -441,33 +444,20 @@ pub fn run_clustering_and_scoring(
         }
     }
 
-    // 5. 同封面 + 近似时长重复视频组
-    let video_candidates: Vec<&AssetScanRow> = assets
+    // 5. 同封面 + 近似时长重复视频组（按时长排序的 1.2s 滑动窗口，O(V log V)）
+    let video_candidates: Vec<VideoHashCandidate> = assets
         .iter()
-        .filter(|a| a.media_type == "video" && a.phash.is_some() && !grouped_member_ids.contains(&a.id))
+        .filter(|a| a.media_type == "video" && !grouped_member_ids.contains(&a.id))
+        .filter_map(|a| {
+            a.phash.map(|phash| VideoHashCandidate {
+                asset_id: a.id,
+                phash,
+                duration: a.duration,
+            })
+        })
         .collect();
-    if video_candidates.len() >= 2 {
-        let mut dsu = DisjointSet::new(video_candidates.len());
-        for i in 0..video_candidates.len() {
-            for j in (i + 1)..video_candidates.len() {
-                let a = video_candidates[i];
-                let b = video_candidates[j];
-                if let (Some(ha), Some(hb)) = (a.phash, b.phash) {
-                    if hamming_distance(ha, hb) <= 2 && (a.duration - b.duration).abs() <= 1.2 {
-                        dsu.union(i, j);
-                    }
-                }
-            }
-        }
-        let mut v_clusters: HashMap<usize, Vec<i64>> = HashMap::new();
-        for (i, v) in video_candidates.iter().enumerate() {
-            v_clusters.entry(dsu.find(i)).or_default().push(v.id);
-        }
-        for member_ids in v_clusters.into_values() {
-            if member_ids.len() >= 2 {
-                raw_groups.push(("similar".into(), member_ids));
-            }
-        }
+    for member_ids in cluster_duplicate_videos(&video_candidates) {
+        raw_groups.push(("similar".into(), member_ids));
     }
 
     // Stage 5: 仅对已成组的相似/连拍候选图片运行人脸质量与闭眼/微笑检测（架构方案 4.6 节）
@@ -572,6 +562,44 @@ fn run_stage1_exact_dedup(state: &AppState, assets: &[AssetScanRow]) -> Vec<Vec<
     }
 
     exact_buckets
+        .into_values()
+        .filter(|group| group.len() >= 2)
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy)]
+struct VideoHashCandidate {
+    asset_id: i64,
+    phash: i64,
+    duration: f64,
+}
+
+/// 按视频时长排序后使用 1.2s 滑动窗口比对封面 dHash，避免大视频库 O(V^2) 退化。
+fn cluster_duplicate_videos(candidates: &[VideoHashCandidate]) -> Vec<Vec<i64>> {
+    if candidates.len() < 2 {
+        return Vec::new();
+    }
+
+    let mut sorted = candidates.to_vec();
+    sorted.sort_by(|a, b| a.duration.total_cmp(&b.duration));
+
+    let mut dsu = DisjointSet::new(sorted.len());
+    for i in 0..sorted.len() {
+        for j in (i + 1)..sorted.len() {
+            if sorted[j].duration - sorted[i].duration > 1.2 {
+                break;
+            }
+            if hamming_distance(sorted[i].phash, sorted[j].phash) <= 2 {
+                dsu.union(i, j);
+            }
+        }
+    }
+
+    let mut clusters: HashMap<usize, Vec<i64>> = HashMap::new();
+    for (i, item) in sorted.iter().enumerate() {
+        clusters.entry(dsu.find(i)).or_default().push(item.asset_id);
+    }
+    clusters
         .into_values()
         .filter(|group| group.len() >= 2)
         .collect()
@@ -753,5 +781,36 @@ mod tests {
         assert_eq!(after_overview.unreviewed_total, 8);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn video_sliding_window_clusters_same_cover_and_duration_only() {
+        let candidates = vec![
+            VideoHashCandidate {
+                asset_id: 1,
+                phash: 0b1111_0000_1010_0101,
+                duration: 12.0,
+            },
+            VideoHashCandidate {
+                asset_id: 2,
+                phash: 0b1111_0000_1010_0111, // hamming = 1
+                duration: 12.9,                // diff = 0.9s <= 1.2s
+            },
+            VideoHashCandidate {
+                asset_id: 3,
+                phash: 0b1111_0000_1010_0101, // same cover but diff = 3.0s > 1.2s
+                duration: 15.0,
+            },
+            VideoHashCandidate {
+                asset_id: 4,
+                phash: !0b1111_0000_1010_0101, // duration close but different cover
+                duration: 12.4,
+            },
+        ];
+
+        let mut groups = cluster_duplicate_videos(&candidates);
+        assert_eq!(groups.len(), 1);
+        groups[0].sort();
+        assert_eq!(groups[0], vec![1, 2]);
     }
 }

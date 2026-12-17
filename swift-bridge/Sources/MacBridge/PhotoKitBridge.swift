@@ -91,69 +91,71 @@ public func mac_enumerate_photokit_assets(
     items.reserveCapacity(result.count)
 
     result.enumerateObjects { asset, _, _ in
-        let resources = PHAssetResource.assetResources(for: asset)
-        var totalSize: Int64 = 0
-        var primaryFilename = asset.localIdentifier
-        var hasRaw = false
-        var hasLocalFile = false
+        autoreleasepool {
+            let resources = PHAssetResource.assetResources(for: asset)
+            var totalSize: Int64 = 0
+            var primaryFilename = asset.localIdentifier
+            var hasRaw = false
+            var hasLocalFile = false
 
-        for resource in resources {
-            if let dataSize = resource.value(forKey: "dataSize") as? Int64, dataSize > 0 {
-                totalSize += dataSize
-            } else if let fileSize = resource.value(forKey: "fileSize") as? Int64 {
-                totalSize += fileSize
-            } else if let fileSizeNum = resource.value(forKey: "fileSize") as? NSNumber {
-                totalSize += fileSizeNum.int64Value
+            for resource in resources {
+                if let dataSize = resource.value(forKey: "dataSize") as? Int64, dataSize > 0 {
+                    totalSize += dataSize
+                } else if let fileSize = resource.value(forKey: "fileSize") as? Int64 {
+                    totalSize += fileSize
+                } else if let fileSizeNum = resource.value(forKey: "fileSize") as? NSNumber {
+                    totalSize += fileSizeNum.int64Value
+                }
+                if resource.type == .photo || resource.type == .video {
+                    primaryFilename = resource.originalFilename
+                }
+                if resource.type == .alternatePhoto {
+                    hasRaw = true
+                }
+                if let locallyAvailable = resource.value(forKey: "locallyAvailable") as? Bool, locallyAvailable {
+                    hasLocalFile = true
+                }
             }
-            if resource.type == .photo || resource.type == .video {
-                primaryFilename = resource.originalFilename
+
+            // 位掩码：bit0=LivePhoto, bit1=Screenshot, bit2=Burst, bit3=RAW, bit4=Favorite, bit5=ScreenRecording
+            var subtypesMask: UInt32 = 0
+            if asset.mediaSubtypes.contains(.photoLive) { subtypesMask |= (1 << 0) }
+            if asset.mediaSubtypes.contains(.photoScreenshot) { subtypesMask |= (1 << 1) }
+            if asset.burstIdentifier != nil { subtypesMask |= (1 << 2) }
+            if hasRaw { subtypesMask |= (1 << 3) }
+            if asset.isFavorite { subtypesMask |= (1 << 4) }
+
+            let lowerName = primaryFilename.lowercased()
+            if asset.mediaType == .video && (
+                lowerName.hasPrefix("rpreplay") ||
+                lowerName.hasPrefix("screen recording") ||
+                lowerName.contains("录屏") ||
+                lowerName.contains("屏幕录制")
+            ) {
+                subtypesMask |= (1 << 5)
             }
-            if resource.type == .alternatePhoto {
-                hasRaw = true
-            }
-            if let locallyAvailable = resource.value(forKey: "locallyAvailable") as? Bool, locallyAvailable {
-                hasLocalFile = true
-            }
-        }
 
-        // 位掩码：bit0=LivePhoto, bit1=Screenshot, bit2=Burst, bit3=RAW, bit4=Favorite, bit5=ScreenRecording
-        var subtypesMask: UInt32 = 0
-        if asset.mediaSubtypes.contains(.photoLive) { subtypesMask |= (1 << 0) }
-        if asset.mediaSubtypes.contains(.photoScreenshot) { subtypesMask |= (1 << 1) }
-        if asset.burstIdentifier != nil { subtypesMask |= (1 << 2) }
-        if hasRaw { subtypesMask |= (1 << 3) }
-        if asset.isFavorite { subtypesMask |= (1 << 4) }
+            let takenTs = Int64(asset.creationDate?.timeIntervalSince1970 ?? 0)
+            let modTs = Int64(asset.modificationDate?.timeIntervalSince1970 ?? Double(takenTs))
+            let mediaType = asset.mediaType == .video ? "video" : "image"
 
-        let lowerName = primaryFilename.lowercased()
-        if asset.mediaType == .video && (
-            lowerName.hasPrefix("rpreplay") ||
-            lowerName.hasPrefix("screen recording") ||
-            lowerName.contains("录屏") ||
-            lowerName.contains("屏幕录制")
-        ) {
-            subtypesMask |= (1 << 5)
-        }
-
-        let takenTs = Int64(asset.creationDate?.timeIntervalSince1970 ?? 0)
-        let modTs = Int64(asset.modificationDate?.timeIntervalSince1970 ?? Double(takenTs))
-        let mediaType = asset.mediaType == .video ? "video" : "image"
-
-        items.append(
-            PhotoKitAssetDTO(
-                localId: asset.localIdentifier,
-                mediaType: mediaType,
-                isCloudOnly: !resources.isEmpty && !hasLocalFile,
-                fileSize: totalSize,
-                duration: asset.duration,
-                takenAt: takenTs,
-                mtime: modTs,
-                width: asset.pixelWidth,
-                height: asset.pixelHeight,
-                mediaSubtypes: subtypesMask,
-                contentId: asset.burstIdentifier,
-                filename: primaryFilename
+            items.append(
+                PhotoKitAssetDTO(
+                    localId: asset.localIdentifier,
+                    mediaType: mediaType,
+                    isCloudOnly: !resources.isEmpty && !hasLocalFile,
+                    fileSize: totalSize,
+                    duration: asset.duration,
+                    takenAt: takenTs,
+                    mtime: modTs,
+                    width: asset.pixelWidth,
+                    height: asset.pixelHeight,
+                    mediaSubtypes: subtypesMask,
+                    contentId: asset.burstIdentifier,
+                    filename: primaryFilename
+                )
             )
-        )
+        }
     }
 
     guard let json = encodeJSON(items), let cStr = allocateCString(json) else {

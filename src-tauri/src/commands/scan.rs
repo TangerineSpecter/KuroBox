@@ -37,7 +37,7 @@ pub fn start_photokit_scan(
     enable_vision_ai: Option<bool>,
     similarity_level: Option<String>,
 ) -> Result<ScanProgress, String> {
-    let source: Box<dyn MediaSource> = Box::new(PhotoKitSource::new(limit.unwrap_or(10000)));
+    let source: Box<dyn MediaSource> = Box::new(PhotoKitSource::new(limit.unwrap_or(0)));
     spawn_scan_pipeline(
         app,
         state.inner().clone(),
@@ -64,7 +64,7 @@ pub fn rescan_all_sources(
         .into_iter()
         .map(|s| {
             if s.source_type == "photokit" {
-                Box::new(PhotoKitSource::new(10000)) as Box<dyn MediaSource>
+                Box::new(PhotoKitSource::new(0)) as Box<dyn MediaSource>
             } else {
                 Box::new(LocalDirectorySource::new(PathBuf::from(s.path_or_id)))
                     as Box<dyn MediaSource>

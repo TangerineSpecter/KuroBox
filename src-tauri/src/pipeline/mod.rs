@@ -7,6 +7,7 @@ use tauri::{AppHandle, Emitter};
 
 pub const EVENT_SCAN_PROGRESS: &str = "kurobox://scan-progress";
 pub const EVENT_SCAN_COMPLETED: &str = "kurobox://scan-completed";
+pub const EVENT_LIBRARY_UPDATED: &str = "kurobox://library-updated";
 
 /// 触发多阶段流式扫描分析流水线（支持单个或多个数据源顺序执行，严禁阻塞主线程）。
 pub fn spawn_scan_pipeline(

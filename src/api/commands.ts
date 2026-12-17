@@ -72,6 +72,7 @@ export async function invokeStartLocalScan(
   });
 }
 
+/** 启动系统“照片”图库扫描；`limit = 0` 表示全量枚举不设上限。 */
 export async function invokeStartPhotoKitScan(
   limit: number,
   enableVisionAi: boolean,
