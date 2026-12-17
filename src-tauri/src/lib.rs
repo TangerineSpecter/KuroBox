@@ -1,0 +1,74 @@
+pub mod commands;
+pub mod db;
+pub mod engine;
+pub mod ffi;
+pub mod pipeline;
+pub mod protocol;
+pub mod scanner;
+pub mod state;
+
+use crate::db::Database;
+use crate::protocol::thumb::handle_thumb_protocol;
+use crate::state::AppState;
+use std::path::PathBuf;
+use tauri::Manager;
+
+fn resolve_data_dirs(app: &tauri::App) -> (PathBuf, PathBuf) {
+    let base_dir = app
+        .path()
+        .app_data_dir()
+        .or_else(|_| {
+            dirs::data_local_dir()
+                .map(|p| p.join("KuroBox"))
+                .ok_or_else(|| tauri::Error::AssetNotFound("app_data_dir".into()))
+        })
+        .unwrap_or_else(|_| PathBuf::from(".kurobox"));
+
+    let cache_dir = app
+        .path()
+        .app_cache_dir()
+        .unwrap_or_else(|_| base_dir.join("cache"))
+        .join("thumbs");
+
+    (base_dir.join("kurobox.db"), cache_dir)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .try_init();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .register_asynchronous_uri_scheme_protocol("thumb", handle_thumb_protocol)
+        .setup(|app| {
+            let (db_path, thumb_cache_dir) = resolve_data_dirs(app);
+            let db = Database::open(&db_path)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+            let state = AppState::new(db, thumb_cache_dir);
+            app.manage(state);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::scan::start_local_scan,
+            commands::scan::start_photokit_scan,
+            commands::scan::cancel_scan,
+            commands::scan::get_scan_progress,
+            commands::scan::list_scan_sources,
+            commands::library::get_library_overview,
+            commands::library::get_category_assets,
+            commands::library::get_asset_groups,
+            commands::library::cleanup_assets,
+            commands::library::mark_asset_reviewed,
+            commands::settings::get_app_settings,
+            commands::settings::save_app_settings,
+            commands::settings::get_system_capabilities,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running KuroBox macOS desktop application");
+}

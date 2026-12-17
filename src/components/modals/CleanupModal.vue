@@ -1,0 +1,162 @@
+<script setup lang="ts">
+import { computed } from "vue";
+import { CATEGORY_META, useCleanupStore } from "@/stores/cleanup";
+import { formatBytes, formatDateTime } from "@/utils/format";
+
+const cleanup = useCleanupStore();
+
+const meta = computed(
+  () =>
+    CATEGORY_META[cleanup.currentCategory] || {
+      title: "专项整理",
+      subtitle: "勾选需要清理的项目"
+    }
+);
+
+const allSelected = computed(
+  () =>
+    cleanup.modalItems.length > 0 &&
+    cleanup.selectedIds.size === cleanup.modalItems.length
+);
+</script>
+
+<template>
+  <Teleport to="body">
+    <div
+      v-if="cleanup.modalOpen"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(24,22,18,0.48)] p-4 backdrop-blur-[3px]"
+      role="dialog"
+      aria-modal="true"
+      @click.self="cleanup.closeModal"
+    >
+      <div
+        class="flex max-h-[82vh] w-full max-w-[490px] flex-col overflow-hidden rounded-[24px] border border-[var(--card-border)] bg-[var(--bg-paper)] shadow-[0_22px_48px_rgba(20,18,14,0.28)]"
+      >
+        <div
+          class="flex items-center justify-between border-b border-[var(--divider-light)] bg-[var(--card-light)] px-5 py-4"
+        >
+          <div>
+            <div class="text-[16.5px] font-extrabold text-[var(--ink-primary)]">
+              {{ meta.title }}
+            </div>
+            <div class="mt-0.5 text-[12px] text-[var(--ink-muted)]">
+              {{ meta.subtitle }}
+            </div>
+          </div>
+          <button
+            type="button"
+            class="circle-btn"
+            style="width: 32px; height: 32px"
+            aria-label="关闭"
+            @click="cleanup.closeModal"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+              <path d="M18 6L6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="flex-1 overflow-y-auto px-5 py-4">
+          <div v-if="cleanup.modalLoading" class="py-10 text-center text-[13px] text-[var(--ink-muted)]">
+            正在加载媒体清单…
+          </div>
+
+          <div
+            v-else-if="cleanup.modalItems.length === 0"
+            class="py-10 text-center text-[13.5px] text-[var(--ink-muted)]"
+          >
+            <div class="mb-2 text-[28px]">🐾</div>
+            <div class="mb-1 font-bold text-[var(--ink-primary)]">这里已经很干净啦</div>
+            <div>当前分类暂无待清理项目</div>
+          </div>
+
+          <div v-else class="flex flex-col gap-2.5">
+            <div
+              v-for="item in cleanup.modalItems"
+              :key="item.id"
+              class="flex items-center gap-3 rounded-[14px] border px-3 py-2.5 transition"
+              :class="
+                cleanup.selectedIds.has(item.id)
+                  ? 'border-[#D9A296] bg-[#F9ECE8]'
+                  : 'border-[var(--card-border)] bg-[var(--card-light)]'
+              "
+            >
+              <img
+                :src="item.thumbUrl"
+                :alt="item.filename"
+                class="h-[46px] w-[54px] shrink-0 rounded-[10px] bg-[#23211C] object-cover"
+              />
+              <div class="min-w-0 flex-1">
+                <div class="truncate text-[13.5px] font-bold text-[var(--ink-primary)]">
+                  {{ item.filename }}
+                </div>
+                <div class="mt-0.5 truncate text-[11.5px] text-[var(--ink-muted)]">
+                  {{ item.demoTitle || formatDateTime(item.takenAt) }} ·
+                  {{ formatBytes(item.fileSize) }}
+                  <span v-if="item.isCloudOnly" class="ml-1 font-semibold text-[var(--accent-blue)]">
+                    · iCloud 云端
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                class="shrink-0 cursor-pointer rounded-full border px-3 py-1 text-[12px] font-semibold transition"
+                :class="
+                  cleanup.selectedIds.has(item.id)
+                    ? 'border-[var(--accent-red)] bg-[var(--accent-red)] text-[#FFFDF8]'
+                    : 'border-[var(--card-border)] bg-[#FAF6EC] text-[var(--ink-primary)] hover:bg-[#EFE8D8]'
+                "
+                @click="cleanup.toggleItemSelection(item.id)"
+              >
+                {{ cleanup.selectedIds.has(item.id) ? "待删" : "保留" }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div
+          v-if="cleanup.modalItems.length > 0"
+          class="flex flex-col gap-2 border-t border-[var(--divider-light)] bg-[var(--card-light)] px-5 py-3.5"
+        >
+          <div
+            v-if="cleanup.selectedCloudBytes > 0"
+            class="rounded-[10px] bg-[#EEF3F7] px-3 py-1.5 text-[11.5px] text-[var(--accent-blue)]"
+          >
+            预计释放本地 {{ formatBytes(cleanup.selectedLocalBytes) }} · iCloud 云端
+            {{ formatBytes(cleanup.selectedCloudBytes) }}（移入“最近删除”后清空立即到账）
+          </div>
+
+          <div class="flex items-center justify-between gap-2.5">
+            <span class="text-[12.5px] text-[var(--ink-muted)]">
+              <template v-if="cleanup.selectedItems.length > 0">
+                已选 {{ cleanup.selectedItems.length }} 项 ·
+                <strong class="serif-num text-[var(--accent-red)]">
+                  {{ formatBytes(cleanup.selectedTotalBytes) }}
+                </strong>
+              </template>
+              <template v-else>已选 0 项（移入废纸篓可恢复）</template>
+            </span>
+
+            <div class="flex items-center gap-2">
+              <button
+                type="button"
+                class="cursor-pointer rounded-[12px] border border-[var(--card-border)] bg-transparent px-3.5 py-2 text-[13px] font-semibold text-[var(--ink-secondary)] hover:bg-[#F4EFE2]"
+                @click="cleanup.toggleSelectAll"
+              >
+                {{ allSelected ? "取消全选" : "全选" }}
+              </button>
+              <button
+                type="button"
+                :disabled="cleanup.selectedItems.length === 0"
+                class="cursor-pointer rounded-[12px] bg-[var(--card-dark)] px-4 py-2 text-[13.5px] font-bold text-[var(--ink-on-dark)] transition hover:bg-[var(--accent-red)] disabled:cursor-not-allowed disabled:opacity-45"
+                @click="cleanup.confirmModalCleanup"
+              >
+                移入废纸篓
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </Teleport>
+</template>

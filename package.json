@@ -1,0 +1,35 @@
+{
+  "name": "kurobox-desktop",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "黑猫相册 (KuroBox) — macOS 本地离线智能照片清理桌面端",
+  "scripts": {
+    "dev": "vite",
+    "dev:desktop": "tauri dev",
+    "build": "vue-tsc --noEmit && vite build",
+    "build:desktop": "tauri build",
+    "build:swift": "swift build --disable-sandbox --package-path swift-bridge",
+    "typecheck": "vue-tsc --noEmit",
+    "preview": "vite preview --host 127.0.0.1 --port 1420",
+    "tauri": "tauri",
+    "doctor": "bash scripts/doctor.sh"
+  },
+  "dependencies": {
+    "@tanstack/vue-virtual": "^3.13.6",
+    "@tauri-apps/api": "^2.4.0",
+    "@tauri-apps/plugin-dialog": "^2.2.1",
+    "@tauri-apps/plugin-opener": "^2.2.6",
+    "pinia": "^3.0.1",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.3",
+    "@tauri-apps/cli": "^2.4.0",
+    "@vitejs/plugin-vue": "^5.2.3",
+    "tailwindcss": "^4.1.3",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.5",
+    "vue-tsc": "^2.2.8"
+  }
+}

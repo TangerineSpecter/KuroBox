@@ -1,0 +1,210 @@
+import AppKit
+import CoreGraphics
+import Foundation
+import Photos
+
+private struct PhotoKitAssetDTO: Encodable {
+    let localId: String
+    let mediaType: String
+    let isCloudOnly: Bool
+    let fileSize: Int64
+    let duration: Double
+    let takenAt: Int64
+    let mtime: Int64
+    let width: Int
+    let height: Int
+    let mediaSubtypes: UInt32
+    let contentId: String?
+    let filename: String
+}
+
+/// 返回系统相册授权状态：0=notDetermined, 1=restricted, 2=denied, 3=authorized, 4=limited
+@_cdecl("mac_photokit_auth_status")
+public func mac_photokit_auth_status() -> Int32 {
+    let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    switch status {
+    case .notDetermined: return 0
+    case .restricted: return 1
+    case .denied: return 2
+    case .authorized: return 3
+    case .limited: return 4
+    @unknown default: return -1
+    }
+}
+
+/// 枚举系统“照片”图库资产元数据（严禁下载原文件，仅读取本地索引及 dataSize/fileSize）。
+@_cdecl("mac_enumerate_photokit_assets")
+public func mac_enumerate_photokit_assets(
+    _ limit: UInt32,
+    _ outJsonPtr: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) -> Int32 {
+    guard let outJsonPtr else { return -1 }
+
+    let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    guard status == .authorized || status == .limited else {
+        return -10
+    }
+
+    let options = PHFetchOptions()
+    options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+    if limit > 0 {
+        options.fetchLimit = Int(limit)
+    }
+
+    let result = PHAsset.fetchAssets(with: options)
+    var items: [PhotoKitAssetDTO] = []
+    items.reserveCapacity(result.count)
+
+    result.enumerateObjects { asset, _, _ in
+        let resources = PHAssetResource.assetResources(for: asset)
+        var totalSize: Int64 = 0
+        var primaryFilename = asset.localIdentifier
+        var hasRaw = false
+        var hasLocalFile = false
+
+        for resource in resources {
+            if let fileSize = resource.value(forKey: "fileSize") as? Int64 {
+                totalSize += fileSize
+            } else if let fileSizeNum = resource.value(forKey: "fileSize") as? NSNumber {
+                totalSize += fileSizeNum.int64Value
+            }
+            if resource.type == .photo || resource.type == .video {
+                primaryFilename = resource.originalFilename
+            }
+            if resource.type == .alternatePhoto {
+                hasRaw = true
+            }
+            if let locallyAvailable = resource.value(forKey: "locallyAvailable") as? Bool, locallyAvailable {
+                hasLocalFile = true
+            }
+        }
+
+        // 位掩码：bit0=LivePhoto, bit1=Screenshot, bit2=Burst, bit3=RAW, bit4=Favorite
+        var subtypesMask: UInt32 = 0
+        if asset.mediaSubtypes.contains(.photoLive) { subtypesMask |= (1 << 0) }
+        if asset.mediaSubtypes.contains(.photoScreenshot) { subtypesMask |= (1 << 1) }
+        if asset.burstIdentifier != nil { subtypesMask |= (1 << 2) }
+        if hasRaw { subtypesMask |= (1 << 3) }
+        if asset.isFavorite { subtypesMask |= (1 << 4) }
+
+        let takenTs = Int64(asset.creationDate?.timeIntervalSince1970 ?? 0)
+        let modTs = Int64(asset.modificationDate?.timeIntervalSince1970 ?? Double(takenTs))
+        let mediaType = asset.mediaType == .video ? "video" : "image"
+
+        items.append(
+            PhotoKitAssetDTO(
+                localId: asset.localIdentifier,
+                mediaType: mediaType,
+                isCloudOnly: !resources.isEmpty && !hasLocalFile,
+                fileSize: totalSize,
+                duration: asset.duration,
+                takenAt: takenTs,
+                mtime: modTs,
+                width: asset.pixelWidth,
+                height: asset.pixelHeight,
+                mediaSubtypes: subtypesMask,
+                contentId: asset.burstIdentifier,
+                filename: primaryFilename
+            )
+        )
+    }
+
+    guard let json = encodeJSON(items), let cStr = allocateCString(json) else {
+        return -2
+    }
+    outJsonPtr.pointee = cStr
+    return 0
+}
+
+/// PhotoKit 两阶段缩略图拉取（严格遵循零原图下载红线：固定 targetSize，绝不请求 PHImageManagerMaximumSize）。
+@_cdecl("mac_fetch_photokit_thumbnail")
+public func mac_fetch_photokit_thumbnail(
+    _ localIdPtr: UnsafePointer<CChar>?,
+    _ maxPixelSize: UInt32,
+    _ allowNetwork: Bool,
+    _ outBuf: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?,
+    _ outLen: UnsafeMutablePointer<Int>?
+) -> Int32 {
+    guard let localIdPtr, let outBuf, let outLen else { return -1 }
+
+    let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    guard status == .authorized || status == .limited else {
+        return -10
+    }
+
+    let localId = String(cString: localIdPtr)
+    let fetch = PHAsset.fetchAssets(withLocalIdentifiers: [localId], options: nil)
+    guard let asset = fetch.firstObject else {
+        return -2
+    }
+
+    let clamped = min(max(128, Int(maxPixelSize)), 512)
+    let targetSize = CGSize(width: clamped, height: clamped)
+    let options = PHImageRequestOptions()
+    options.isSynchronous = true
+    options.deliveryMode = .fastFormat
+    options.resizeMode = .fast
+    // 红线控制：阶段 1 allowNetwork=false 严格 0 流量；阶段 2 仅兜底拉取 384px 小缩略图
+    options.isNetworkAccessAllowed = allowNetwork
+
+    var resultData: Data?
+    var inCloudMissing = false
+
+    PHImageManager.default().requestImage(
+        for: asset,
+        targetSize: targetSize,
+        contentMode: .aspectFill,
+        options: options
+    ) { image, info in
+        if let info, let isInCloud = info[PHImageResultIsInCloudKey] as? Bool, isInCloud, image == nil {
+            inCloudMissing = true
+            return
+        }
+        guard let nsImage = image else { return }
+        var proposedRect = CGRect(origin: .zero, size: nsImage.size)
+        if let cgImage = nsImage.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil) {
+            resultData = encodeCGImageAsJPEG(cgImage, quality: 0.80)
+        }
+    }
+
+    if let data = resultData {
+        let (ptr, len) = allocateBytes(data)
+        outBuf.pointee = ptr
+        outLen.pointee = len
+        return 0
+    }
+    return inCloudMissing ? -20 : -3
+}
+
+/// 安全删除系统相册资产（直接移入系统“最近删除”保留 30 天，不触发云端原图下载）。
+@_cdecl("mac_delete_photokit_assets")
+public func mac_delete_photokit_assets(_ localIdsJsonPtr: UnsafePointer<CChar>?) -> Int32 {
+    guard let localIdsJsonPtr else { return -1 }
+    let jsonStr = String(cString: localIdsJsonPtr)
+    guard let data = jsonStr.data(using: .utf8),
+          let localIds = try? JSONDecoder().decode([String].self, from: data),
+          !localIds.isEmpty else {
+        return -2
+    }
+
+    let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    guard status == .authorized || status == .limited else {
+        return -10
+    }
+
+    let assets = PHAsset.fetchAssets(withLocalIdentifiers: localIds, options: nil)
+    guard assets.count > 0 else { return 0 }
+
+    let semaphore = DispatchSemaphore(value: 0)
+    var deleteSuccess = false
+
+    PHPhotoLibrary.shared().performChanges({
+        PHAssetChangeRequest.deleteAssets(assets)
+    }) { success, _ in
+        deleteSuccess = success
+        semaphore.signal()
+    }
+
+    semaphore.wait()
+    return deleteSuccess ? 0 : -3
+}

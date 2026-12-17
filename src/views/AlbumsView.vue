@@ -1,0 +1,204 @@
+<script setup lang="ts">
+import { useCleanupStore } from "@/stores/cleanup";
+import { useLibraryStore } from "@/stores/library";
+import { useSettingsStore } from "@/stores/settings";
+import type { CategoryKey } from "@/types/media";
+import { formatBytes } from "@/utils/format";
+
+const library = useLibraryStore();
+const cleanup = useCleanupStore();
+const settingsStore = useSettingsStore();
+
+function openAlbum(category: CategoryKey) {
+  cleanup.openCategoryModal(category);
+}
+</script>
+
+<template>
+  <div class="flex flex-col gap-5">
+    <div class="grid grid-cols-3 gap-3.5">
+      <button type="button" class="album-tile" @click="openAlbum('week')">
+        <div
+          class="album-thumb"
+          style="background: linear-gradient(135deg, #2D2A24, #4D473C)"
+        >
+          <svg width="36" height="36" viewBox="0 0 38 38" fill="none">
+            <rect x="6" y="8" width="26" height="22" rx="4" fill="#EFE6D0" />
+            <circle cx="14" cy="16" r="3" fill="#C4533C" />
+            <path d="M8 27 L16 19 L22 24 L26 20 L31 27 Z" fill="#D6B86C" />
+          </svg>
+        </div>
+        <div class="text-[14px] font-bold text-[var(--ink-primary)]">最近项目</div>
+        <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
+          {{ library.overview.totalCount }} 项 · {{ formatBytes(library.overview.totalBytes) }}
+        </div>
+      </button>
+
+      <button type="button" class="album-tile" @click="openAlbum('screenshots')">
+        <div
+          class="album-thumb"
+          style="background: linear-gradient(135deg, #E5D4A8, #D6B86C)"
+        >
+          <svg width="34" height="34" viewBox="0 0 34 34" fill="none">
+            <path d="M11 6 V22 H28" stroke="#1E1D19" stroke-width="2.5" stroke-linecap="round" />
+            <path d="M6 11 H23 V28" stroke="#1E1D19" stroke-width="2.5" stroke-linecap="round" />
+          </svg>
+        </div>
+        <div class="text-[14px] font-bold text-[var(--ink-primary)]">系统截图</div>
+        <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
+          {{ library.overview.screenshotsCount }} 项 ·
+          {{ formatBytes(library.overview.screenshotsBytes) }}
+        </div>
+      </button>
+
+      <button type="button" class="album-tile" @click="openAlbum('videos')">
+        <div
+          class="album-thumb"
+          style="background: linear-gradient(135deg, #B65A48, #8E3F30)"
+        >
+          <svg width="34" height="34" viewBox="0 0 34 34" fill="none">
+            <rect x="5" y="7" width="24" height="20" rx="4" fill="#FAF5E8" />
+            <path d="M14 12.5 L22 17 L14 21.5 Z" fill="#A95140" />
+          </svg>
+        </div>
+        <div class="text-[14px] font-bold text-[var(--ink-primary)]">视频合集</div>
+        <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
+          {{ library.overview.videosCount }} 项 · {{ formatBytes(library.overview.videosBytes) }}
+        </div>
+      </button>
+
+      <button type="button" class="album-tile" @click="openAlbum('livephotos')">
+        <div
+          class="album-thumb"
+          style="background: linear-gradient(135deg, #4B6E8D, #2D465C)"
+        >
+          <svg width="34" height="34" viewBox="0 0 34 34" fill="none">
+            <circle cx="17" cy="17" r="10" stroke="#FAF5E8" stroke-width="2" stroke-dasharray="3 2.5" />
+            <circle cx="17" cy="17" r="4.5" fill="#E0BC64" />
+          </svg>
+        </div>
+        <div class="text-[14px] font-bold text-[var(--ink-primary)]">Live Photos</div>
+        <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
+          {{ library.overview.livePhotosCount }} 项 ·
+          {{ formatBytes(library.overview.livePhotosBytes) }}
+        </div>
+      </button>
+
+      <button type="button" class="album-tile" @click="openAlbum('onthisday')">
+        <div
+          class="album-thumb"
+          style="background: linear-gradient(135deg, #DED3BE, #CBBCA0)"
+        >
+          <svg width="34" height="34" viewBox="0 0 34 34" fill="none">
+            <circle cx="17" cy="18" r="9" fill="#1E1D19" />
+            <path d="M11 13 L11 7 L16 11 Z M23 13 L23 7 L18 11 Z" fill="#1E1D19" />
+            <circle cx="14" cy="17.5" r="2.1" fill="#C4EC27" />
+            <circle cx="20" cy="17.5" r="2.1" fill="#C4EC27" />
+          </svg>
+        </div>
+        <div class="text-[14px] font-bold text-[var(--ink-primary)]">往年今日回忆</div>
+        <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
+          {{ library.overview.onThisDayCount }} 项 · 历年同日拍摄
+        </div>
+      </button>
+
+      <button type="button" class="album-tile" @click="library.setActiveView('smartclean')">
+        <div
+          class="album-thumb"
+          style="background: linear-gradient(135deg, #47423B, #25231E)"
+        >
+          <svg width="34" height="34" viewBox="0 0 34 34" fill="none">
+            <rect x="13" y="9" width="13" height="16" rx="2.5" fill="#C4533C" />
+            <rect x="8" y="7" width="13" height="16" rx="2.5" fill="#FAF5E8" />
+          </svg>
+        </div>
+        <div class="text-[14px] font-bold text-[var(--ink-primary)]">待清理重复</div>
+        <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
+          {{ library.overview.duplicatesCount }} 项 ·
+          {{ formatBytes(library.overview.duplicatesBytes) }}
+        </div>
+      </button>
+    </div>
+
+    <!-- 本地已导入文件夹列表 -->
+    <section class="rounded-[18px] border border-[var(--card-border)] bg-[var(--card-light)] p-4">
+      <div class="mb-3 flex items-center justify-between">
+        <div>
+          <h3 class="text-[15px] font-extrabold text-[var(--ink-primary)]">已挂载本地目录与系统图库</h3>
+          <p class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
+            遵循 macOS 细粒度文件夹授权规范，仅扫描您主动选择的目录
+          </p>
+        </div>
+        <button
+          type="button"
+          class="cursor-pointer rounded-full bg-[var(--card-dark)] px-3.5 py-1.5 text-[12px] font-bold text-[var(--ink-on-dark)] hover:bg-[var(--accent-red)]"
+          @click="settingsStore.openScanSourceModal"
+        >
+          + 添加本地目录
+        </button>
+      </div>
+
+      <div
+        v-if="library.scanSources.length === 0"
+        class="rounded-[14px] border border-dashed border-[var(--card-border)] bg-[#FAF6EC] py-6 text-center text-[12.5px] text-[var(--ink-muted)]"
+      >
+        尚未导入本地文件夹 · 当前展示内置演示图库，点击右上角「+ 添加本地目录」即可开始扫描
+      </div>
+
+      <div v-else class="grid grid-cols-2 gap-2.5">
+        <div
+          v-for="src in library.scanSources"
+          :key="src.id"
+          class="flex items-center justify-between rounded-[14px] border border-[var(--card-border)] bg-[#FAF6EC] px-3.5 py-2.5"
+        >
+          <div class="min-w-0">
+            <div class="truncate text-[13px] font-bold text-[var(--ink-primary)]">
+              {{ src.displayName }}
+            </div>
+            <div class="truncate text-[11px] text-[var(--ink-muted)]">
+              {{ src.pathOrId }} · {{ src.assetCount }} 项
+            </div>
+          </div>
+          <button
+            type="button"
+            class="shrink-0 cursor-pointer rounded-full border border-[var(--card-border)] bg-[var(--card-light)] px-3 py-1 text-[11.5px] font-semibold text-[var(--ink-primary)] hover:bg-[#EFE8D8]"
+            @click="
+              src.sourceType === 'photokit'
+                ? library.startPhotoKitLibraryScan()
+                : library.startLocalFolderScan(src.pathOrId)
+            "
+          >
+            增量扫描
+          </button>
+        </div>
+      </div>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.album-tile {
+  background: var(--card-light);
+  border: 1px solid var(--card-border);
+  border-radius: 18px;
+  padding: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.album-tile:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 14px rgba(45, 38, 26, 0.07);
+}
+
+.album-thumb {
+  height: 108px;
+  border-radius: 12px;
+  margin-bottom: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+</style>

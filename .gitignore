@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+dist-ssr/
+src-tauri/target/
+src-tauri/gen/
+swift-bridge/.build/
+swift-bridge/.swiftpm/
+
+# Local data & caches
+*.db
+*.db-shm
+*.db-wal
+.kurobox/
+
+# Editor & OS files
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.local
+*.log
+npm-debug.log*
+pnpm-debug.log*

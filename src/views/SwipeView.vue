@@ -1,0 +1,388 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { useCleanupStore } from "@/stores/cleanup";
+import { useLibraryStore } from "@/stores/library";
+import { useSettingsStore } from "@/stores/settings";
+import { formatBytes, formatDateTime } from "@/utils/format";
+
+const library = useLibraryStore();
+const cleanup = useCleanupStore();
+const settingsStore = useSettingsStore();
+
+const animClass = ref("");
+
+const currentAsset = computed(() => cleanup.currentSwipeAsset);
+const isCurrentMarked = computed(() =>
+  currentAsset.value
+    ? cleanup.swipeMarkedIds.includes(currentAsset.value.id)
+    : false
+);
+
+function runAnimated(cls: string, action: () => void | Promise<void>) {
+  animClass.value = cls;
+  setTimeout(async () => {
+    await action();
+    animClass.value = "";
+  }, 150);
+}
+
+function handlePrev() {
+  if (cleanup.swipeDeck.length <= 1) return;
+  runAnimated("anim-right", () => cleanup.swipePrev());
+}
+
+function handleNext() {
+  if (cleanup.swipeDeck.length <= 1) return;
+  runAnimated("anim-left", () => cleanup.swipeNext());
+}
+
+function handleToggleMark() {
+  if (!currentAsset.value) return;
+  runAnimated("anim-up", () => cleanup.swipeToggleMarkCurrent());
+}
+
+function handleDeleteDirect() {
+  if (!currentAsset.value) return;
+  runAnimated("anim-down", () => cleanup.swipeDeleteCurrentDirect());
+}
+
+function onKeyDown(e: KeyboardEvent) {
+  if (library.activeView !== "swipe") return;
+  if (
+    cleanup.modalOpen ||
+    settingsStore.settingsModalOpen ||
+    settingsStore.scanSourceModalOpen
+  ) {
+    return;
+  }
+
+  if (e.key === "ArrowLeft") {
+    e.preventDefault();
+    handlePrev();
+  } else if (e.key === "ArrowRight") {
+    e.preventDefault();
+    handleNext();
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    handleToggleMark();
+  } else if (e.key === "ArrowDown") {
+    e.preventDefault();
+    handleDeleteDirect();
+  }
+}
+
+onMounted(() => {
+  window.addEventListener("keydown", onKeyDown);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onKeyDown);
+});
+</script>
+
+<template>
+  <div class="flex flex-1 flex-col gap-3">
+    <!-- Dark Gallery Photo Stage -->
+    <div
+      class="relative flex flex-col gap-2.5 overflow-hidden rounded-[20px] bg-[#181714] px-4 pt-3.5 pb-3.5 text-[var(--ink-on-dark)] shadow-[0_10px_26px_rgba(24,22,18,0.16)]"
+    >
+      <div class="flex items-center justify-between text-[12px] text-[var(--ink-on-dark-muted)]">
+        <span class="truncate font-medium">
+          {{ currentAsset ? currentAsset.filename : "全部整理完成" }}
+        </span>
+        <span class="rounded-full bg-[rgba(255,250,238,0.1)] px-2.5 py-0.5 font-semibold text-[var(--ink-on-dark)]">
+          {{
+            currentAsset
+              ? `${cleanup.swipeIndex + 1} / ${cleanup.swipeDeck.length}`
+              : "0 / 0"
+          }}
+        </span>
+      </div>
+
+      <div class="relative flex h-[280px] items-center justify-center">
+        <button
+          type="button"
+          class="swipe-nav-arrow left-1"
+          aria-label="上一张"
+          @click="handlePrev"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M15 18l-6-6 6-6" />
+          </svg>
+        </button>
+
+        <div
+          class="swipe-photo-frame"
+          :class="[animClass, { 'is-marked': isCurrentMarked }]"
+        >
+          <span v-if="isCurrentMarked" class="swipe-mark-stamp">已标记待删</span>
+
+          <template v-if="currentAsset">
+            <img
+              :src="currentAsset.thumbUrl"
+              :alt="currentAsset.filename"
+              class="h-full w-full object-cover"
+            />
+          </template>
+          <div
+            v-else
+            class="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#24221D] text-[#EAE3D2]"
+          >
+            <div class="text-[32px]">🐾</div>
+            <div class="text-[15px] font-bold">照片已经全部划完啦</div>
+            <div class="text-[12px] text-[#9D978B]">
+              可导入新目录或在偏好设置中恢复示例数据
+            </div>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          class="swipe-nav-arrow right-1"
+          aria-label="下一张"
+          @click="handleNext"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 18l6-6-6-6" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="text-center text-[12.5px] text-[#D7D1C5]">
+        <template v-if="currentAsset">
+          {{ formatDateTime(currentAsset.takenAt) }} · {{ formatBytes(currentAsset.fileSize) }}
+          <span v-if="currentAsset.isCloudOnly" class="ml-1.5 text-[var(--accent-gold)]">
+            · iCloud 云端
+          </span>
+        </template>
+        <template v-else>所有待划照片都已处理完毕</template>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-center gap-2.5">
+        <button type="button" class="swipe-key-btn" @click="handlePrev">
+          <span class="keycap">←</span>
+          <span>上一张</span>
+        </button>
+        <button
+          type="button"
+          class="swipe-key-btn"
+          :class="{ 'mark-active': isCurrentMarked }"
+          @click="handleToggleMark"
+        >
+          <span class="keycap">↑</span>
+          <span>{{ isCurrentMarked ? "取消标记" : "标记待删" }}</span>
+        </button>
+        <button type="button" class="swipe-key-btn del-action" @click="handleDeleteDirect">
+          <span class="keycap">↓</span>
+          <span>移入废纸篓</span>
+        </button>
+        <button type="button" class="swipe-key-btn" @click="handleNext">
+          <span class="keycap">→</span>
+          <span>下一张</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Bottom Marked Photos List -->
+    <div
+      class="flex flex-col gap-2.5 rounded-[18px] border border-[var(--card-border)] bg-[var(--card-light)] px-4 py-3.5"
+    >
+      <div class="flex items-center justify-between text-[13px]">
+        <span class="inline-flex items-center gap-2 font-extrabold text-[var(--ink-primary)]">
+          <span>已标记待清理列表</span>
+          <span
+            class="rounded-full border border-[#E8CBC2] bg-[#F8ECE8] px-2 py-0.5 text-[11.5px] font-bold text-[var(--accent-red)]"
+          >
+            {{ cleanup.markedSwipeAssets.length }} 张 ·
+            {{ formatBytes(cleanup.markedSwipeBytes) }}
+          </span>
+        </span>
+        <button
+          type="button"
+          class="cursor-pointer rounded-md px-1.5 py-0.5 text-[12.5px] text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink-primary)]"
+          @click="cleanup.swipeClearMarked"
+        >
+          清空标记
+        </button>
+      </div>
+
+      <div class="flex min-h-[78px] items-center gap-2.5 overflow-x-auto py-1">
+        <div
+          v-if="cleanup.markedSwipeAssets.length === 0"
+          class="w-full py-3 text-center text-[12.5px] text-[var(--ink-muted)]"
+        >
+          按键盘 ↑ 或点击「标记待删」，标记的照片会汇集在这里统一安全清理
+        </div>
+
+        <div
+          v-for="item in cleanup.markedSwipeAssets"
+          :key="item.id"
+          class="relative flex w-[74px] shrink-0 cursor-pointer flex-col items-center gap-1"
+          :title="`点击查看 ${item.filename}`"
+          @click="cleanup.swipeJumpTo(item.id)"
+        >
+          <button
+            type="button"
+            class="absolute -top-1.5 -right-0.5 z-10 inline-flex h-[18px] w-[18px] cursor-pointer items-center justify-center rounded-full border-[1.5px] border-[var(--card-light)] bg-[var(--card-dark)] text-[11px] leading-none text-[#FFFDF8]"
+            aria-label="取消标记"
+            @click.stop="cleanup.swipeUnmark(item.id)"
+          >
+            ×
+          </button>
+          <div class="h-[52px] w-[70px] overflow-hidden rounded-[10px] border-2 border-[var(--accent-red)] shadow-sm">
+            <img :src="item.thumbUrl" :alt="item.filename" class="h-full w-full object-cover" />
+          </div>
+          <span class="whitespace-nowrap text-[10.5px] text-[var(--ink-muted)]">
+            {{ formatBytes(item.fileSize) }}
+          </span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Floating Finish CTA -->
+    <div class="flex justify-center pt-0.5">
+      <button
+        type="button"
+        :disabled="cleanup.markedSwipeAssets.length === 0"
+        class="inline-flex cursor-pointer items-center gap-2 rounded-full bg-[var(--card-dark)] px-6 py-2.5 text-[13.5px] font-bold text-[var(--ink-on-dark)] shadow-[0_10px_24px_rgba(28,27,23,0.24)] transition hover:-translate-y-0.5 hover:bg-[var(--accent-red)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:translate-y-0 disabled:hover:bg-[var(--card-dark)]"
+        @click="cleanup.finishSwipeMarkedCleanup"
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 6h18" />
+          <path d="M8 6V4h8v2" />
+          <path d="M19 6l-1 14H6L5 6" />
+        </svg>
+        <span v-if="cleanup.markedSwipeAssets.length > 0">
+          完成整理 · 清理 {{ cleanup.markedSwipeAssets.length }} 张（释放
+          {{ formatBytes(cleanup.markedSwipeBytes) }}）
+        </span>
+        <span v-else>完成整理</span>
+      </button>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.swipe-nav-arrow {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 250, 238, 0.16);
+  background: rgba(28, 27, 23, 0.72);
+  color: var(--ink-on-dark);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 4;
+  transition: all 0.15s ease;
+}
+
+.swipe-nav-arrow:hover {
+  background: rgba(255, 250, 238, 0.18);
+  transform: translateY(-50%) scale(1.06);
+}
+
+.swipe-photo-frame {
+  width: 420px;
+  max-width: calc(100% - 104px);
+  height: 266px;
+  border-radius: 16px;
+  overflow: hidden;
+  position: relative;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.42);
+  border: 2px solid rgba(255, 250, 238, 0.12);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, border-color 0.2s ease;
+}
+
+.swipe-photo-frame.is-marked {
+  border-color: var(--accent-red);
+  box-shadow: 0 0 0 3px rgba(169, 81, 64, 0.32), 0 12px 28px rgba(0, 0, 0, 0.42);
+}
+
+.swipe-photo-frame.anim-left {
+  transform: translateX(-38px) rotate(-2deg);
+  opacity: 0.2;
+}
+.swipe-photo-frame.anim-right {
+  transform: translateX(38px) rotate(2deg);
+  opacity: 0.2;
+}
+.swipe-photo-frame.anim-up {
+  transform: translateY(-16px) scale(1.02);
+}
+.swipe-photo-frame.anim-down {
+  transform: translateY(42px) scale(0.9);
+  opacity: 0;
+}
+
+.swipe-mark-stamp {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  background: var(--accent-red);
+  color: #FFFDF8;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 11px;
+  border-radius: 999px;
+  box-shadow: 0 4px 12px rgba(169, 81, 64, 0.45);
+  z-index: 3;
+}
+
+.swipe-key-btn {
+  border: 1px solid rgba(255, 250, 238, 0.16);
+  background: rgba(255, 250, 238, 0.07);
+  color: var(--ink-on-dark);
+  border-radius: 10px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: all 0.15s ease;
+}
+
+.swipe-key-btn:hover {
+  background: rgba(255, 250, 238, 0.15);
+}
+
+.swipe-key-btn.mark-active {
+  background: var(--accent-gold);
+  border-color: var(--accent-gold);
+  color: var(--ink-primary);
+}
+
+.swipe-key-btn.del-action {
+  border-color: rgba(212, 102, 82, 0.45);
+  color: #F4A698;
+}
+
+.swipe-key-btn.del-action:hover {
+  background: var(--accent-red);
+  border-color: var(--accent-red);
+  color: #FFFDF8;
+}
+
+.keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: rgba(255, 250, 238, 0.14);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.swipe-key-btn.mark-active .keycap {
+  background: rgba(30, 29, 25, 0.14);
+}
+</style>

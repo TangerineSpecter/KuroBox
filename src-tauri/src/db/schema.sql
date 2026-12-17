@@ -1,0 +1,91 @@
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA foreign_keys = ON;
+
+-- 资产主表（支持断点续传、增量比对与云端状态标记）
+CREATE TABLE IF NOT EXISTS assets (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_type     TEXT NOT NULL,          -- 'local' | 'photokit'
+    external_id     TEXT NOT NULL UNIQUE,   -- 文件绝对路径 或 PHAsset.localIdentifier
+    filename        TEXT NOT NULL,
+    format_ext      TEXT DEFAULT '',        -- 'heic' | 'jpg' | 'png' | 'mov' | 'mp4' | 'raw' ...
+    media_type      TEXT DEFAULT 'image',   -- 'image' | 'video'
+    is_cloud_only   INTEGER DEFAULT 0,      -- 1 表示原文件仅在 iCloud 云端
+    file_size       INTEGER NOT NULL,       -- 本地字节数 或 PhotoKit 无下载读取的 dataSize
+    duration        REAL DEFAULT 0,         -- 视频时长（秒）
+    mtime           INTEGER NOT NULL,
+    taken_at        INTEGER,                -- EXIF / 拍摄时间戳（用于时间窗口聚类）
+    width           INTEGER DEFAULT 0,
+    height          INTEGER DEFAULT 0,
+    media_subtypes  INTEGER DEFAULT 0,      -- 位掩码：1=LivePhoto 2=Screenshot 4=Burst 8=RAW 16=Favorite 32=ScreenRecording
+    content_id      TEXT,                   -- Live Photo 配对标识或 Burst ID
+    partial_hash    BLOB,                   -- 头尾 16KB 哈希（仅本地文件）
+    blake3_hash     BLOB,                   -- 全量去重哈希（仅本地文件）
+    phash           INTEGER,                -- 64-bit 感知哈希
+    scan_stage      INTEGER DEFAULT 0,      -- 0:元数据 1:去重 2:缩略图 3:Vision完成
+    reviewed        INTEGER DEFAULT 0,      -- 1:用户已整理确认保留
+    deleted_at      INTEGER                 -- 非空表示已移入废纸篓/最近删除
+);
+
+-- AI 分析与质量评分表
+CREATE TABLE IF NOT EXISTS asset_analysis (
+    asset_id        INTEGER PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+    aesthetic_score REAL,                   -- Vision 美学分
+    is_utility      INTEGER DEFAULT 0,      -- Vision 工具图标记
+    blur_score      REAL,                   -- 拉普拉斯清晰度
+    exposure_score  REAL,                   -- 曝光健康度
+    has_face        INTEGER DEFAULT 0,
+    face_quality    REAL,
+    has_closed_eye  INTEGER DEFAULT 0,
+    has_barcode     INTEGER DEFAULT 0,
+    top_labels      TEXT,                   -- JSON 数组，如 ["food", "indoor"]
+    ocr_summary     TEXT,                   -- 截断后的 OCR 关键文本
+    utility_category TEXT,                  -- 'expired_voucher' | 'qrcode' | 'document' | 'blurry' | 'meme' | 'short_video'
+    utility_reason  TEXT                    -- 命中废片规则或端侧大模型说明
+);
+
+-- 相似/重复分组表
+CREATE TABLE IF NOT EXISTS asset_groups (
+    group_id        INTEGER NOT NULL,
+    asset_id        INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    group_type      TEXT NOT NULL,          -- 'exact' | 'cloud_dup' | 'similar' | 'burst' | 'raw_pair'
+    best_score      REAL DEFAULT 0,         -- 组内优选综合分
+    is_recommended  INTEGER DEFAULT 0,      -- 1 表示推荐保留
+    reason_tags     TEXT DEFAULT '[]',      -- JSON 数组，如 ["最清晰", "无人闭眼"]
+    PRIMARY KEY (group_id, asset_id)
+);
+
+-- 已授权扫描目录/数据源表
+CREATE TABLE IF NOT EXISTS scan_sources (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_type     TEXT NOT NULL,          -- 'local' | 'photokit'
+    path_or_id      TEXT NOT NULL UNIQUE,
+    display_name    TEXT NOT NULL,
+    last_scanned_at INTEGER,
+    asset_count     INTEGER DEFAULT 0
+);
+
+-- 清理日志表（记录安全删除历史，便于统计与撤销）
+CREATE TABLE IF NOT EXISTS cleanup_logs (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    asset_id        INTEGER,
+    external_id     TEXT NOT NULL,
+    source_type     TEXT NOT NULL,
+    file_size       INTEGER NOT NULL,
+    is_cloud_only   INTEGER DEFAULT 0,
+    category        TEXT,
+    cleaned_at      INTEGER NOT NULL
+);
+
+-- 应用设置键值表
+CREATE TABLE IF NOT EXISTS app_settings (
+    key             TEXT PRIMARY KEY,
+    value           TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_assets_size ON assets(file_size);
+CREATE INDEX IF NOT EXISTS idx_assets_taken_at ON assets(taken_at);
+CREATE INDEX IF NOT EXISTS idx_assets_stage ON assets(scan_stage);
+CREATE INDEX IF NOT EXISTS idx_assets_deleted ON assets(deleted_at);
+CREATE INDEX IF NOT EXISTS idx_assets_phash ON assets(phash);
+CREATE INDEX IF NOT EXISTS idx_groups_type ON asset_groups(group_type);

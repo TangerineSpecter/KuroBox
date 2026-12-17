@@ -1,0 +1,220 @@
+<script setup lang="ts">
+import { computed, ref, watch } from "vue";
+import type { MediaAssetDto } from "@/types/media";
+import { formatBytes } from "@/utils/format";
+
+const props = defineProps<{
+  items: MediaAssetDto[];
+}>();
+
+const emit = defineEmits<{
+  clean: [targets: MediaAssetDto[], category: string];
+}>();
+
+interface UtilityCardGroup {
+  key: string;
+  title: string;
+  desc: string;
+  defaultChecked: boolean;
+  badgeColor: string;
+  items: MediaAssetDto[];
+}
+
+const BUCKET_META: Array<Omit<UtilityCardGroup, "items">> = [
+  {
+    key: "expired_voucher",
+    title: "过期凭证与临时截图",
+    desc: "OCR 命中取件码 / 取餐号 / 验证码且超过 30 天",
+    defaultChecked: true,
+    badgeColor: "#A95140"
+  },
+  {
+    key: "qrcode",
+    title: "二维码与临时备忘",
+    desc: "大占比条码或核销码 · 无人脸 · 超过 14 天",
+    defaultChecked: true,
+    badgeColor: "#3C5D7A"
+  },
+  {
+    key: "blurry",
+    title: "口袋误拍与严重模糊",
+    desc: "拉普拉斯清晰度极低或严重过曝/死黑",
+    defaultChecked: true,
+    badgeColor: "#785C24"
+  },
+  {
+    key: "document",
+    title: "文档、白板与小票",
+    desc: "防误删保护：仅归类展示，绝不默认勾选",
+    defaultChecked: false,
+    badgeColor: "#4A463E"
+  },
+  {
+    key: "short_video",
+    title: "误触短视频",
+    desc: "时长 ≤ 2 秒的偶发误触视频",
+    defaultChecked: false,
+    badgeColor: "#3C5D7A"
+  },
+  {
+    key: "meme",
+    title: "低清表情包与梗图",
+    desc: "长边小于 600px 且无相机 EXIF",
+    defaultChecked: false,
+    badgeColor: "#8C6B4F"
+  }
+];
+
+const selectedIds = ref<Set<number>>(new Set());
+
+watch(
+  () => props.items,
+  (list) => {
+    const next = new Set<number>();
+    for (const item of list) {
+      const cat = item.utilityCategory || "document";
+      // 文档、小票、短视频默认不勾选（架构方案 5.3 节红线）
+      if (cat === "expired_voucher" || cat === "qrcode" || cat === "blurry") {
+        next.add(item.id);
+      }
+    }
+    selectedIds.value = next;
+  },
+  { immediate: true }
+);
+
+const groupedCards = computed<UtilityCardGroup[]>(() => {
+  return BUCKET_META.map((meta) => ({
+    ...meta,
+    items: props.items.filter(
+      (i) => (i.utilityCategory || "document") === meta.key
+    )
+  })).filter((g) => g.items.length > 0);
+});
+
+const selectedItems = computed(() =>
+  props.items.filter((i) => selectedIds.value.has(i.id))
+);
+
+const selectedBytes = computed(() =>
+  selectedItems.value.reduce((acc, i) => acc + i.fileSize, 0)
+);
+
+function toggle(id: number) {
+  const next = new Set(selectedIds.value);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  selectedIds.value = next;
+}
+</script>
+
+<template>
+  <div class="flex flex-col gap-3.5">
+    <div
+      class="flex flex-wrap items-center justify-between gap-3 rounded-[16px] border border-[var(--card-border)] bg-[var(--card-light)] px-4 py-3"
+    >
+      <div>
+        <div class="text-[14px] font-extrabold text-[var(--ink-primary)]">
+          低价值废片分流审查（按语义独立归类，保护发票与文档）
+        </div>
+        <div class="mt-0.5 text-[12px] text-[var(--ink-muted)]">
+          过期取件码与严重模糊项默认勾选；报销单、文档与小票仅归类展示，需人工确认。
+        </div>
+      </div>
+
+      <button
+        type="button"
+        :disabled="selectedItems.length === 0"
+        class="cursor-pointer rounded-full bg-[var(--accent-red)] px-4 py-2 text-[12.5px] font-bold text-[#FAF6EE] transition hover:bg-[var(--accent-red-dark)] disabled:cursor-not-allowed disabled:opacity-45"
+        @click="emit('clean', selectedItems, 'utility')"
+      >
+        安全清理已选 {{ selectedItems.length }} 项（释放 {{ formatBytes(selectedBytes) }}）
+      </button>
+    </div>
+
+    <div
+      v-if="groupedCards.length === 0"
+      class="flex flex-col items-center justify-center gap-2 rounded-[18px] border border-[var(--card-border)] bg-[var(--card-light)] py-12 text-[var(--ink-muted)]"
+    >
+      <div class="text-[30px]">🐾</div>
+      <div class="text-[14.5px] font-bold text-[var(--ink-primary)]">当前没有检测到可疑废片</div>
+      <div class="text-[12px]">开启偏好设置中的「Vision 智能美学与废片分析」可发现更多过期截图</div>
+    </div>
+
+    <div v-else class="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
+      <section
+        v-for="group in groupedCards"
+        :key="group.key"
+        class="flex flex-col gap-2.5 rounded-[18px] border border-[var(--card-border)] bg-[var(--card-light)] p-4"
+      >
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <div class="flex items-center gap-2">
+              <span
+                class="h-2.5 w-2.5 rounded-full"
+                :style="{ backgroundColor: group.badgeColor }"
+              ></span>
+              <h3 class="text-[14.5px] font-extrabold text-[var(--ink-primary)]">
+                {{ group.title }}
+              </h3>
+              <span class="serif-num rounded-full bg-black/[0.06] px-2 py-0.5 text-[11px] font-bold text-[var(--ink-secondary)]">
+                {{ group.items.length }}
+              </span>
+            </div>
+            <p class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">{{ group.desc }}</p>
+          </div>
+          <span
+            v-if="!group.defaultChecked"
+            class="shrink-0 rounded-full border border-[#D8CEB8] bg-[#FAF6EC] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--ink-secondary)]"
+          >
+            默认不勾选
+          </span>
+        </div>
+
+        <div class="flex flex-col gap-2">
+          <div
+            v-for="item in group.items"
+            :key="item.id"
+            class="flex cursor-pointer items-center gap-3 rounded-[13px] border p-2.5 transition"
+            :class="
+              selectedIds.has(item.id)
+                ? 'border-[#D9A296] bg-[#F9ECE8]'
+                : 'border-[var(--card-border)] bg-[#FAF6EC] hover:bg-[#F3ECDC]'
+            "
+            @click="toggle(item.id)"
+          >
+            <img
+              :src="item.thumbUrl"
+              :alt="item.filename"
+              class="h-[46px] w-[56px] shrink-0 rounded-[9px] object-cover"
+            />
+            <div class="min-w-0 flex-1">
+              <div class="truncate text-[12.5px] font-bold text-[var(--ink-primary)]">
+                {{ item.filename }}
+              </div>
+              <div class="truncate text-[11px] text-[var(--ink-muted)]">
+                {{ item.utilityReason || "规则命中" }} · {{ formatBytes(item.fileSize) }}
+              </div>
+              <div
+                v-if="item.ocrSummary"
+                class="mt-0.5 truncate text-[10.5px] font-medium text-[var(--accent-blue)]"
+              >
+                OCR：{{ item.ocrSummary }}
+              </div>
+            </div>
+            <span
+              class="shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold"
+              :class="
+                selectedIds.has(item.id)
+                  ? 'bg-[var(--accent-red)] text-white'
+                  : 'border border-[var(--card-border)] bg-[var(--card-light)] text-[var(--ink-secondary)]'
+              "
+            >
+              {{ selectedIds.has(item.id) ? "待删" : "保留" }}
+            </span>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</template>

@@ -1,0 +1,280 @@
+<script setup lang="ts">
+import { useCleanupStore } from "@/stores/cleanup";
+import { useLibraryStore } from "@/stores/library";
+import { useSettingsStore } from "@/stores/settings";
+import type { CategoryKey, DesktopViewKey } from "@/types/media";
+import { formatBytes } from "@/utils/format";
+
+const library = useLibraryStore();
+const cleanup = useCleanupStore();
+const settingsStore = useSettingsStore();
+
+const appVersion = __APP_VERSION__;
+
+function selectView(view: DesktopViewKey) {
+  library.setActiveView(view);
+}
+
+function openQuickCategory(cat: CategoryKey) {
+  cleanup.openCategoryModal(cat);
+}
+</script>
+
+<template>
+  <aside
+    class="relative z-10 flex w-[228px] shrink-0 flex-col gap-4 overflow-y-auto border-r border-[#DFD7C4] bg-[var(--sidebar-bg)] px-3.5 pt-[18px] pb-3.5"
+    aria-label="桌面端侧边栏"
+  >
+    <!-- 品牌标识 -->
+    <div class="flex items-center gap-2.5 px-1.5">
+      <div
+        class="flex h-[38px] w-[38px] shrink-0 items-center justify-center overflow-hidden rounded-[11px] border-[1.5px] border-[#D8CEB8] bg-[var(--card-light)] shadow-[0_3px_10px_rgba(45,38,26,0.1)]"
+        aria-hidden="true"
+      >
+        <svg width="36" height="36" viewBox="0 0 36 36" fill="none">
+          <rect x="9.5" y="6.5" width="20" height="22" rx="4.5" transform="rotate(9 19.5 17.5)" fill="#A95140" />
+          <rect x="6.5" y="7" width="21" height="22.5" rx="4.5" transform="rotate(-4 17 18)" fill="#1C1B17" />
+          <path
+            d="M11.2 15.8 L12.2 10.6 C12.4 9.7 13.5 9.5 14.1 10.2 L16.2 12.6 C17.2 12.4 18.4 12.4 19.4 12.6 L21.5 10.2 C22.1 9.5 23.2 9.7 23.4 10.6 L24.4 15.8 C25 19.5 22.8 22.8 17.8 22.8 C12.8 22.8 10.6 19.5 11.2 15.8 Z"
+            fill="#FCF9F2"
+          />
+          <circle cx="15.3" cy="17.2" r="1.9" fill="#1C1B17" />
+          <circle cx="15.3" cy="17.2" r="1.05" fill="#C6EE2A" />
+          <circle cx="20.3" cy="17.2" r="1.9" fill="#1C1B17" />
+          <circle cx="20.3" cy="17.2" r="1.05" fill="#C6EE2A" />
+          <circle cx="17.8" cy="26.2" r="1.2" fill="#D6B86C" />
+        </svg>
+      </div>
+      <div class="min-w-0 flex-1">
+        <div class="flex items-center gap-1.5">
+          <span class="truncate text-[17.5px] leading-[1.15] font-extrabold text-[var(--ink-primary)]">
+            黑猫相册
+          </span>
+          <span class="brand-version-plate serif-num" :title="`当前版本 v${appVersion}`">
+            v{{ appVersion }}
+          </span>
+        </div>
+        <div class="mt-0.5 text-[11px] text-[var(--ink-muted)]">KuroBox · Studio</div>
+      </div>
+    </div>
+
+    <!-- 主视图导航 -->
+    <div class="flex flex-col gap-1">
+      <div class="px-2.5 pb-1 text-[11px] font-bold tracking-[0.04em] text-[var(--ink-muted)]">视图</div>
+
+      <button
+        type="button"
+        class="desk-nav-btn"
+        :class="{ active: library.activeView === 'workspace' }"
+        @click="selectView('workspace')"
+      >
+        <span class="flex items-center gap-2.5">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="9" rx="2" />
+            <rect x="14" y="3" width="7" height="5" rx="2" />
+            <rect x="14" y="12" width="7" height="9" rx="2" />
+            <rect x="3" y="16" width="7" height="5" rx="2" />
+          </svg>
+          <span>整理工作台</span>
+        </span>
+      </button>
+
+      <button
+        type="button"
+        class="desk-nav-btn"
+        :class="{ active: library.activeView === 'analytics' }"
+        @click="selectView('analytics')"
+      >
+        <span class="flex items-center gap-2.5">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 3v18h18" />
+            <path d="M7 15l4-4 4 3 5-6" />
+          </svg>
+          <span>照片库分析</span>
+        </span>
+      </button>
+
+      <button
+        type="button"
+        class="desk-nav-btn"
+        :class="{ active: library.activeView === 'smartclean' }"
+        @click="selectView('smartclean')"
+      >
+        <span class="flex items-center gap-2.5">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l2.2 4.8L19 10l-4.8 2.2L12 17l-2.2-4.8L5 10l4.8-2.2z" />
+            <path d="M5 19l1-2M19 19l-1-2" />
+          </svg>
+          <span>智能去重审查</span>
+        </span>
+        <span class="desk-badge">{{ library.overview.similarGroupsCount }}</span>
+      </button>
+
+      <button
+        type="button"
+        class="desk-nav-btn"
+        :class="{ active: library.activeView === 'albums' }"
+        @click="selectView('albums')"
+      >
+        <span class="flex items-center gap-2.5">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+          </svg>
+          <span>我的相册</span>
+        </span>
+        <span class="desk-badge">{{ Math.max(6, library.scanSources.length + 6) }}</span>
+      </button>
+
+      <button
+        type="button"
+        class="desk-nav-btn"
+        :class="{ active: library.activeView === 'swipe' }"
+        @click="selectView('swipe')"
+      >
+        <span class="flex items-center gap-2.5">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="5" width="16" height="14" rx="3" />
+            <path d="M9 12h6" />
+            <path d="M12.5 9.5L15 12l-2.5 2.5" />
+          </svg>
+          <span>划一划</span>
+        </span>
+        <span class="desk-badge">{{ cleanup.swipeDeck.length }}</span>
+      </button>
+    </div>
+
+    <!-- 按时间待整理 -->
+    <div class="flex flex-col gap-1">
+      <div class="px-2.5 pb-1 text-[11px] font-bold tracking-[0.04em] text-[var(--ink-muted)]">
+        按时间待整理
+      </div>
+      <button type="button" class="desk-nav-btn" @click="openQuickCategory('week')">
+        <span>本周新增</span>
+        <span class="desk-badge">{{ library.overview.weekBucket.pending }}</span>
+      </button>
+      <button type="button" class="desk-nav-btn" @click="openQuickCategory('month')">
+        <span>本月新增</span>
+        <span class="desk-badge">{{ library.overview.monthBucket.pending }}</span>
+      </button>
+      <button type="button" class="desk-nav-btn" @click="openQuickCategory('year')">
+        <span>本年新增</span>
+        <span class="desk-badge">{{ library.overview.yearBucket.pending }}</span>
+      </button>
+    </div>
+
+    <!-- 专项快捷清理 -->
+    <div class="flex flex-col gap-1">
+      <div class="px-2.5 pb-1 text-[11px] font-bold tracking-[0.04em] text-[var(--ink-muted)]">
+        专项快捷清理
+      </div>
+      <button type="button" class="desk-nav-btn" @click="openQuickCategory('duplicates')">
+        <span>完全重复</span>
+        <span class="desk-badge">{{ library.overview.duplicatesCount }}</span>
+      </button>
+      <button type="button" class="desk-nav-btn" @click="openQuickCategory('screenshots')">
+        <span>系统截图</span>
+        <span class="desk-badge">{{ library.overview.screenshotsCount }}</span>
+      </button>
+      <button type="button" class="desk-nav-btn" @click="openQuickCategory('videos')">
+        <span>视频清理</span>
+        <span class="desk-badge">{{ library.overview.videosCount }}</span>
+      </button>
+    </div>
+
+    <!-- 底部存储概览与设置 -->
+    <div class="mt-auto rounded-[14px] border border-[var(--card-border)] bg-[var(--card-light)] px-3 py-2.5">
+      <div class="mb-1.5 flex items-baseline justify-between text-[11.5px] text-[var(--ink-muted)]">
+        <span>总占用空间</span>
+        <strong class="serif-num text-[13.5px] text-[var(--ink-primary)]">
+          {{ formatBytes(library.overview.totalBytes) }}
+        </strong>
+      </div>
+      <div class="mb-2.5 flex h-[6px] overflow-hidden rounded-full bg-[#E7DFCE]">
+        <div
+          class="h-full bg-[var(--accent-gold-bar)] transition-all duration-300"
+          :style="{ width: `${library.photoPercent}%` }"
+        ></div>
+        <div
+          class="h-full bg-[var(--accent-red)] transition-all duration-300"
+          :style="{ width: `${library.videoPercent}%` }"
+        ></div>
+      </div>
+      <button
+        type="button"
+        class="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[9px] border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1.5 text-[12px] font-semibold text-[var(--ink-primary)] transition hover:bg-[#F1EADB]"
+        @click="settingsStore.openSettings"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+          <path
+            d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.1 7.1 0 0 0-1.63-.94l-.36-2.54a.5.5 0 0 0-.49-.42h-3.84a.5.5 0 0 0-.49.42l-.36 2.54c-.58.23-1.12.54-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.84a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.4.3.6.22l2.39-.96c.51.4 1.05.71 1.63.94l.36 2.54c.05.24.25.42.49.42h3.84c.24 0 .44-.18.49-.42l.36-2.54c.58-.23 1.12-.54 1.63-.94l2.39.96c.21.08.47 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58ZM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2Z"
+          />
+        </svg>
+        <span>偏好设置</span>
+      </button>
+    </div>
+  </aside>
+</template>
+
+<style scoped>
+.desk-nav-btn {
+  width: 100%;
+  border: none;
+  background: transparent;
+  border-radius: 12px;
+  padding: 9px 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #46423A;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+  text-align: left;
+}
+
+.desk-nav-btn:hover {
+  background: rgba(30, 29, 25, 0.06);
+  color: var(--ink-primary);
+}
+
+.desk-nav-btn.active {
+  background: var(--card-dark);
+  color: var(--ink-on-dark);
+  box-shadow: 0 3px 8px rgba(28, 27, 23, 0.16);
+}
+
+.desk-badge {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(30, 29, 25, 0.08);
+  color: var(--ink-secondary);
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
+}
+
+.desk-nav-btn.active .desk-badge {
+  background: rgba(255, 250, 238, 0.16);
+  color: var(--ink-on-dark);
+}
+
+.brand-version-plate {
+  display: inline-flex;
+  align-items: center;
+  padding: 1.5px 6px;
+  border-radius: 6px;
+  font-size: 10px;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
+  color: #6B5120;
+  background: linear-gradient(180deg, #FDF9EE 0%, #EEE3C6 100%);
+  border: 1px solid #D5C296;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.78),
+    0 1px 2px rgba(45, 38, 26, 0.08);
+  flex-shrink: 0;
+}
+</style>

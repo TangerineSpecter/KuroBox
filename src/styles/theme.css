@@ -1,0 +1,331 @@
+@import "tailwindcss";
+
+:root {
+  --bg-paper: #F4EFE2;
+  --bg-paper-deep: #EAE3D2;
+  --sidebar-bg: #EFE9DA;
+  --titlebar-bg: #ECE6D7;
+  --card-light: #FCF9F2;
+  --card-border: #E3DBC9;
+  --divider-light: #EAE2D3;
+  --card-dark: #1C1B17;
+  --card-dark-hover: #25241F;
+  --accent-red: #A95140;
+  --accent-red-dark: #934334;
+  --accent-gold: #D6B86C;
+  --accent-gold-bar: #D8B362;
+  --accent-blue: #3C5D7A;
+  --ink-primary: #1E1D19;
+  --ink-secondary: #5C574D;
+  --ink-muted: #8C8577;
+  --ink-on-dark: #F7F3E9;
+  --ink-on-dark-muted: #9D978B;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Hiragino Sans GB", sans-serif;
+  --font-serif: var(--font-display);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-paper);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  user-select: none;
+}
+
+.serif-num {
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-variant-numeric: lining-nums tabular-nums;
+}
+
+/* Warm subtle paper grain across macOS window */
+.kuro-paper-grain {
+  position: relative;
+}
+
+.kuro-paper-grain::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.28;
+  z-index: 0;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='0.14'/%3E%3C/svg%3E");
+}
+
+/* Custom subtle macOS scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(140, 133, 119, 0.34);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(140, 133, 119, 0.56);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+/* Shared desktop button micro-interactions */
+.circle-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--card-light);
+  border: 1px solid var(--card-border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-primary);
+  cursor: pointer;
+  transition: transform 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+  box-shadow: 0 1px 3px rgba(30, 29, 25, 0.04);
+  flex-shrink: 0;
+}
+
+.circle-btn:hover {
+  background: #FFFDF8;
+  box-shadow: 0 2px 6px rgba(30, 29, 25, 0.08);
+}
+
+.circle-btn:active {
+  transform: scale(0.94);
+}
+
+.circle-btn.spinning svg {
+  animation: spinOnce 0.6s cubic-bezier(0.35, 0.1, 0.25, 1);
+}
+
+@keyframes spinOnce {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Animated 3D Matte-Plush Black Cat */
+.cat-head-group {
+  transform-origin: 86px 72px;
+  animation: catBreathe 3.4s ease-in-out infinite;
+}
+
+.cat-ear-left {
+  transform-origin: 64px 44px;
+  animation: earTwitchLeft 5.8s ease-in-out infinite;
+}
+
+.cat-ear-right {
+  transform-origin: 108px 44px;
+  animation: earTwitchRight 6.4s ease-in-out infinite;
+}
+
+.cat-tail {
+  transform-origin: 112px 76px;
+  animation: tailWag 2.8s ease-in-out infinite;
+}
+
+.cat-eyes-open {
+  animation: catBlinkOpen 4.8s infinite;
+}
+
+.cat-eyes-squint {
+  opacity: 0;
+  animation: catBlinkSquint 4.8s infinite;
+}
+
+.cat-blush {
+  transition: opacity 0.25s ease;
+  opacity: 0.62;
+}
+
+.cat-heart {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.cat-pupil-group {
+  transition: transform 0.12s ease-out;
+}
+
+.cat-card-host:hover .cat-eyes-open,
+.cat-card-host.cat-happy .cat-eyes-open {
+  animation: none;
+  opacity: 0;
+}
+
+.cat-card-host:hover .cat-eyes-squint,
+.cat-card-host.cat-happy .cat-eyes-squint {
+  animation: none;
+  opacity: 1;
+}
+
+.cat-card-host:hover .cat-blush,
+.cat-card-host.cat-happy .cat-blush {
+  opacity: 0.95;
+}
+
+.cat-card-host:hover .cat-head-group,
+.cat-card-host.cat-happy .cat-head-group {
+  animation: catHappyBob 0.75s ease-in-out infinite;
+}
+
+.cat-card-host:hover .cat-heart-1,
+.cat-card-host.cat-happy .cat-heart-1 {
+  animation: heartFloat1 1.45s ease-out infinite;
+}
+
+.cat-card-host:hover .cat-heart-2,
+.cat-card-host.cat-happy .cat-heart-2 {
+  animation: heartFloat2 1.45s ease-out 0.35s infinite;
+}
+
+@keyframes catBreathe {
+  0%,
+  100% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-2.4px) rotate(-1.1deg);
+  }
+}
+
+@keyframes catHappyBob {
+  0%,
+  100% {
+    transform: translateY(-1px) rotate(-1.5deg);
+  }
+  50% {
+    transform: translateY(-4px) rotate(1.5deg);
+  }
+}
+
+@keyframes earTwitchLeft {
+  0%,
+  84%,
+  100% {
+    transform: rotate(0deg);
+  }
+  88% {
+    transform: rotate(-9deg);
+  }
+  92% {
+    transform: rotate(2deg);
+  }
+  96% {
+    transform: rotate(-5deg);
+  }
+}
+
+@keyframes earTwitchRight {
+  0%,
+  76%,
+  100% {
+    transform: rotate(0deg);
+  }
+  80% {
+    transform: rotate(8deg);
+  }
+  84% {
+    transform: rotate(-2deg);
+  }
+}
+
+@keyframes tailWag {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(10deg);
+  }
+}
+
+@keyframes catBlinkOpen {
+  0%,
+  86%,
+  94%,
+  100% {
+    opacity: 1;
+  }
+  88%,
+  92% {
+    opacity: 0;
+  }
+}
+
+@keyframes catBlinkSquint {
+  0%,
+  86%,
+  94%,
+  100% {
+    opacity: 0;
+  }
+  88%,
+  92% {
+    opacity: 1;
+  }
+}
+
+@keyframes heartFloat1 {
+  0% {
+    opacity: 0;
+    transform: translate(0px, 3px) scale(0.6) rotate(-10deg);
+  }
+  25% {
+    opacity: 1;
+    transform: translate(-1px, -2px) scale(1.05) rotate(-7deg);
+  }
+  78% {
+    opacity: 0.95;
+    transform: translate(-2px, -8px) scale(0.96) rotate(-11deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-3px, -12px) scale(0.75) rotate(-13deg);
+  }
+}
+
+@keyframes heartFloat2 {
+  0% {
+    opacity: 0;
+    transform: translate(0px, 3px) scale(0.6) rotate(10deg);
+  }
+  25% {
+    opacity: 1;
+    transform: translate(1px, -2px) scale(1.06) rotate(7deg);
+  }
+  78% {
+    opacity: 0.95;
+    transform: translate(2px, -8px) scale(0.96) rotate(11deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(3px, -12px) scale(0.75) rotate(13deg);
+  }
+}

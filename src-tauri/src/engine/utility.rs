@@ -1,0 +1,169 @@
+use crate::db::repository::SUBTYPE_SCREENSHOT;
+use chrono::Utc;
+
+const VOUCHER_KEYWORDS: &[&str] = &[
+    "取件码",
+    "取餐号",
+    "验证码",
+    "核销码",
+    "物流单号",
+    "支付成功",
+    "快递",
+    "订单编号",
+    "入场码",
+];
+
+#[derive(Debug, Clone)]
+pub struct UtilitySignals<'a> {
+    pub media_type: &'a str,
+    pub duration: f64,
+    pub width: i32,
+    pub height: i32,
+    pub taken_at: i64,
+    pub media_subtypes: u32,
+    pub is_vision_utility: bool,
+    pub has_barcode: bool,
+    pub has_face: bool,
+    pub blur_score: Option<f32>,
+    pub exposure_score: Option<f32>,
+    pub ocr_summary: Option<&'a str>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UtilityClassification {
+    pub is_utility: bool,
+    pub category: String,
+    pub reason: String,
+    pub default_checked: bool,
+}
+
+/// 低价值内容（废片）多信号识别矩阵（对齐架构方案 5.3 节，带时间衰减因子）
+pub fn classify_utility(sig: &UtilitySignals<'_>) -> Option<UtilityClassification> {
+    let now = Utc::now().timestamp();
+    let age_days = if sig.taken_at > 0 && now > sig.taken_at {
+        (now - sig.taken_at) / 86400
+    } else {
+        0
+    };
+
+    // 1. 误触短视频（<= 2 秒）
+    if sig.media_type == "video" && sig.duration > 0.0 && sig.duration <= 2.0 {
+        return Some(UtilityClassification {
+            is_utility: true,
+            category: "short_video".into(),
+            reason: format!("误触短视频（仅 {:.1} 秒）", sig.duration),
+            default_checked: false,
+        });
+    }
+
+    // 2. 过期凭证与临时截图（OCR 命中关键词 + 拍摄超过 30 天）
+    if let Some(ocr) = sig.ocr_summary {
+        if let Some(keyword) = VOUCHER_KEYWORDS.iter().find(|&&kw| ocr.contains(kw)) {
+            if age_days >= 30 {
+                return Some(UtilityClassification {
+                    is_utility: true,
+                    category: "expired_voucher".into(),
+                    reason: format!("命中过期凭证关键词「{keyword}」（已超过 {age_days} 天）"),
+                    default_checked: true,
+                });
+            }
+        }
+    }
+
+    // 3. 二维码与临时备忘（条码/二维码 + 无人脸 + 超过 14 天）
+    if sig.has_barcode && !sig.has_face && age_days >= 14 {
+        return Some(UtilityClassification {
+            is_utility: true,
+            category: "qrcode".into(),
+            reason: format!("大占比二维码/条码截图（拍摄已 {age_days} 天）"),
+            default_checked: true,
+        });
+    }
+
+    // 4. 口袋误拍与严重模糊/过曝欠曝废片
+    if let (Some(blur), Some(exp)) = (sig.blur_score, sig.exposure_score) {
+        if blur < 14.0 || exp < 20.0 {
+            return Some(UtilityClassification {
+                is_utility: true,
+                category: "blurry".into(),
+                reason: if blur < 14.0 {
+                    format!("严重失焦或运动模糊（清晰度 {:.0}）", blur)
+                } else {
+                    "画面严重过曝/纯黑疑似口袋误拍".into()
+                },
+                default_checked: true,
+            });
+        }
+    }
+
+    // 5. 文档、白板与小票（仅归类展示，绝不默认勾选防误删报销单/合同）
+    if sig.is_vision_utility && (sig.media_subtypes & SUBTYPE_SCREENSHOT == 0) {
+        return Some(UtilityClassification {
+            is_utility: true,
+            category: "document".into(),
+            reason: "疑似文档、白板或小票（默认不勾选，请人工确认）".into(),
+            default_checked: false,
+        });
+    }
+
+    // 6. 低清表情包与梗图（长边 < 600px 且非系统截图）
+    let long_edge = sig.width.max(sig.height);
+    if sig.media_type == "image" && long_edge > 0 && long_edge < 600 {
+        return Some(UtilityClassification {
+            is_utility: true,
+            category: "meme".into(),
+            reason: format!("低清小图或表情包（{}×{}）", sig.width, sig.height),
+            default_checked: false,
+        });
+    }
+
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expired_voucher_is_checked_while_document_is_protected() {
+        let old_ts = Utc::now().timestamp() - 45 * 86400;
+        let voucher = classify_utility(&UtilitySignals {
+            media_type: "image",
+            duration: 0.0,
+            width: 1179,
+            height: 2556,
+            taken_at: old_ts,
+            media_subtypes: SUBTYPE_SCREENSHOT,
+            is_vision_utility: true,
+            has_barcode: false,
+            has_face: false,
+            blur_score: Some(80.0),
+            exposure_score: Some(85.0),
+            ocr_summary: Some("驿站取件码 4-2-1088"),
+        })
+        .expect("should classify expired voucher");
+
+        assert_eq!(voucher.category, "expired_voucher");
+        assert!(voucher.default_checked);
+
+        let doc = classify_utility(&UtilitySignals {
+            media_type: "image",
+            duration: 0.0,
+            width: 3000,
+            height: 4000,
+            taken_at: old_ts,
+            media_subtypes: 0,
+            is_vision_utility: true,
+            has_barcode: false,
+            has_face: false,
+            blur_score: Some(75.0),
+            exposure_score: Some(85.0),
+            ocr_summary: None,
+        })
+        .expect("should classify document");
+
+        assert_eq!(doc.category, "document");
+        assert!(!doc.default_checked);
+    }
+}
+

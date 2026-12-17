@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSPhotoLibraryUsageDescription</key>
+  <string>黑猫相册需要访问您的系统照片库以离线分析重复项、相似连拍与低价值废片，所有计算均在本地完成且不会下载 iCloud 原图。</string>
+  <key>NSPhotoLibraryAddUsageDescription</key>
+  <string>黑猫相册需要相册写入权限以支持实况照片转静态图瘦身与安全整理。</string>
+</dict>
+</plist>
