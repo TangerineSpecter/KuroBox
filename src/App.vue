@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { isTauriRuntime } from "@/api/tauri";
 import DesktopSidebar from "@/components/layout/DesktopSidebar.vue";
 import DesktopTitlebar from "@/components/layout/DesktopTitlebar.vue";
@@ -72,10 +72,29 @@ async function handleRefresh() {
   }, 600);
 }
 
+function handleGlobalKeyDown(e: KeyboardEvent) {
+  if (e.key !== "Escape" || e.isComposing) return;
+  if (settingsStore.scanSourceModalOpen) {
+    e.preventDefault();
+    settingsStore.closeScanSourceModal();
+  } else if (settingsStore.settingsModalOpen) {
+    e.preventDefault();
+    settingsStore.closeSettings();
+  } else if (cleanup.modalOpen) {
+    e.preventDefault();
+    cleanup.closeModal();
+  }
+}
+
 onMounted(async () => {
+  window.addEventListener("keydown", handleGlobalKeyDown);
   await settingsStore.initSettings();
   await library.initLibrary();
   await cleanup.refreshSwipeDeck();
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", handleGlobalKeyDown);
 });
 </script>
 
