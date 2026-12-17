@@ -35,6 +35,19 @@ export const useCleanupStore = defineStore("cleanup", () => {
   const modalLoading = ref(false);
   const selectedIds = ref<Set<number>>(new Set());
 
+  const reviewActive = computed(() =>
+    modalOpen.value && modalItems.value.length > 0
+  );
+  const keptIds = ref(new Set<number>());
+  const savingReview = ref(false);
+
+  function decide(id: number, choice: "keep" | "trash" | "skip") {
+    keptIds.value.delete(id);
+    selectedIds.value.delete(id);
+    if (choice === "keep") keptIds.value.add(id);
+    if (choice === "trash") selectedIds.value.add(id);
+  }
+
   // 划一划（Swipe Triage）状态
   const swipeFilterCategory = ref<CategoryKey>("unreviewed");
   const swipeDeck = ref<MediaAssetDto[]>([]);
@@ -43,10 +56,6 @@ export const useCleanupStore = defineStore("cleanup", () => {
 
   const selectedItems = computed(() =>
     modalItems.value.filter((i) => selectedIds.value.has(i.id))
-  );
-
-  const unselectedItems = computed(() =>
-    modalItems.value.filter((i) => !selectedIds.value.has(i.id))
   );
 
   const selectedLocalBytes = computed(() =>
@@ -112,6 +121,7 @@ export const useCleanupStore = defineStore("cleanup", () => {
   const modalHasMore = computed(() => modalItems.value.length < modalTotal.value);
 
   async function resetModalPage() {
+    keptIds.value.clear();
     selectedIds.value = new Set();
     modalItems.value = [];
     modalTotal.value = 0;
@@ -123,9 +133,15 @@ export const useCleanupStore = defineStore("cleanup", () => {
     await loadModalPage();
   }
 
-  async function loadModalPage() {
-    const request = pager;
-    if (!request || modalLoading.value) return;
+  // 到达页尾时复用正在预取的请求，完成后再切换到下一张。
+  let pendingPage: Promise<void> | undefined;
+  function loadModalPage() {
+    if (!pager) return;
+    if (!modalLoading.value) pendingPage = fetchModalPage(pager);
+    return pendingPage;
+  }
+
+  async function fetchModalPage(request: (offset: number) => Promise<AssetPageDto>) {
     modalLoading.value = true;
     modalError.value = false;
     try {
@@ -145,6 +161,7 @@ export const useCleanupStore = defineStore("cleanup", () => {
     pager = undefined;
     modalItems.value = [];
     modalOpen.value = false;
+    keptIds.value.clear();
     selectedIds.value = new Set();
     customModalTitle.value = null;
     customModalSubtitle.value = null;
@@ -153,28 +170,46 @@ export const useCleanupStore = defineStore("cleanup", () => {
     currentScoreRange.value = undefined;
   }
 
-  function toggleItemSelection(id: number) {
-    const next = new Set(selectedIds.value);
-    if (next.has(id)) {
-      next.delete(id);
-    } else {
-      next.add(id);
-    }
-    selectedIds.value = next;
-  }
-
-  function toggleSelectAll() {
-    if (
-      modalItems.value.length > 0 &&
-      selectedIds.value.size === modalItems.value.length
-    ) {
-      selectedIds.value = new Set();
-    } else {
-      selectedIds.value = new Set(modalItems.value.map((i) => i.id));
+  function markLoaded(choice: "keep" | "trash" | "skip") {
+    // 批量处理只补充未决定项，已做出的相反选择保持不变。
+    for (const { id } of modalItems.value) {
+      if (choice === "skip" || (!keptIds.value.has(id) && !selectedIds.value.has(id))) {
+        decide(id, choice);
+      }
     }
   }
 
-  async function confirmModalCleanup() {
+  async function saveReview(slim = false) {
+    if (!reviewActive.value || savingReview.value || (slim && currentCategory.value !== "livephotos")) return;
+    savingReview.value = true;
+    const library = useLibraryStore();
+    const keep = [...keptIds.value];
+    const action = slim ? "转为静态图" : "移入废纸篓";
+    let processed = 0;
+    try {
+      if (selectedItems.value.length) {
+        const result = slim
+          ? await library.slimLivePhotos(selectedItems.value)
+          : await cleanSelection();
+        if (!result?.deletedCount) return;
+        processed = result.deletedCount;
+      }
+      if (keep.length) await library.markAssetsReviewed(keep, true);
+      const failed = selectedItems.value.length - processed;
+      library.showToast(`已保留 ${keep.length} 项，${action} ${processed} 项` +
+        (failed ? `，另有 ${failed} 项处理失败` : ""));
+      closeModal();
+    } catch (error) {
+      if (processed) closeModal();
+      library.showToast(processed
+        ? `已${action} ${processed} 项，保留标记保存失败`
+        : `整理失败：${String(error)}`);
+    } finally {
+      savingReview.value = false;
+    }
+  }
+
+  async function cleanSelection() {
     const library = useLibraryStore();
     const targets = selectedItems.value;
     if (targets.length === 0) return;
@@ -188,28 +223,7 @@ export const useCleanupStore = defineStore("cleanup", () => {
     );
     swipeDeck.value = swipeDeck.value.filter((p) => !removedSet.has(p.id));
     swipeMarkedIds.value = swipeMarkedIds.value.filter((id) => !removedSet.has(id));
-    closeModal();
-  }
-
-  async function markUnselectedAsReviewed() {
-    const library = useLibraryStore();
-    const toKeep = unselectedItems.value;
-    if (toKeep.length === 0) return;
-    await library.markAssetsReviewed(
-      toKeep.map((i) => i.id),
-      true
-    );
-    library.showToast(`已将未选中的 ${toKeep.length} 项标记为「已整理保留」`);
-    closeModal();
-  }
-
-  async function slimSelectedLivePhotos() {
-    const library = useLibraryStore();
-    const targets = selectedItems.value;
-    if (targets.length === 0) return;
-    const previous = pager;
-    await library.slimLivePhotos(targets);
-    if (previous === pager) await resetModalPage();
+    return res;
   }
 
   const swipeTags = ref<ContentTag[]>([]);
@@ -345,6 +359,11 @@ export const useCleanupStore = defineStore("cleanup", () => {
   }
 
   return {
+    reviewActive,
+    keptIds,
+    decide,
+    savingReview,
+    saveReview,
     modalOpen,
     currentCategory,
     customModalTitle,
@@ -358,7 +377,6 @@ export const useCleanupStore = defineStore("cleanup", () => {
     loadModalPage,
     selectedIds,
     selectedItems,
-    unselectedItems,
     selectedLocalBytes,
     selectedCloudBytes,
     selectedTotalBytes,
@@ -376,11 +394,7 @@ export const useCleanupStore = defineStore("cleanup", () => {
     markedSwipeBytes,
     openCategoryModal,
     closeModal,
-    toggleItemSelection,
-    toggleSelectAll,
-    confirmModalCleanup,
-    markUnselectedAsReviewed,
-    slimSelectedLivePhotos,
+    markLoaded,
     refreshSwipeDeck,
     swipePrev,
     swipeNext,

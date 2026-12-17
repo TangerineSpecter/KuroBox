@@ -536,6 +536,7 @@ export const useLibraryStore = defineStore("library", () => {
             const list = demoCategories.value[category] || demoCategories.value.all;
             cached = list.filter((item) =>
               (!sourceRoot || item.sourceRoot === sourceRoot) &&
+              (category !== "random" || !settings.scanUnreviewedOnly || !item.reviewed) &&
               (category !== "unreviewed" || !item.reviewed) &&
               (!contentTags?.length || item.contentTags?.some((tag) => contentTags.includes(tag)))
             );

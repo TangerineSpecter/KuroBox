@@ -76,7 +76,7 @@ async function handleRefresh() {
 }
 
 function handleGlobalKeyDown(e: KeyboardEvent) {
-  if (e.key !== "Escape" || e.isComposing) return;
+  if (e.defaultPrevented || cleanup.savingReview || e.key !== "Escape" || e.isComposing) return;
   if (lightbox.isOpen) {
     e.preventDefault();
     lightbox.close();
@@ -105,7 +105,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="kuro-paper-grain flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-paper)]">
+  <div :inert="cleanup.modalOpen" class="kuro-paper-grain flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-paper)]">
     <DesktopTitlebar />
 
     <div class="relative z-10 flex min-h-0 flex-1">
@@ -179,7 +179,8 @@ onBeforeUnmount(() => {
         v-if="library.toastVisible"
         role="status"
         aria-live="polite"
-        class="pointer-events-none fixed bottom-6 left-1/2 z-[100] -translate-x-1/2 whitespace-nowrap rounded-full bg-[var(--card-dark)] px-4.5 py-2.5 text-[13px] font-semibold text-[var(--ink-on-dark)] shadow-[0_10px_26px_rgba(24,22,18,0.28)]"
+        :class="cleanup.modalOpen ? 'top-16' : 'bottom-6'"
+        class="pointer-events-none fixed left-1/2 z-[100] -translate-x-1/2 whitespace-nowrap rounded-full bg-[var(--card-dark)] px-4.5 py-2.5 text-[13px] font-semibold text-[var(--ink-on-dark)] shadow-[0_10px_26px_rgba(24,22,18,0.28)]"
       >
         {{ library.toastMessage }}
       </div>

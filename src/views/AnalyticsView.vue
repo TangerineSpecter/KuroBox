@@ -108,7 +108,7 @@ function openScoreBucket(bucket: ScoreBucketItem) {
     scoreMin: bucket.min,
     scoreMax: bucket.max,
     title: `评分 ${bucket.label} 分的照片`,
-    subtitle: `按综合评分从高到低排列（共 ${bucket.count} 项 · 点击左侧缩略图可放大对比）`
+    subtitle: `按综合评分从高到低排列（共 ${bucket.count} 项）`
   });
 }
 
