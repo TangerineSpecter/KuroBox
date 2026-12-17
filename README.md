@@ -8,7 +8,7 @@
 ![Offline](https://img.shields.io/badge/Privacy-100%25%20%E6%9C%AC%E5%9C%B0%E7%A6%BB%E7%BA%BF-D6B86C?style=flat-square&labelColor=1C1B17)
 ![License](https://img.shields.io/badge/License-MIT-8C8577?style=flat-square)
 
-**黑猫相册（KuroBox · Studio v1.0.0）** 是一款专为 **macOS 桌面端（Apple Silicon 优先，兼容 macOS 15 ~ 27+）** 打造的本地离线智能照片清理与整理工作台。基于 **Tauri 2.0 + Vue 3 + Rust 核心引擎 + 极薄 Swift 原生桥接层（MacBridge）** 构建，支持系统“照片”图库全量索引与多本地目录/移动硬盘扫描、BLAKE3 与感知哈希智能去重、Apple Silicon Vision AI 废片审查、iCloud 零原图下载高清预览，以及安全可逆的清理闭环。
+**黑猫相册（KuroBox · Studio v1.0.0）** 是一款专为 **macOS 桌面端（Apple Silicon 优先，兼容 macOS 15 ~ 27+）** 打造的本地离线智能照片清理与整理工作台。基于 **Tauri 2.0 + Vue 3 + Rust 核心引擎 + 极薄 Swift 原生桥接层（MacBridge）** 构建，支持系统“照片”图库全量索引与多本地目录/移动硬盘扫描、BLAKE3 与感知哈希智能去重、Apple Silicon Vision AI 废片审查、iCloud 默认免原图下载的高清预览，以及安全可逆的清理闭环。
 
 ![黑猫相册桌面端预览](./docs/preview.png)
 
@@ -111,6 +111,6 @@ KuroBox/
 ## 四、核心工程红线
 
 1. **零 Base64 缩略图流**：画廊与大图预览统一经 `thumb://localhost/{asset_id}`（支持 `?size=hd` 1024px 高清预览与 `400` 张磁盘 LRU 上限）异步直出，避免 IPC 与 WebView 内存暴涨。
-2. **iCloud 零原图下载**：系统“照片”图库采用 `PHAssetResource` 无下载体积读取与本地优先高质量预览（仅在本地高清副本缺失时按最高 `1024px` 触发受控 4 路并发、4 秒硬超时取消预览拉取），严禁请求 `PHImageManagerMaximumSize` 下载云端原图与原视频。
+2. **iCloud 默认不下载原图**：系统“照片”图库采用 `PHAssetResource` 无下载体积读取与本地优先高质量预览（仅在本地高清副本缺失时按最高 `1024px` 触发受控 4 路并发、4 秒硬超时取消预览拉取），不使用 `PHImageManagerMaximumSize`。划一划和放大查看会自动播放本地 GIF。仅在用户点击「从 iCloud 加载动图」后读取该张云端 GIF 原文件，最多 32 MiB，超时 30 秒。列表和相邻预加载只使用静态预览。
 3. **安全防误删机制**：本地文件通过 `trash` crate 移入 macOS 废纸篓，系统相册通过 `PHAssetChangeRequest.deleteAssets` 移入「最近删除」（保留 30 天），永不静默永久删除；系统弹窗点击「不允许」取消删除时严格保留原队列与记录；文档、白板与小票类仅归类展示、绝不默认勾选。
 4. **纯 macOS 桌面端体验**：原生 Overlay 标题栏、侧边栏导航、划一划与高清灯箱快捷键协同，弹窗打开时自动暂停划一划热键并支持 `Esc` 分层关闭。

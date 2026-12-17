@@ -386,7 +386,7 @@ public func mac_fetch_photokit_thumbnail(
     )
 
     if !allowNetwork {
-        if primary.inCloudMissing {
+        if primary.inCloudMissing && clamped >= 768 {
             return -20
         }
         if clamped >= 768 && (primary.isDegraded || primary.maxSide < 300) {
@@ -411,7 +411,7 @@ public func mac_fetch_photokit_thumbnail(
             outLen.pointee = len
             return 0
         }
-        return -3
+        return primary.inCloudMissing ? -20 : -3
     }
 
     if let data = primary.data {

@@ -140,6 +140,14 @@ extern "C" {
         out_len: *mut usize,
     ) -> i32;
 
+    fn mac_fetch_photokit_gif(
+        local_id: *const c_char,
+        allow_network: bool,
+        byte_limit: usize,
+        out_buf: *mut *mut u8,
+        out_len: *mut usize,
+    ) -> i32;
+
     fn mac_delete_photokit_assets(local_ids_json: *const c_char) -> i32;
 
     fn mac_analyze_image_vision(
@@ -401,6 +409,27 @@ pub fn fetch_photokit_thumbnail(
     _max_pixel_size: u32,
     _allow_network: bool,
 ) -> Result<Vec<u8>, i32> {
+    Err(-1)
+}
+
+#[cfg(target_os = "macos")]
+pub fn fetch_photokit_gif(local_id: &str, network: bool, limit: usize) -> Result<Vec<u8>, i32> {
+    let id = CString::new(local_id).map_err(|_| -1)?;
+    let mut buf = ptr::null_mut();
+    let mut len = 0;
+    unsafe {
+        let rc = mac_fetch_photokit_gif(id.as_ptr(), network, limit, &mut buf, &mut len);
+        if rc != 0 || buf.is_null() || len == 0 {
+            return Err(rc);
+        }
+        let bytes = std::slice::from_raw_parts(buf, len).to_vec();
+        mac_free_bytes(buf, len);
+        Ok(bytes)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn fetch_photokit_gif(_: &str, _: bool, _: usize) -> Result<Vec<u8>, i32> {
     Err(-1)
 }
 

@@ -1,5 +1,6 @@
 use crate::ffi::swift_bridge;
 use crate::state::AppState;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, OnceLock};
 use tauri::http::{header, Response, StatusCode};
@@ -42,6 +43,36 @@ impl Drop for CloudFetchGuard {
     }
 }
 
+const GIF_LIMIT: usize = 32 * 1024 * 1024;
+
+fn read_local_gif(path: &Path) -> Option<Vec<u8>> {
+    if !path.extension()?.eq_ignore_ascii_case("gif") {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > GIF_LIMIT as u64 {
+        return None;
+    }
+    let mut data = Vec::new();
+    file.take(GIF_LIMIT as u64 + 1).read_to_end(&mut data).ok()?;
+    (data.len() <= GIF_LIMIT && matches!(data.get(..6), Some(b"GIF87a" | b"GIF89a")))
+        .then_some(data)
+}
+
+fn gif_preview(source: &str, id: &str, network: bool) -> Option<Vec<u8>> {
+    match source {
+        "local" => read_local_gif(Path::new(id)),
+        "photokit" => {
+            let _guard = network.then(CloudFetchGuard::acquire);
+            swift_bridge::fetch_photokit_gif(id, network, GIF_LIMIT)
+                .map_err(|code| tracing::debug!(code, network, "GIF preview unavailable"))
+                .ok()
+        }
+        _ => None,
+    }
+}
+
 /// Tauri 2.0 异步自定义缩略图协议：`thumb://localhost/{asset_id}`（支持 `?size=hd` 按需 1024px 高清预览）
 /// 严禁通过 invoke 传输 Base64；独立线程池按需读取缓存或调用 Swift ImageIO/PhotoKit 硬件生成。
 pub fn handle_thumb_protocol<R: Runtime>(
@@ -51,11 +82,13 @@ pub fn handle_thumb_protocol<R: Runtime>(
 ) {
     let app = ctx.app_handle().clone();
     let uri_path = request.uri().path().trim_start_matches('/').to_string();
-    let is_hd = request
-        .uri()
-        .query()
-        .map(|q| q.split('&').any(|kv| kv == "size=hd"))
-        .unwrap_or(false);
+    let query = request.uri().query().unwrap_or("");
+    let has = |key| query.split('&').any(|kv| kv == key);
+    let is_hd = has("size=hd");
+    let strict = has("preview=1");
+    let local_base = strict && !is_hd && !query.split('&').any(|kv| kv.starts_with("retry="));
+    let cloud_gif = has("gif=icloud");
+    let gif = cloud_gif || has("gif=local");
 
     tauri::async_runtime::spawn_blocking(move || {
         let Ok(asset_id) = uri_path.split('?').next().unwrap_or("").parse::<i64>() else {
@@ -64,6 +97,20 @@ pub fn handle_thumb_protocol<R: Runtime>(
         };
 
         let state = app.state::<AppState>();
+        // 动图只响应当前预览的独立请求，绝不读写 JPEG 缓存。
+        if gif {
+            let bytes = match state.db.get_asset_source_info(asset_id) {
+                Ok(Some((source, id, media, _))) if media == "image" => {
+                    gif_preview(&source, &id, cloud_gif)
+                }
+                _ => None,
+            };
+            responder.respond(match bytes {
+                Some(data) => build_image_response("image/gif", data, CACHE_CONTROL_NO_STORE),
+                None => build_error_response(StatusCode::NOT_FOUND, "GIF unavailable"),
+            });
+            return;
+        }
         let cache_file = if is_hd {
             state.thumb_hd_cache_path(asset_id)
         } else {
@@ -85,6 +132,16 @@ pub fn handle_thumb_protocol<R: Runtime>(
             return;
         };
 
+        // 首次基础图只读缓存或本地代理，不和高清请求同时下载两份云端预览。
+        if local_base && source_type == "photokit" {
+            let response = match swift_bridge::fetch_photokit_thumbnail(&external_id, 384, false) {
+                Ok(bytes) => build_image_response("image/jpeg", bytes, CACHE_CONTROL_NO_STORE),
+                Err(_) => build_error_response(StatusCode::NOT_FOUND, "local preview unavailable"),
+            };
+            responder.respond(response);
+            return;
+        }
+
         if let Some(jpeg_bytes) = generate_and_cache_thumbnail_with_size(
             &source_type,
             &external_id,
@@ -96,6 +153,13 @@ pub fn handle_thumb_protocol<R: Runtime>(
                 prune_hd_cache_if_needed(&state.thumb_cache_dir.join("hd"), 400);
             }
             responder.respond(build_image_response("image/jpeg", jpeg_bytes, CACHE_CONTROL_IMMUTABLE));
+            return;
+        }
+
+        // 分层预览由前端独立显示基础图，不能把占位图或低清图误报为高清成功。
+        if strict {
+            tracing::warn!(asset_id, max_pixel_size, "preview unavailable");
+            responder.respond(build_error_response(StatusCode::NOT_FOUND, "preview unavailable"));
             return;
         }
 
@@ -236,6 +300,7 @@ fn build_image_response(content_type: &str, body: Vec<u8>, cache_control: &str) 
 fn build_error_response(status: StatusCode, msg: &str) -> Response<Vec<u8>> {
     Response::builder()
         .status(status)
+        .header(header::CACHE_CONTROL, CACHE_CONTROL_NO_STORE)
         .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
         .body(msg.as_bytes().to_vec())
         .unwrap_or_else(|_| Response::new(Vec::new()))
@@ -246,5 +311,29 @@ fn placeholder_svg(is_video: bool) -> String {
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 256"><rect width="384" height="256" fill="#23211C"/><rect x="132" y="76" width="120" height="104" rx="18" fill="#322F28" stroke="#5A5347" stroke-width="2"/><path d="M178 106 L220 128 L178 150 Z" fill="#D6B86C"/></svg>"##.to_string()
     } else {
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 256"><rect width="384" height="256" fill="#EAE3D2"/><circle cx="152" cy="108" r="22" fill="#D6B86C"/><path d="M84 198 L164 128 L224 176 L264 142 L316 198 Z" fill="#A95140" opacity="0.82"/></svg>"##.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_gif_keeps_frames_and_rejects_wrong_format() {
+        let path = std::env::temp_dir().join(format!("kurobox-{}.GIF", std::process::id()));
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+            for color in [0, 255] {
+                encoder.encode_frame(image::Frame::new(image::RgbaImage::from_pixel(
+                    2, 2, image::Rgba([color, 0, 0, 255]),
+                ))).unwrap();
+            }
+        }
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(read_local_gif(&path).unwrap(), bytes);
+        std::fs::write(&path, b"not a gif").unwrap();
+        assert!(read_local_gif(&path).is_none());
+        std::fs::remove_file(path).unwrap();
     }
 }

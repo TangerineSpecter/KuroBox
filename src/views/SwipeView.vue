@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useCleanupStore } from "@/stores/cleanup";
+import AssetPreview from "@/components/gallery/AssetPreview.vue";
 import { useLibraryStore } from "@/stores/library";
 import { useLightboxStore } from "@/stores/lightbox";
 import { useSettingsStore } from "@/stores/settings";
@@ -20,7 +21,6 @@ const settingsStore = useSettingsStore();
 const lightbox = useLightboxStore();
 
 const animClass = ref("");
-const imageLoaded = ref(false);
 const filterPanel = ref<HTMLDetailsElement>();
 function closeOutside(event: MouseEvent) {
   const panel = filterPanel.value;
@@ -70,7 +70,6 @@ const isCurrentMarked = computed(() =>
 watch(
   () => currentAsset.value?.id,
   () => {
-    imageLoaded.value = false;
     const deck = cleanup.swipeDeck;
     if (deck.length > 1) {
       for (const offset of [1, 2]) {
@@ -311,24 +310,7 @@ onBeforeUnmount(() => {
           <span v-if="isCurrentMarked" class="swipe-mark-stamp">已标记待删</span>
 
           <template v-if="currentAsset">
-            <div
-              v-if="!imageLoaded"
-              class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#23211C] text-[#CFC7B5]"
-            >
-              <span class="h-5 w-5 animate-spin rounded-full border-2 border-[#E0BC64]/35 border-t-[#E0BC64]"></span>
-              <span class="text-[11.5px] font-medium">
-                {{ currentAsset.mediaType === "video" ? "正在加载视频封面…" : "正在加载预览…" }}
-              </span>
-            </div>
-            <img
-              :key="currentAsset.id"
-              :src="toHdThumbUrl(currentAsset.thumbUrl)"
-              :alt="currentAsset.filename"
-              class="absolute inset-0 h-full w-full object-contain transition-opacity duration-150"
-              :class="imageLoaded ? 'opacity-100' : 'opacity-0'"
-              @load="imageLoaded = true"
-              @error="imageLoaded = true"
-            />
+            <AssetPreview :key="currentAsset.id" :asset="currentAsset" />
           </template>
           <div
             v-else
