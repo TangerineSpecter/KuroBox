@@ -3,11 +3,17 @@ import { computed } from "vue";
 import PlushCatBox from "@/components/mascot/PlushCatBox.vue";
 import { useCleanupStore } from "@/stores/cleanup";
 import { useLibraryStore } from "@/stores/library";
+import { useSettingsStore } from "@/stores/settings";
 import type { CategoryKey } from "@/types/media";
 import { formatBytes } from "@/utils/format";
 
 const library = useLibraryStore();
 const cleanup = useCleanupStore();
+const settingsStore = useSettingsStore();
+
+const isEmptyRealLibrary = computed(
+  () => !library.isDemoMode && library.overview.totalCount === 0
+);
 
 const maxYearCount = computed(() =>
   Math.max(
@@ -36,8 +42,16 @@ function yearBarHeight(count: number): string {
         tabindex="0"
         class="cat-card-host relative flex min-h-[196px] cursor-pointer flex-col justify-between overflow-hidden rounded-[20px] border border-[var(--card-border)] bg-[var(--card-light)] px-5 py-[18px] transition hover:-translate-y-[1px] hover:border-[#D2C5AC] hover:shadow-[0_8px_22px_rgba(45,38,26,0.07)]"
         :class="{ 'cat-happy': library.catHappy }"
-        @click="library.setActiveView('analytics')"
-        @keydown.enter="library.setActiveView('analytics')"
+        @click="
+          isEmptyRealLibrary
+            ? settingsStore.openScanSourceModal()
+            : library.setActiveView('analytics')
+        "
+        @keydown.enter="
+          isEmptyRealLibrary
+            ? settingsStore.openScanSourceModal()
+            : library.setActiveView('analytics')
+        "
       >
         <div class="relative z-[2] max-w-[66%]">
           <div class="mb-1.5 flex items-center gap-2.5">
@@ -52,36 +66,63 @@ function yearBarHeight(count: number): string {
             </span>
           </div>
 
-          <div class="mb-3 flex items-baseline gap-3">
-            <span class="serif-num text-[38px] leading-[1.05] text-[var(--ink-primary)]">
-              {{ formatBytes(library.overview.totalBytes) }}
-            </span>
-            <span class="text-[13px] text-[var(--ink-muted)]">
-              共 {{ library.overview.totalCount }} 项
-            </span>
-          </div>
+          <template v-if="isEmptyRealLibrary">
+            <div class="mb-2 text-[22px] leading-[1.2] font-extrabold text-[var(--ink-primary)]">
+              尚未索引任何照片库
+            </div>
+            <p class="mb-3.5 text-[12.5px] leading-[1.5] text-[var(--ink-muted)]">
+              100% 本地离线分析 · 支持 HEIC / RAW / 视频去重，连接系统相册绝不下载 iCloud 原图
+            </p>
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                class="cursor-pointer rounded-full bg-[var(--card-dark)] px-4 py-1.5 text-[12px] font-bold text-[var(--ink-on-dark)] transition hover:bg-[var(--accent-red)]"
+                @click.stop="library.pickAndScanLocalDirectory()"
+              >
+                + 选择本地文件夹
+              </button>
+              <button
+                type="button"
+                class="cursor-pointer rounded-full border border-[var(--card-border)] bg-[#FAF6EC] px-3.5 py-1.5 text-[12px] font-bold text-[var(--ink-primary)] transition hover:bg-[#EFE8D8]"
+                @click.stop="library.startPhotoKitLibraryScan()"
+              >
+                连接系统照片库
+              </button>
+            </div>
+          </template>
 
-          <div class="mb-2.5 flex h-[8px] max-w-[300px] overflow-hidden rounded-full bg-[#E8E0CE]">
-            <div
-              class="h-full bg-[var(--accent-gold-bar)] transition-all duration-300"
-              :style="{ width: `${library.photoPercent}%` }"
-            ></div>
-            <div
-              class="h-full bg-[var(--accent-red)] transition-all duration-300"
-              :style="{ width: `${library.videoPercent}%` }"
-            ></div>
-          </div>
+          <template v-else>
+            <div class="mb-3 flex items-baseline gap-3">
+              <span class="serif-num text-[38px] leading-[1.05] text-[var(--ink-primary)]">
+                {{ formatBytes(library.overview.totalBytes) }}
+              </span>
+              <span class="text-[13px] text-[var(--ink-muted)]">
+                共 {{ library.overview.totalCount }} 项
+              </span>
+            </div>
 
-          <div class="flex flex-wrap items-center gap-4 text-[12px] text-[var(--ink-secondary)]">
-            <span class="inline-flex items-center gap-1.5">
-              <i class="h-2 w-2 rounded-full bg-[var(--accent-gold-bar)]"></i>
-              照片 {{ formatBytes(library.overview.photosBytes) }} · {{ library.overview.photosCount }} 项
-            </span>
-            <span class="inline-flex items-center gap-1.5">
-              <i class="h-2 w-2 rounded-full bg-[var(--accent-red)]"></i>
-              视频 {{ formatBytes(library.overview.videosBytes) }} · {{ library.overview.videosCount }} 项
-            </span>
-          </div>
+            <div class="mb-2.5 flex h-[8px] max-w-[300px] overflow-hidden rounded-full bg-[#E8E0CE]">
+              <div
+                class="h-full bg-[var(--accent-gold-bar)] transition-all duration-300"
+                :style="{ width: `${library.photoPercent}%` }"
+              ></div>
+              <div
+                class="h-full bg-[var(--accent-red)] transition-all duration-300"
+                :style="{ width: `${library.videoPercent}%` }"
+              ></div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-4 text-[12px] text-[var(--ink-secondary)]">
+              <span class="inline-flex items-center gap-1.5">
+                <i class="h-2 w-2 rounded-full bg-[var(--accent-gold-bar)]"></i>
+                照片 {{ formatBytes(library.overview.photosBytes) }} · {{ library.overview.photosCount }} 项
+              </span>
+              <span class="inline-flex items-center gap-1.5">
+                <i class="h-2 w-2 rounded-full bg-[var(--accent-red)]"></i>
+                视频 {{ formatBytes(library.overview.videosBytes) }} · {{ library.overview.videosCount }} 项
+              </span>
+            </div>
+          </template>
         </div>
 
         <PlushCatBox />
@@ -97,9 +138,11 @@ function yearBarHeight(count: number): string {
           <div>
             <div class="text-[15.5px] leading-[1.25] font-bold">随机整理</div>
             <div class="mt-1 flex items-baseline gap-1 text-[12.5px] opacity-95">
-              <span>最多</span>
-              <span class="serif-num text-[19px] leading-none">10</span>
-              <span>项</span>
+              <span>待整理</span>
+              <span class="serif-num text-[19px] leading-none">
+                {{ Math.min(10, library.overview.unreviewedTotal) }}
+              </span>
+              <span>/ {{ library.overview.unreviewedTotal }} 项</span>
             </div>
             <div class="mt-1 text-[11.5px] opacity-85">随机抽取快速筛选 ›</div>
           </div>
@@ -243,7 +286,9 @@ function yearBarHeight(count: number): string {
               <rect x="13" y="9" width="14" height="17" rx="2.5" transform="rotate(8 20 17)" fill="#C4533C" stroke="#1E1D19" stroke-width="1.7" />
               <rect x="7" y="7" width="14" height="17" rx="2.5" transform="rotate(-6 14 15)" fill="#FAF5E8" stroke="#1E1D19" stroke-width="1.7" />
             </svg>
-            <span class="text-[12px] font-semibold text-[#3A362F]">完全重复</span>
+            <span class="text-[12px] font-semibold text-[#3A362F]">
+              完全重复 ({{ library.overview.duplicatesCount }})
+            </span>
           </button>
 
           <button type="button" class="special-item" @click="openCat('videos')">
@@ -252,7 +297,9 @@ function yearBarHeight(count: number): string {
               <path d="M14.5 12.8 L19.8 16 L14.5 19.2 Z" fill="#D8B35A" stroke="#1E1D19" stroke-width="1.3" />
               <circle cx="24" cy="23" r="5" fill="#3C5D7A" stroke="#FCF9F2" stroke-width="1.5" />
             </svg>
-            <span class="text-[12px] font-semibold text-[#3A362F]">视频</span>
+            <span class="text-[12px] font-semibold text-[#3A362F]">
+              视频 ({{ library.overview.videosCount }})
+            </span>
           </button>
 
           <button type="button" class="special-item" @click="openCat('screenshots')">
@@ -261,7 +308,9 @@ function yearBarHeight(count: number): string {
               <path d="M11 6 V22 C11 22.8 11.4 23 12 23 H28" stroke="#1E1D19" stroke-width="2.4" stroke-linecap="round" />
               <path d="M6 11 H22 C22.8 11 23 11.4 23 12 V28" stroke="#1E1D19" stroke-width="2.4" stroke-linecap="round" />
             </svg>
-            <span class="text-[12px] font-semibold text-[#3A362F]">截图</span>
+            <span class="text-[12px] font-semibold text-[#3A362F]">
+              截图 ({{ library.overview.screenshotsCount }})
+            </span>
           </button>
 
           <button type="button" class="special-item" style="border-right: none" @click="openCat('recordings')">
@@ -270,7 +319,9 @@ function yearBarHeight(count: number): string {
               <path d="M12 28 H22" stroke="#1E1D19" stroke-width="2" stroke-linecap="round" />
               <path d="M15.4 14 L20 16.5 L15.4 19 Z" fill="#3C5D7A" />
             </svg>
-            <span class="text-[12px] font-semibold text-[#3A362F]">屏幕录制</span>
+            <span class="text-[12px] font-semibold text-[#3A362F]">
+              录屏 ({{ library.overview.recordingsCount }})
+            </span>
           </button>
         </div>
 
@@ -338,8 +389,11 @@ function yearBarHeight(count: number): string {
             <div class="border-r border-b border-[var(--divider-light)] px-4 py-3.5">
               <div class="mb-1.5 text-[12px] text-[var(--ink-muted)]">记录跨度</div>
               <div class="text-[18px] font-bold tracking-[-0.01em] text-[var(--ink-primary)]">
-                <span class="serif-num mr-0.5">{{ library.overview.insights.spanYears }}</span>年
-                <span class="serif-num mr-0.5 ml-1">{{ library.overview.insights.spanMonths }}</span>个月
+                <template v-if="library.overview.totalCount > 0">
+                  <span class="serif-num mr-0.5">{{ library.overview.insights.spanYears }}</span>年
+                  <span class="serif-num mr-0.5 ml-1">{{ library.overview.insights.spanMonths }}</span>个月
+                </template>
+                <template v-else>—</template>
               </div>
               <div class="mt-1 text-[11.5px] tabular-nums text-[#9A9385]">
                 {{ library.overview.insights.spanRange }}
@@ -348,7 +402,10 @@ function yearBarHeight(count: number): string {
             <div class="border-b border-[var(--divider-light)] px-4 py-3.5">
               <div class="mb-1.5 text-[12px] text-[var(--ink-muted)]">拍得最多的一年</div>
               <div class="text-[18px] font-bold tracking-[-0.01em] text-[var(--ink-primary)]">
-                <span class="serif-num mr-0.5">{{ library.overview.insights.peakYear }}</span>年
+                <template v-if="library.overview.insights.peakYear > 0">
+                  <span class="serif-num mr-0.5">{{ library.overview.insights.peakYear }}</span>年
+                </template>
+                <template v-else>—</template>
               </div>
               <div class="mt-1 text-[11.5px] tabular-nums text-[#9A9385]">
                 {{ library.overview.insights.peakYearCount }} 项记录
@@ -388,12 +445,28 @@ function yearBarHeight(count: number): string {
           <div class="mb-2 flex items-baseline justify-between">
             <span class="text-[12.5px] font-bold text-[var(--ink-primary)]">年度拍摄分布</span>
             <span class="text-[11px] text-[var(--ink-muted)]">
-              {{ library.overview.insights.peakYear }}年峰值 ·
-              {{ library.overview.insights.peakYearCount }} 项
+              <template v-if="library.overview.insights.peakYear > 0">
+                {{ library.overview.insights.peakYear }}年峰值 ·
+                {{ library.overview.insights.peakYearCount }} 项
+              </template>
+              <template v-else>导入照片后自动生成分布</template>
             </span>
           </div>
 
-          <div class="grid h-[54px] grid-cols-6 items-end gap-2">
+          <div
+            v-if="library.overview.insights.yearlyDistribution.length === 0"
+            class="flex h-[54px] items-center justify-center text-[11.5px] text-[var(--ink-muted)]"
+          >
+            暂无年度拍摄数据
+          </div>
+
+          <div
+            v-else
+            class="grid h-[54px] items-end gap-2"
+            :style="{
+              gridTemplateColumns: `repeat(${library.overview.insights.yearlyDistribution.length}, minmax(0, 1fr))`
+            }"
+          >
             <div
               v-for="item in library.overview.insights.yearlyDistribution"
               :key="item.year"

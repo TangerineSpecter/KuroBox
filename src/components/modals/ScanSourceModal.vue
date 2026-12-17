@@ -39,7 +39,7 @@ async function handleRescanSource(path: string, type: "local" | "photokit") {
       @click.self="settingsStore.closeScanSourceModal"
     >
       <div
-        class="flex w-full max-w-[510px] flex-col overflow-hidden rounded-[24px] border border-[var(--card-border)] bg-[var(--bg-paper)] shadow-[0_22px_48px_rgba(20,18,14,0.28)]"
+        class="flex max-h-[84vh] w-full max-w-[520px] flex-col overflow-hidden rounded-[24px] border border-[var(--card-border)] bg-[var(--bg-paper)] shadow-[0_22px_48px_rgba(20,18,14,0.28)]"
       >
         <div
           class="flex items-center justify-between border-b border-[var(--divider-light)] bg-[var(--card-light)] px-5 py-4"
@@ -65,7 +65,7 @@ async function handleRescanSource(path: string, type: "local" | "photokit") {
           </button>
         </div>
 
-        <div class="flex flex-col gap-3 p-5">
+        <div class="flex flex-1 flex-col gap-3 overflow-y-auto p-5">
           <!-- 本地文件夹 / 移动硬盘 -->
           <button
             type="button"
@@ -77,7 +77,7 @@ async function handleRescanSource(path: string, type: "local" | "photokit") {
                 选择本地文件夹 / 移动硬盘 / NAS
               </div>
               <div class="mt-1 text-[12px] text-[var(--ink-muted)]">
-                Rust 多线程遍历 + ImageIO 硬件直出 384px 缩略图 + BLAKE3 / dHash 去重
+                Rust 多线程遍历 + ImageIO/AVFoundation 缩略图 + BLAKE3 / dHash 去重
               </div>
             </div>
             <span
@@ -103,7 +103,7 @@ async function handleRescanSource(path: string, type: "local" | "photokit") {
                 </span>
               </div>
               <div class="mt-1 text-[12px] text-[var(--ink-muted)]">
-                通过 PhotoKit 读取系统缓存缩略图与体积索引，绝不拉取几十 GB 云端原图
+                自动请求相册授权，仅读取系统缓存缩略图与体积索引，绝不拉取云端原图
               </div>
             </div>
             <span
@@ -130,13 +130,22 @@ async function handleRescanSource(path: string, type: "local" | "photokit") {
                     {{ src.pathOrId }} · {{ src.assetCount }} 项
                   </div>
                 </div>
-                <button
-                  type="button"
-                  class="shrink-0 cursor-pointer rounded-full border border-[var(--card-border)] bg-[var(--card-light)] px-3 py-1 text-[11.5px] font-semibold text-[var(--ink-primary)] hover:bg-[#EFE8D8]"
-                  @click="handleRescanSource(src.pathOrId, src.sourceType)"
-                >
-                  增量重扫
-                </button>
+                <div class="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded-full border border-[var(--card-border)] bg-[var(--card-light)] px-3 py-1 text-[11.5px] font-semibold text-[var(--ink-primary)] hover:bg-[#EFE8D8]"
+                    @click="handleRescanSource(src.pathOrId, src.sourceType)"
+                  >
+                    增量重扫
+                  </button>
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded-full border border-[#E5C8BE] bg-[#FAF0EC] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-red)] hover:bg-[#F5E0D9]"
+                    @click="library.removeScanSource(src.id)"
+                  >
+                    移除
+                  </button>
+                </div>
               </div>
             </div>
           </div>

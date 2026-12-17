@@ -1,13 +1,18 @@
 <script setup lang="ts">
+import { ref } from "vue";
+import { isTauriRuntime } from "@/api/tauri";
 import { useCleanupStore } from "@/stores/cleanup";
 import { useLibraryStore } from "@/stores/library";
 import { useSettingsStore } from "@/stores/settings";
 import type { SimilarityLevel } from "@/types/media";
-import { photoKitStatusText } from "@/utils/format";
+import { formatBytes, formatDateTime, photoKitStatusText } from "@/utils/format";
 
 const settingsStore = useSettingsStore();
 const library = useLibraryStore();
 const cleanup = useCleanupStore();
+
+const inTauri = isTauriRuntime();
+const reclusterBusy = ref(false);
 
 const thresholds = [100, 300, 500, 1024];
 const similarityOptions: Array<{ key: SimilarityLevel; label: string }> = [
@@ -23,8 +28,31 @@ function cycleThreshold() {
   settingsStore.updateSettings({ largeVideoThresholdMb: next });
 }
 
-async function handleResetDemo() {
-  library.resetDemoData();
+async function handleSelectSimilarity(key: SimilarityLevel) {
+  await settingsStore.updateSettings({ similarityLevel: key });
+}
+
+async function handleRecluster() {
+  reclusterBusy.value = true;
+  try {
+    await library.reclusterWithCurrentSettings();
+  } finally {
+    reclusterBusy.value = false;
+  }
+}
+
+async function handleRequestPhotoKit() {
+  const status = await settingsStore.requestPhotoKitPermission();
+  library.showToast(`系统“照片”图库权限：${photoKitStatusText(status)}`);
+}
+
+async function handleClearCache() {
+  await settingsStore.clearThumbCache();
+  library.showToast("已清空本地缩略图磁盘缓存");
+}
+
+async function handleResetIndex() {
+  await library.resetLibraryIndex();
   await cleanup.refreshSwipeDeck();
   settingsStore.closeSettings();
 }
@@ -40,7 +68,7 @@ async function handleResetDemo() {
       @click.self="settingsStore.closeSettings"
     >
       <div
-        class="flex max-h-[85vh] w-full max-w-[480px] flex-col overflow-hidden rounded-[24px] border border-[var(--card-border)] bg-[var(--bg-paper)] shadow-[0_22px_48px_rgba(20,18,14,0.28)]"
+        class="flex max-h-[86vh] w-full max-w-[520px] flex-col overflow-hidden rounded-[24px] border border-[var(--card-border)] bg-[var(--bg-paper)] shadow-[0_22px_48px_rgba(20,18,14,0.28)]"
       >
         <div
           class="flex items-center justify-between border-b border-[var(--divider-light)] bg-[var(--card-light)] px-5 py-4"
@@ -50,7 +78,7 @@ async function handleResetDemo() {
               黑猫相册 · 偏好设置
             </div>
             <div class="mt-0.5 text-[12px] text-[var(--ink-muted)]">
-              整理策略、相似度档位与 macOS 原生引擎状态
+              整理策略、相似度档位、缓存管理与 macOS 原生引擎诊断
             </div>
           </div>
           <button
@@ -91,7 +119,7 @@ async function handleResetDemo() {
             <div>
               <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">大视频提醒阈值</div>
               <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
-                点击切换单项归入「大视频」的体积标准
+                点击切换单项归入「大视频」的体积标准（实时刷新统计）
               </div>
             </div>
             <button
@@ -107,23 +135,34 @@ async function handleResetDemo() {
             <div>
               <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">相似照片判定档位</div>
               <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
-                控制 dHash 汉明距离与聚类灵敏度
+                控制 dHash 汉明距离与 FeaturePrint 余弦阈值
               </div>
             </div>
-            <div class="inline-flex rounded-full border border-[var(--card-border)] bg-[#F4EFE2] p-0.5">
+            <div class="flex items-center gap-1.5">
+              <div class="inline-flex rounded-full border border-[var(--card-border)] bg-[#F4EFE2] p-0.5">
+                <button
+                  v-for="opt in similarityOptions"
+                  :key="opt.key"
+                  type="button"
+                  class="cursor-pointer rounded-full px-2.5 py-1 text-[11.5px] font-semibold transition"
+                  :class="
+                    settingsStore.settings.similarityLevel === opt.key
+                      ? 'bg-[var(--card-dark)] text-[var(--ink-on-dark)]'
+                      : 'text-[var(--ink-secondary)]'
+                  "
+                  @click="handleSelectSimilarity(opt.key)"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
               <button
-                v-for="opt in similarityOptions"
-                :key="opt.key"
+                v-if="inTauri && library.overview.totalCount > 0"
                 type="button"
-                class="cursor-pointer rounded-full px-2.5 py-1 text-[11.5px] font-semibold transition"
-                :class="
-                  settingsStore.settings.similarityLevel === opt.key
-                    ? 'bg-[var(--card-dark)] text-[var(--ink-on-dark)]'
-                    : 'text-[var(--ink-secondary)]'
-                "
-                @click="settingsStore.updateSettings({ similarityLevel: opt.key })"
+                :disabled="reclusterBusy"
+                class="cursor-pointer rounded-full border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1 text-[11px] font-bold text-[var(--ink-primary)] hover:bg-[#EFE8D8]"
+                @click="handleRecluster"
               >
-                {{ opt.label }}
+                {{ reclusterBusy ? "计算中" : "重算聚类" }}
               </button>
             </div>
           </div>
@@ -134,7 +173,7 @@ async function handleResetDemo() {
                 启用 Apple Silicon Vision AI 分析
               </div>
               <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
-                扫描时调用 NPU 复合推理（美学分、isUtility 工具图与二维码）
+                扫描时调用 NPU 复合推理（768d 特征向量、美学分、isUtility 与二维码 OCR）
               </div>
             </div>
             <button
@@ -166,12 +205,65 @@ async function handleResetDemo() {
             ></button>
           </div>
 
+          <!-- 缩略图缓存管理 -->
+          <div v-if="inTauri" class="setting-row">
+            <div>
+              <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">本地缩略图磁盘缓存</div>
+              <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
+                已缓存 {{ settingsStore.thumbCacheStats.fileCount }} 张 ·
+                {{ formatBytes(settingsStore.thumbCacheStats.totalBytes) }}
+              </div>
+            </div>
+            <button
+              type="button"
+              class="cursor-pointer rounded-full border border-[var(--card-border)] bg-[#FAF6EC] px-3 py-1 text-[11.5px] font-semibold text-[var(--ink-primary)] hover:bg-[#EFE8D8]"
+              @click="handleClearCache"
+            >
+              清空缓存
+            </button>
+          </div>
+
+          <!-- 最近安全清理历史 -->
+          <div
+            v-if="library.cleanupLogs.length > 0"
+            class="rounded-[14px] border border-[var(--card-border)] bg-[var(--card-light)] p-3"
+          >
+            <div class="mb-2 flex items-center justify-between text-[12px] font-bold text-[var(--ink-primary)]">
+              <span>最近清理日志（已移入废纸篓 / 最近删除）</span>
+              <span class="serif-num text-[var(--accent-red)]">
+                累计释放 {{ formatBytes(library.overview.freedTotalBytes) }}
+              </span>
+            </div>
+            <div class="flex max-h-[110px] flex-col gap-1 overflow-y-auto text-[11px]">
+              <div
+                v-for="log in library.cleanupLogs.slice(0, 6)"
+                :key="log.id"
+                class="flex items-center justify-between gap-2 text-[var(--ink-secondary)]"
+              >
+                <span class="truncate">{{ log.filename }}</span>
+                <span class="shrink-0 text-[var(--ink-muted)]">
+                  {{ formatBytes(log.fileSize) }} · {{ formatDateTime(log.cleanedAt) }}
+                </span>
+              </div>
+            </div>
+          </div>
+
           <!-- macOS 原生能力诊断信息 -->
           <div
             v-if="settingsStore.capabilities"
-            class="mt-1 rounded-[14px] border border-[var(--card-border)] bg-[#EFE9DA] p-3 text-[11.5px] text-[var(--ink-secondary)]"
+            class="mt-0.5 rounded-[14px] border border-[var(--card-border)] bg-[#EFE9DA] p-3 text-[11.5px] text-[var(--ink-secondary)]"
           >
-            <div class="mb-1.5 font-bold text-[var(--ink-primary)]">macOS 原生引擎诊断</div>
+            <div class="mb-1.5 flex items-center justify-between">
+              <span class="font-bold text-[var(--ink-primary)]">macOS 原生引擎诊断</span>
+              <button
+                v-if="inTauri"
+                type="button"
+                class="cursor-pointer rounded-full border border-[#D4C8B1] bg-[#FCF9F2] px-2.5 py-0.5 text-[10.5px] font-semibold text-[var(--ink-primary)] hover:bg-[#F4EFE2]"
+                @click="handleRequestPhotoKit"
+              >
+                请求/刷新相册权限
+              </button>
+            </div>
             <div class="grid grid-cols-2 gap-y-1">
               <span>系统版本：macOS {{ settingsStore.capabilities.bridge.osVersion }}</span>
               <span>架构：{{ settingsStore.capabilities.arch }}</span>
@@ -199,9 +291,9 @@ async function handleResetDemo() {
           <button
             type="button"
             class="cursor-pointer rounded-[12px] border border-[var(--card-border)] bg-transparent px-3.5 py-2 text-[13px] font-semibold text-[var(--ink-secondary)] hover:bg-[#F4EFE2]"
-            @click="handleResetDemo"
+            @click="handleResetIndex"
           >
-            恢复初始示例数据
+            {{ inTauri ? "清空本地索引" : "恢复初始示例数据" }}
           </button>
           <button
             type="button"

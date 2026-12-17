@@ -1,22 +1,36 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { CATEGORY_META, useCleanupStore } from "@/stores/cleanup";
-import { formatBytes, formatDateTime } from "@/utils/format";
+import { useLibraryStore } from "@/stores/library";
+import {
+  formatBytes,
+  formatDateTime,
+  formatDuration,
+  formatResolution
+} from "@/utils/format";
 
 const cleanup = useCleanupStore();
+const library = useLibraryStore();
 
-const meta = computed(
-  () =>
-    CATEGORY_META[cleanup.currentCategory] || {
-      title: "专项整理",
-      subtitle: "勾选需要清理的项目"
-    }
-);
+const meta = computed(() => {
+  const base = CATEGORY_META[cleanup.currentCategory] || {
+    title: "专项整理",
+    subtitle: "勾选需要清理的项目"
+  };
+  return {
+    title: cleanup.customModalTitle ?? base.title,
+    subtitle: cleanup.customModalSubtitle ?? base.subtitle
+  };
+});
 
 const allSelected = computed(
   () =>
     cleanup.modalItems.length > 0 &&
     cleanup.selectedIds.size === cleanup.modalItems.length
+);
+
+const isLivePhotoCategory = computed(
+  () => cleanup.currentCategory === "livephotos"
 );
 </script>
 
@@ -30,7 +44,7 @@ const allSelected = computed(
       @click.self="cleanup.closeModal"
     >
       <div
-        class="flex max-h-[82vh] w-full max-w-[490px] flex-col overflow-hidden rounded-[24px] border border-[var(--card-border)] bg-[var(--bg-paper)] shadow-[0_22px_48px_rgba(20,18,14,0.28)]"
+        class="flex max-h-[84vh] w-full max-w-[540px] flex-col overflow-hidden rounded-[24px] border border-[var(--card-border)] bg-[var(--bg-paper)] shadow-[0_22px_48px_rgba(20,18,14,0.28)]"
       >
         <div
           class="flex items-center justify-between border-b border-[var(--divider-light)] bg-[var(--card-light)] px-5 py-4"
@@ -58,7 +72,7 @@ const allSelected = computed(
 
         <div class="flex-1 overflow-y-auto px-5 py-4">
           <div v-if="cleanup.modalLoading" class="py-10 text-center text-[13px] text-[var(--ink-muted)]">
-            正在加载媒体清单…
+            正在加载真实媒体清单…
           </div>
 
           <div
@@ -84,17 +98,44 @@ const allSelected = computed(
               <img
                 :src="item.thumbUrl"
                 :alt="item.filename"
-                class="h-[46px] w-[54px] shrink-0 rounded-[10px] bg-[#23211C] object-cover"
+                class="h-[48px] w-[58px] shrink-0 rounded-[10px] bg-[#23211C] object-cover"
               />
               <div class="min-w-0 flex-1">
-                <div class="truncate text-[13.5px] font-bold text-[var(--ink-primary)]">
-                  {{ item.filename }}
+                <div class="flex items-center gap-1.5">
+                  <span class="truncate text-[13.5px] font-bold text-[var(--ink-primary)]">
+                    {{ item.filename }}
+                  </span>
+                  <span
+                    v-if="item.reviewed"
+                    class="shrink-0 rounded-full bg-[#ECE6D8] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-secondary)]"
+                  >
+                    已整理
+                  </span>
                 </div>
                 <div class="mt-0.5 truncate text-[11.5px] text-[var(--ink-muted)]">
-                  {{ item.demoTitle || formatDateTime(item.takenAt) }} ·
+                  {{ formatDateTime(item.takenAt) }} ·
+                  <template v-if="formatResolution(item.width, item.height)">
+                    {{ formatResolution(item.width, item.height) }} ·
+                  </template>
+                  <template v-if="item.duration > 0">
+                    {{ formatDuration(item.duration) }} ·
+                  </template>
                   {{ formatBytes(item.fileSize) }}
                   <span v-if="item.isCloudOnly" class="ml-1 font-semibold text-[var(--accent-blue)]">
                     · iCloud 云端
+                  </span>
+                </div>
+                <div class="mt-0.5 flex items-center gap-2 text-[10.5px]">
+                  <button
+                    v-if="item.sourceType === 'local'"
+                    type="button"
+                    class="cursor-pointer font-semibold text-[var(--accent-blue)] hover:underline"
+                    @click="library.revealAssetInFinder(item)"
+                  >
+                    在访达中显示
+                  </button>
+                  <span v-if="item.utilityReason" class="truncate text-[var(--accent-red)]">
+                    {{ item.utilityReason }}
                   </span>
                 </div>
               </div>
@@ -126,7 +167,7 @@ const allSelected = computed(
             {{ formatBytes(cleanup.selectedCloudBytes) }}（移入“最近删除”后清空立即到账）
           </div>
 
-          <div class="flex items-center justify-between gap-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2.5">
             <span class="text-[12.5px] text-[var(--ink-muted)]">
               <template v-if="cleanup.selectedItems.length > 0">
                 已选 {{ cleanup.selectedItems.length }} 项 ·
@@ -134,21 +175,41 @@ const allSelected = computed(
                   {{ formatBytes(cleanup.selectedTotalBytes) }}
                 </strong>
               </template>
-              <template v-else>已选 0 项（移入废纸篓可恢复）</template>
+              <template v-else>共 {{ cleanup.modalItems.length }} 项 · 已选 0 项</template>
             </span>
 
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                class="cursor-pointer rounded-[12px] border border-[var(--card-border)] bg-transparent px-3.5 py-2 text-[13px] font-semibold text-[var(--ink-secondary)] hover:bg-[#F4EFE2]"
+                class="cursor-pointer rounded-[12px] border border-[var(--card-border)] bg-transparent px-3 py-2 text-[12.5px] font-semibold text-[var(--ink-secondary)] hover:bg-[#F4EFE2]"
                 @click="cleanup.toggleSelectAll"
               >
                 {{ allSelected ? "取消全选" : "全选" }}
               </button>
+
+              <button
+                v-if="cleanup.unselectedItems.length > 0"
+                type="button"
+                class="cursor-pointer rounded-[12px] border border-[#D8CEB8] bg-[#FAF6EC] px-3 py-2 text-[12.5px] font-semibold text-[var(--ink-primary)] hover:bg-[#EFE8D8]"
+                @click="cleanup.markUnselectedAsReviewed"
+              >
+                保留标已整理
+              </button>
+
+              <button
+                v-if="isLivePhotoCategory"
+                type="button"
+                :disabled="cleanup.selectedItems.length === 0"
+                class="cursor-pointer rounded-[12px] bg-[var(--accent-blue)] px-3.5 py-2 text-[12.5px] font-bold text-white transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+                @click="cleanup.slimSelectedLivePhotos"
+              >
+                转静态瘦身
+              </button>
+
               <button
                 type="button"
                 :disabled="cleanup.selectedItems.length === 0"
-                class="cursor-pointer rounded-[12px] bg-[var(--card-dark)] px-4 py-2 text-[13.5px] font-bold text-[var(--ink-on-dark)] transition hover:bg-[var(--accent-red)] disabled:cursor-not-allowed disabled:opacity-45"
+                class="cursor-pointer rounded-[12px] bg-[var(--card-dark)] px-4 py-2 text-[13px] font-bold text-[var(--ink-on-dark)] transition hover:bg-[var(--accent-red)] disabled:cursor-not-allowed disabled:opacity-45"
                 @click="cleanup.confirmModalCleanup"
               >
                 移入废纸篓

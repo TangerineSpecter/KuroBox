@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import { useLibraryStore } from "@/stores/library";
 import type { MediaAssetDto } from "@/types/media";
 import { formatBytes } from "@/utils/format";
 
@@ -10,6 +11,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   clean: [targets: MediaAssetDto[], category: string];
 }>();
+
+const library = useLibraryStore();
 
 interface UtilityCardGroup {
   key: string;
@@ -138,7 +141,7 @@ function toggle(id: number) {
     >
       <div class="text-[30px]">🐾</div>
       <div class="text-[14.5px] font-bold text-[var(--ink-primary)]">当前没有检测到可疑废片</div>
-      <div class="text-[12px]">开启偏好设置中的「Vision 智能美学与废片分析」可发现更多过期截图</div>
+      <div class="text-[12px]">开启偏好设置中的「Vision 智能美学与废片分析」可发现更多过期截图与二维码</div>
     </div>
 
     <div v-else class="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
@@ -186,7 +189,7 @@ function toggle(id: number) {
             <img
               :src="item.thumbUrl"
               :alt="item.filename"
-              class="h-[46px] w-[56px] shrink-0 rounded-[9px] object-cover"
+              class="h-[46px] w-[56px] shrink-0 rounded-[9px] bg-[#23211C] object-cover"
             />
             <div class="min-w-0 flex-1">
               <div class="truncate text-[12.5px] font-bold text-[var(--ink-primary)]">
@@ -195,11 +198,21 @@ function toggle(id: number) {
               <div class="truncate text-[11px] text-[var(--ink-muted)]">
                 {{ item.utilityReason || "规则命中" }} · {{ formatBytes(item.fileSize) }}
               </div>
-              <div
-                v-if="item.ocrSummary"
-                class="mt-0.5 truncate text-[10.5px] font-medium text-[var(--accent-blue)]"
-              >
-                OCR：{{ item.ocrSummary }}
+              <div class="mt-0.5 flex items-center gap-2">
+                <span
+                  v-if="item.ocrSummary"
+                  class="truncate text-[10.5px] font-medium text-[var(--accent-blue)]"
+                >
+                  OCR：{{ item.ocrSummary }}
+                </span>
+                <button
+                  v-if="item.sourceType === 'local'"
+                  type="button"
+                  class="shrink-0 cursor-pointer text-[10.5px] font-semibold text-[var(--accent-blue)] hover:underline"
+                  @click.stop="library.revealAssetInFinder(item)"
+                >
+                  访达定位
+                </button>
               </div>
             </div>
             <span

@@ -2,47 +2,102 @@ import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import {
   fetchAssetGroups,
+  fetchAssetsPage,
   fetchCategoryAssets,
+  fetchCleanupLogs,
   fetchLibraryOverview,
+  fetchPhotoKitAlbums,
   fetchScanProgress,
   fetchScanSources,
   invokeCancelScan,
   invokeCleanupAssets,
+  invokeMarkAssetsReviewed,
+  invokeReclusterGroups,
+  invokeRemoveScanSource,
+  invokeRescanAllSources,
+  invokeResetLibraryIndex,
+  invokeRevealInFinder,
+  invokeSlimLivePhotos,
   invokeStartLocalScan,
   invokeStartPhotoKitScan
 } from "@/api/commands";
 import {
   createDemoAssetGroups,
   createDemoCategoryMap,
-  createDemoOverview
+  createDemoOverview,
+  createEmptyOverview
 } from "@/api/mockData";
 import { isTauriRuntime, pickLocalDirectory, tauriListen } from "@/api/tauri";
+import { useCleanupStore } from "@/stores/cleanup";
 import { useSettingsStore } from "@/stores/settings";
 import type {
   AssetGroupDto,
+  AssetQueryFilter,
   CategoryKey,
+  CleanupLogDto,
   CleanupResult,
   DesktopViewKey,
   LibraryOverview,
   MediaAssetDto,
+  PhotoKitAlbumDto,
   ScanProgress,
   ScanSourceDto
 } from "@/types/media";
 import { formatBytes } from "@/utils/format";
 
 export const useLibraryStore = defineStore("library", () => {
+  const inTauri = isTauriRuntime();
   const activeView = ref<DesktopViewKey>("workspace");
   const sortBy = ref<"size" | "count">("size");
 
-  const isDemoMode = ref(true);
-  const overview = ref<LibraryOverview>(createDemoOverview());
-  const demoCategories = ref<Record<CategoryKey, MediaAssetDto[]>>(
-    createDemoCategoryMap()
+  // 桌面原生运行时只认真实本地 SQLite 数据，绝不混入假演示数据
+  const isDemoMode = ref(!inTauri);
+  const overview = ref<LibraryOverview>(
+    inTauri ? createEmptyOverview() : createDemoOverview()
   );
-  const assetGroups = ref<AssetGroupDto[]>(createDemoAssetGroups());
-  const utilityAssets = ref<MediaAssetDto[]>(demoCategories.value.utility);
-  const galleryAssets = ref<MediaAssetDto[]>(demoCategories.value.all);
+  const demoCategories = ref<Record<CategoryKey, MediaAssetDto[]>>(
+    inTauri
+      ? ({
+          all: [],
+          unreviewed: [],
+          random: [],
+          onthisday: [],
+          week: [],
+          month: [],
+          year: [],
+          duplicates: [],
+          videos: [],
+          screenshots: [],
+          recordings: [],
+          livephotos: [],
+          largevideos: [],
+          utility: []
+        } as Record<CategoryKey, MediaAssetDto[]>)
+      : createDemoCategoryMap()
+  );
+  const assetGroups = ref<AssetGroupDto[]>(
+    inTauri ? [] : createDemoAssetGroups()
+  );
+  const utilityAssets = ref<MediaAssetDto[]>(
+    inTauri ? [] : demoCategories.value.utility
+  );
+  const galleryAssets = ref<MediaAssetDto[]>(
+    inTauri ? [] : demoCategories.value.all
+  );
+  const galleryTotalCount = ref<number>(
+    inTauri ? 0 : demoCategories.value.all.length
+  );
+  const galleryFilter = ref<AssetQueryFilter>({
+    mediaType: "all",
+    onlyUnreviewed: false,
+    search: "",
+    sortBy: "date_desc",
+    limit: 120,
+    offset: 0
+  });
   const scanSources = ref<ScanSourceDto[]>([]);
+  const photoKitAlbums = ref<PhotoKitAlbumDto[]>([]);
+  const cleanupLogs = ref<CleanupLogDto[]>([]);
 
   const scanProgress = ref<ScanProgress>({
     isRunning: false,
@@ -73,10 +128,16 @@ export const useLibraryStore = defineStore("library", () => {
       1,
       overview.value.photosBytes + overview.value.videosBytes
     );
+    if (overview.value.photosBytes === 0 && overview.value.videosBytes === 0) {
+      return 0;
+    }
     return Number(((overview.value.photosBytes / total) * 100).toFixed(2));
   });
 
   const videoPercent = computed(() => {
+    if (overview.value.photosBytes === 0 && overview.value.videosBytes === 0) {
+      return 0;
+    }
     return Number((100 - photoPercent.value).toFixed(2));
   });
 
@@ -86,7 +147,7 @@ export const useLibraryStore = defineStore("library", () => {
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       toastVisible.value = false;
-    }, 2400);
+    }, 2600);
   }
 
   function triggerCatHappy() {
@@ -119,10 +180,12 @@ export const useLibraryStore = defineStore("library", () => {
       if (payload.lastError) {
         showToast(`扫描中断：${payload.lastError}`);
       } else {
-        await refreshFromBackend();
+        await refreshFromBackend(true);
+        const cleanup = useCleanupStore();
+        await cleanup.refreshSwipeDeck();
         triggerCatHappy();
         showToast(
-          `扫描完成 · 共索引 ${overview.value.totalCount} 项媒体，发现 ${payload.similarGroupsFound} 组相似/重复`
+          `分析完成 · 已索引 ${overview.value.totalCount} 项媒体，发现 ${overview.value.similarGroupsCount} 组相似/重复`
         );
       }
     });
@@ -131,34 +194,105 @@ export const useLibraryStore = defineStore("library", () => {
     if (curProgress) {
       scanProgress.value = curProgress;
     }
-    await refreshFromBackend();
+    await refreshFromBackend(true);
   }
 
-  async function refreshFromBackend() {
+  async function loadGalleryPage(
+    patch?: Partial<AssetQueryFilter>,
+    append = false
+  ) {
+    if (patch) {
+      galleryFilter.value = { ...galleryFilter.value, ...patch };
+    }
+    const settingsStore = useSettingsStore();
+
+    if (isDemoMode.value || !isTauriRuntime()) {
+      const f = galleryFilter.value;
+      const kw = (f.search || "").trim().toLowerCase();
+      let list = [...demoCategories.value.all];
+      if (f.mediaType === "image") list = list.filter((i) => i.mediaType === "image");
+      if (f.mediaType === "video") list = list.filter((i) => i.mediaType === "video");
+      if (f.mediaType === "screenshot")
+        list = list.filter((i) => (i.mediaSubtypes & 2) !== 0);
+      if (f.onlyUnreviewed) list = list.filter((i) => !i.reviewed);
+      if (kw) list = list.filter((i) => i.filename.toLowerCase().includes(kw));
+      if (f.sortBy === "size_desc") {
+        list.sort((a, b) => b.fileSize - a.fileSize);
+      } else {
+        list.sort((a, b) => b.takenAt - a.takenAt);
+      }
+      galleryAssets.value = list;
+      galleryTotalCount.value = list.length;
+      return;
+    }
+
+    const offset = append ? galleryAssets.value.length : 0;
+    const page = await fetchAssetsPage({
+      ...galleryFilter.value,
+      offset,
+      largeVideoThresholdMb: settingsStore.settings.largeVideoThresholdMb
+    });
+    galleryAssets.value = append
+      ? [...galleryAssets.value, ...page.items]
+      : page.items;
+    galleryTotalCount.value = page.totalCount;
+  }
+
+  async function refreshFromBackend(silent = false) {
     if (!isTauriRuntime()) {
-      showToast("已刷新照片库状态（当前为演示数据集）");
+      if (!silent) showToast("已刷新照片库状态（浏览器预览模式）");
       return;
     }
 
     const settingsStore = useSettingsStore();
     try {
-      const [ov, sources] = await Promise.all([
+      const [ov, sources, logs, albums] = await Promise.all([
         fetchLibraryOverview(settingsStore.settings.largeVideoThresholdMb),
-        fetchScanSources()
+        fetchScanSources(),
+        fetchCleanupLogs(20),
+        fetchPhotoKitAlbums().catch(() => [])
       ]);
       scanSources.value = sources;
+      cleanupLogs.value = logs;
+      photoKitAlbums.value = albums;
+      isDemoMode.value = false;
 
-      if (ov && ov.hasRealData) {
-        isDemoMode.value = false;
+      if (ov) {
         overview.value = ov;
-        const [groups, utils, all] = await Promise.all([
+      } else {
+        overview.value = createEmptyOverview(
+          settingsStore.settings.largeVideoThresholdMb
+        );
+      }
+
+      if (overview.value.totalCount > 0) {
+        const [groups, utils] = await Promise.all([
           fetchAssetGroups(null, 80),
-          fetchCategoryAssets("utility", 150, 0, settingsStore.settings.largeVideoThresholdMb),
-          fetchCategoryAssets("all", 300, 0, settingsStore.settings.largeVideoThresholdMb)
+          fetchCategoryAssets(
+            "utility",
+            200,
+            0,
+            settingsStore.settings.largeVideoThresholdMb,
+            false
+          )
         ]);
         assetGroups.value = groups;
         utilityAssets.value = utils;
-        galleryAssets.value = all;
+        await loadGalleryPage({ offset: 0 }, false);
+      } else {
+        assetGroups.value = [];
+        utilityAssets.value = [];
+        galleryAssets.value = [];
+        galleryTotalCount.value = 0;
+      }
+
+      await settingsStore.refreshCapabilities();
+      if (!silent) {
+        showToast(
+          overview.value.totalCount > 0
+            ? `已同步 · 共 ${overview.value.totalCount} 项真实媒体`
+            : "数据库已同步 · 请先导入本地文件夹或连接系统相册"
+        );
       }
     } catch (err) {
       showToast(`读取本地数据库失败：${String(err)}`);
@@ -167,7 +301,7 @@ export const useLibraryStore = defineStore("library", () => {
 
   async function pickAndScanLocalDirectory(): Promise<boolean> {
     if (!isTauriRuntime()) {
-      showToast("当前为纯浏览器预览模式，请通过 ./scripts/dev.sh 启动 macOS 桌面端扫描真实目录");
+      showToast("当前为浏览器预览模式，请运行 ./scripts/dev.sh 启动桌面端扫描真实目录");
       return false;
     }
     const dirPath = await pickLocalDirectory();
@@ -211,22 +345,170 @@ export const useLibraryStore = defineStore("library", () => {
     }
   }
 
+  async function rescanAllSources(): Promise<boolean> {
+    if (!isTauriRuntime()) {
+      showToast("已刷新浏览器预览数据集");
+      return false;
+    }
+    if (scanSources.value.length === 0) {
+      const settingsStore = useSettingsStore();
+      settingsStore.openScanSourceModal();
+      showToast("请先选择一个本地文件夹或连接系统照片图库");
+      return false;
+    }
+    const settingsStore = useSettingsStore();
+    try {
+      scanProgress.value = await invokeRescanAllSources(
+        settingsStore.settings.enableVisionAi,
+        settingsStore.settings.similarityLevel
+      );
+      showToast(`正在增量重扫 ${scanSources.value.length} 个数据源…`);
+      return true;
+    } catch (err) {
+      showToast(`增量重扫失败：${String(err)}`);
+      return false;
+    }
+  }
+
+  async function removeScanSource(sourceId: number) {
+    if (!isTauriRuntime()) return;
+    try {
+      await invokeRemoveScanSource(sourceId);
+      await refreshFromBackend(true);
+      const cleanup = useCleanupStore();
+      await cleanup.refreshSwipeDeck();
+      showToast("已移除该数据源索引（原文件保留在磁盘中）");
+    } catch (err) {
+      showToast(`移除数据源失败：${String(err)}`);
+    }
+  }
+
+  async function reclusterWithCurrentSettings() {
+    if (!isTauriRuntime()) {
+      showToast("当前为浏览器预览模式");
+      return;
+    }
+    const settingsStore = useSettingsStore();
+    try {
+      const groupsCount = await invokeReclusterGroups(
+        settingsStore.settings.similarityLevel
+      );
+      await refreshFromBackend(true);
+      showToast(`已按新档位重新聚类 · 共 ${groupsCount} 组相似/重复`);
+    } catch (err) {
+      showToast(`重新聚类失败：${String(err)}`);
+    }
+  }
+
+  async function resetLibraryIndex() {
+    if (!isTauriRuntime()) {
+      resetDemoData();
+      return;
+    }
+    try {
+      await invokeResetLibraryIndex();
+      await refreshFromBackend(true);
+      const cleanup = useCleanupStore();
+      await cleanup.refreshSwipeDeck();
+      showToast("已清空本地索引与缩略图缓存（磁盘原文件未受任何影响）");
+    } catch (err) {
+      showToast(`重置索引失败：${String(err)}`);
+    }
+  }
+
   async function cancelActiveScan() {
     await invokeCancelScan();
     showToast("正在取消当前扫描任务…");
   }
 
-  async function loadCategoryAssets(category: CategoryKey): Promise<MediaAssetDto[]> {
+  async function loadCategoryAssets(
+    category: CategoryKey,
+    sourceRoot?: string
+  ): Promise<MediaAssetDto[]> {
     if (isDemoMode.value || !isTauriRuntime()) {
-      return demoCategories.value[category] || [];
+      const list = demoCategories.value[category] || demoCategories.value.all;
+      return sourceRoot ? list.filter((i) => i.sourceRoot === sourceRoot) : list;
     }
     const settingsStore = useSettingsStore();
+    if (sourceRoot) {
+      const page = await fetchAssetsPage({
+        sourceRoot,
+        limit: 200,
+        offset: 0,
+        sortBy: "date_desc",
+        largeVideoThresholdMb: settingsStore.settings.largeVideoThresholdMb
+      });
+      return page.items;
+    }
     return fetchCategoryAssets(
       category,
-      200,
+      category === "random" ? 10 : 200,
       0,
-      settingsStore.settings.largeVideoThresholdMb
+      settingsStore.settings.largeVideoThresholdMb,
+      settingsStore.settings.scanUnreviewedOnly
     );
+  }
+
+  async function markAssetsReviewed(assetIds: number[], reviewed: boolean) {
+    if (assetIds.length === 0) return;
+    if (!isDemoMode.value && isTauriRuntime()) {
+      await invokeMarkAssetsReviewed(assetIds, reviewed);
+      await refreshFromBackend(true);
+      return;
+    }
+    const idSet = new Set(assetIds);
+    for (const key of Object.keys(demoCategories.value) as CategoryKey[]) {
+      demoCategories.value[key].forEach((item) => {
+        if (idSet.has(item.id)) item.reviewed = reviewed;
+      });
+    }
+  }
+
+  async function slimLivePhotos(targets: MediaAssetDto[]): Promise<CleanupResult> {
+    if (targets.length === 0) {
+      return {
+        deletedCount: 0,
+        freedLocalBytes: 0,
+        freedCloudBytes: 0,
+        failedIds: []
+      };
+    }
+    if (!isDemoMode.value && isTauriRuntime()) {
+      const res = await invokeSlimLivePhotos(targets.map((t) => t.id));
+      await refreshFromBackend(true);
+      if (res.deletedCount > 0) {
+        triggerCatHappy();
+        showToast(
+          `已将 ${res.deletedCount} 张实况照片转为静态图，释放 ${formatBytes(res.freedLocalBytes)}`
+        );
+      } else {
+        showToast("未找到可瘦身的本地配对 .mov 文件");
+      }
+      return res;
+    }
+    showToast("演示模式下已模拟 Live Photo 转静态图瘦身");
+    return {
+      deletedCount: targets.length,
+      freedLocalBytes: Math.round(targets.length * 3.1 * 1024 * 1024),
+      freedCloudBytes: 0,
+      failedIds: []
+    };
+  }
+
+  async function revealAssetInFinder(asset: MediaAssetDto) {
+    if (!isTauriRuntime() || isDemoMode.value) {
+      showToast(`演示路径：${asset.externalId}`);
+      return;
+    }
+    if (asset.sourceType === "photokit") {
+      showToast("该项来自系统“照片”图库（受 macOS 隐私沙盒保护，可在照片 App 查看）");
+      return;
+    }
+    try {
+      await invokeRevealInFinder(asset.externalId);
+    } catch (err) {
+      showToast(`无法在访达中显示：${String(err)}`);
+    }
   }
 
   async function cleanAssets(
@@ -245,7 +527,7 @@ export const useLibraryStore = defineStore("library", () => {
     if (!isDemoMode.value && isTauriRuntime()) {
       const ids = targets.map((t) => t.id);
       const res = await invokeCleanupAssets(ids, String(category));
-      await refreshFromBackend();
+      await refreshFromBackend(true);
       if (res.deletedCount > 0) {
         triggerCatHappy();
         const totalFreed = res.freedLocalBytes + res.freedCloudBytes;
@@ -253,12 +535,16 @@ export const useLibraryStore = defineStore("library", () => {
           res.freedCloudBytes > 0
             ? `（本地 ${formatBytes(res.freedLocalBytes)} · iCloud ${formatBytes(res.freedCloudBytes)}）`
             : "";
-        showToast(`已安全移入废纸篓 ${res.deletedCount} 项，释放 ${formatBytes(totalFreed)}${suffix}`);
+        showToast(
+          `已安全移入废纸篓 ${res.deletedCount} 项，释放 ${formatBytes(totalFreed)}${suffix}`
+        );
+      } else if (res.failedIds.length > 0) {
+        showToast(`有 ${res.failedIds.length} 项未能移入废纸篓，请检查文件权限`);
       }
       return res;
     }
 
-    // Demo 模式实时联动扣减，保持与设计稿一致的丝滑体验
+    // 纯浏览器预览模式联动扣减
     const idSet = new Set(targets.map((t) => t.id));
     let freedLocal = 0;
     let freedPhotosBytes = 0;
@@ -277,14 +563,12 @@ export const useLibraryStore = defineStore("library", () => {
       }
     }
 
-    // 更新演示分类集合
     for (const key of Object.keys(demoCategories.value) as CategoryKey[]) {
       demoCategories.value[key] = demoCategories.value[key].filter(
         (i) => !idSet.has(i.id)
       );
     }
 
-    // 更新演示分组与画廊
     assetGroups.value = assetGroups.value
       .map((g) => ({
         ...g,
@@ -299,10 +583,11 @@ export const useLibraryStore = defineStore("library", () => {
       }));
     utilityAssets.value = demoCategories.value.utility;
     galleryAssets.value = demoCategories.value.all;
+    galleryTotalCount.value = demoCategories.value.all.length;
 
-    // 同步扣减概览统计
     const ov = overview.value;
     ov.totalCount = Math.max(0, ov.totalCount - targets.length);
+    ov.unreviewedTotal = Math.max(0, ov.unreviewedTotal - targets.length);
     ov.totalBytes = Math.max(0, ov.totalBytes - freedLocal);
     ov.localBytes = Math.max(0, ov.localBytes - freedLocal);
     ov.photosCount = Math.max(0, ov.photosCount - freedPhotosCount);
@@ -364,6 +649,7 @@ export const useLibraryStore = defineStore("library", () => {
     assetGroups.value = createDemoAssetGroups();
     utilityAssets.value = demoCategories.value.utility;
     galleryAssets.value = demoCategories.value.all;
+    galleryTotalCount.value = demoCategories.value.all.length;
     showToast("已恢复初始示例数据");
   }
 
@@ -375,7 +661,11 @@ export const useLibraryStore = defineStore("library", () => {
     assetGroups,
     utilityAssets,
     galleryAssets,
+    galleryTotalCount,
+    galleryFilter,
     scanSources,
+    photoKitAlbums,
+    cleanupLogs,
     scanProgress,
     catHappy,
     toastMessage,
@@ -388,12 +678,20 @@ export const useLibraryStore = defineStore("library", () => {
     setActiveView,
     toggleSortBy,
     initLibrary,
+    loadGalleryPage,
     refreshFromBackend,
     pickAndScanLocalDirectory,
     startLocalFolderScan,
     startPhotoKitLibraryScan,
+    rescanAllSources,
+    removeScanSource,
+    reclusterWithCurrentSettings,
+    resetLibraryIndex,
     cancelActiveScan,
     loadCategoryAssets,
+    markAssetsReviewed,
+    slimLivePhotos,
+    revealAssetInFinder,
     cleanAssets,
     resetDemoData
   };

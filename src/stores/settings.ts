@@ -3,9 +3,17 @@ import { ref } from "vue";
 import {
   fetchAppSettings,
   fetchSystemCapabilities,
+  fetchThumbCacheStats,
+  invokeClearThumbCache,
+  invokeRequestPhotoKitPermission,
   persistAppSettings
 } from "@/api/commands";
-import type { AppSettings, SystemCapabilities } from "@/types/media";
+import { useLibraryStore } from "@/stores/library";
+import type {
+  AppSettings,
+  SystemCapabilities,
+  ThumbCacheStatsDto
+} from "@/types/media";
 
 const DEFAULT_SETTINGS: AppSettings = {
   scanUnreviewedOnly: true,
@@ -18,8 +26,25 @@ const DEFAULT_SETTINGS: AppSettings = {
 export const useSettingsStore = defineStore("settings", () => {
   const settings = ref<AppSettings>({ ...DEFAULT_SETTINGS });
   const capabilities = ref<SystemCapabilities | null>(null);
+  const thumbCacheStats = ref<ThumbCacheStatsDto>({
+    fileCount: 0,
+    totalBytes: 0
+  });
   const settingsModalOpen = ref(false);
   const scanSourceModalOpen = ref(false);
+
+  async function refreshCapabilities() {
+    try {
+      const [caps, cacheStats] = await Promise.all([
+        fetchSystemCapabilities(),
+        fetchThumbCacheStats()
+      ]);
+      capabilities.value = caps;
+      thumbCacheStats.value = cacheStats;
+    } catch {
+      // 忽略预览环境异常
+    }
+  }
 
   async function initSettings() {
     try {
@@ -27,23 +52,42 @@ export const useSettingsStore = defineStore("settings", () => {
       if (saved) {
         settings.value = { ...DEFAULT_SETTINGS, ...saved };
       }
-      capabilities.value = await fetchSystemCapabilities();
+      await refreshCapabilities();
     } catch {
       // 保持默认配置
     }
   }
 
   async function updateSettings(patch: Partial<AppSettings>) {
+    const prevThreshold = settings.value.largeVideoThresholdMb;
     settings.value = { ...settings.value, ...patch };
     try {
       await persistAppSettings(settings.value);
+      if (
+        patch.largeVideoThresholdMb !== undefined &&
+        patch.largeVideoThresholdMb !== prevThreshold
+      ) {
+        const library = useLibraryStore();
+        await library.refreshFromBackend(true);
+      }
     } catch {
       // 非 Tauri 环境下忽略持久化错误
     }
   }
 
+  async function requestPhotoKitPermission(): Promise<number> {
+    const status = await invokeRequestPhotoKitPermission();
+    await refreshCapabilities();
+    return status;
+  }
+
+  async function clearThumbCache() {
+    thumbCacheStats.value = await invokeClearThumbCache();
+  }
+
   function openSettings() {
     settingsModalOpen.value = true;
+    void refreshCapabilities();
   }
 
   function closeSettings() {
@@ -61,10 +105,14 @@ export const useSettingsStore = defineStore("settings", () => {
   return {
     settings,
     capabilities,
+    thumbCacheStats,
     settingsModalOpen,
     scanSourceModalOpen,
     initSettings,
+    refreshCapabilities,
     updateSettings,
+    requestPhotoKitPermission,
+    clearThumbCache,
     openSettings,
     closeSettings,
     openScanSourceModal,

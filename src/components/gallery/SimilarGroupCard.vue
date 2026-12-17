@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import { useLibraryStore } from "@/stores/library";
 import type { AssetGroupDto, MediaAssetDto } from "@/types/media";
-import { formatBytes, groupTypeLabel } from "@/utils/format";
+import { formatBytes, formatResolution, groupTypeLabel } from "@/utils/format";
 
 const props = defineProps<{
   group: AssetGroupDto;
@@ -10,6 +11,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   clean: [targets: MediaAssetDto[], groupType: string];
 }>();
+
+const library = useLibraryStore();
 
 const selectedIds = ref<Set<number>>(
   new Set(props.group.members.filter((m) => !m.isRecommended).map((m) => m.asset.id))
@@ -138,6 +141,20 @@ function selectRecommendedKeep() {
             <span class="serif-num shrink-0 text-[11.5px] text-[var(--ink-muted)]">
               {{ formatBytes(member.asset.fileSize) }}
             </span>
+          </div>
+
+          <div class="flex items-center justify-between gap-2 text-[10.5px] text-[var(--ink-muted)]">
+            <span class="truncate">
+              {{ formatResolution(member.asset.width, member.asset.height) || member.asset.formatExt.toUpperCase() }}
+            </span>
+            <button
+              v-if="member.asset.sourceType === 'local'"
+              type="button"
+              class="shrink-0 cursor-pointer font-semibold text-[var(--accent-blue)] hover:underline"
+              @click.stop="library.revealAssetInFinder(member.asset)"
+            >
+              访达定位
+            </button>
           </div>
 
           <div class="flex flex-wrap gap-1">

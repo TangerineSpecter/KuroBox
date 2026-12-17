@@ -2,8 +2,8 @@
 import { useCleanupStore } from "@/stores/cleanup";
 import { useLibraryStore } from "@/stores/library";
 import { useSettingsStore } from "@/stores/settings";
-import type { CategoryKey } from "@/types/media";
-import { formatBytes } from "@/utils/format";
+import type { CategoryKey, ScanSourceDto } from "@/types/media";
+import { formatBytes, formatDateTime } from "@/utils/format";
 
 const library = useLibraryStore();
 const cleanup = useCleanupStore();
@@ -12,12 +12,20 @@ const settingsStore = useSettingsStore();
 function openAlbum(category: CategoryKey) {
   cleanup.openCategoryModal(category);
 }
+
+function openSourceAssets(src: ScanSourceDto) {
+  cleanup.openCategoryModal("all", {
+    sourceRoot: src.pathOrId,
+    title: src.displayName,
+    subtitle: `${src.pathOrId} · 共 ${src.assetCount} 项媒体`
+  });
+}
 </script>
 
 <template>
   <div class="flex flex-col gap-5">
     <div class="grid grid-cols-3 gap-3.5">
-      <button type="button" class="album-tile" @click="openAlbum('week')">
+      <button type="button" class="album-tile" @click="openAlbum('all')">
         <div
           class="album-thumb"
           style="background: linear-gradient(135deg, #2D2A24, #4D473C)"
@@ -120,13 +128,13 @@ function openAlbum(category: CategoryKey) {
       </button>
     </div>
 
-    <!-- 本地已导入文件夹列表 -->
+    <!-- 本地已导入文件夹与系统图库 -->
     <section class="rounded-[18px] border border-[var(--card-border)] bg-[var(--card-light)] p-4">
       <div class="mb-3 flex items-center justify-between">
         <div>
           <h3 class="text-[15px] font-extrabold text-[var(--ink-primary)]">已挂载本地目录与系统图库</h3>
           <p class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
-            遵循 macOS 细粒度文件夹授权规范，仅扫描您主动选择的目录
+            点击任意卡片可直接浏览该目录内的真实照片；遵循 macOS 细粒度授权规范
           </p>
         </div>
         <button
@@ -134,7 +142,7 @@ function openAlbum(category: CategoryKey) {
           class="cursor-pointer rounded-full bg-[var(--card-dark)] px-3.5 py-1.5 text-[12px] font-bold text-[var(--ink-on-dark)] hover:bg-[var(--accent-red)]"
           @click="settingsStore.openScanSourceModal"
         >
-          + 添加本地目录
+          + 添加照片源
         </button>
       </div>
 
@@ -142,35 +150,81 @@ function openAlbum(category: CategoryKey) {
         v-if="library.scanSources.length === 0"
         class="rounded-[14px] border border-dashed border-[var(--card-border)] bg-[#FAF6EC] py-6 text-center text-[12.5px] text-[var(--ink-muted)]"
       >
-        尚未导入本地文件夹 · 当前展示内置演示图库，点击右上角「+ 添加本地目录」即可开始扫描
+        尚未导入本地文件夹或连接系统相册，点击右上角「+ 添加照片源」即可开始扫描
       </div>
 
       <div v-else class="grid grid-cols-2 gap-2.5">
         <div
           v-for="src in library.scanSources"
           :key="src.id"
-          class="flex items-center justify-between rounded-[14px] border border-[var(--card-border)] bg-[#FAF6EC] px-3.5 py-2.5"
+          role="button"
+          tabindex="0"
+          class="flex cursor-pointer items-center justify-between gap-2 rounded-[14px] border border-[var(--card-border)] bg-[#FAF6EC] px-3.5 py-2.5 transition hover:border-[#C8B99D] hover:bg-[#F3ECDC]"
+          @click="openSourceAssets(src)"
+          @keydown.enter="openSourceAssets(src)"
         >
           <div class="min-w-0">
             <div class="truncate text-[13px] font-bold text-[var(--ink-primary)]">
               {{ src.displayName }}
             </div>
             <div class="truncate text-[11px] text-[var(--ink-muted)]">
-              {{ src.pathOrId }} · {{ src.assetCount }} 项
+              {{ src.assetCount }} 项 ·
+              {{ src.lastScannedAt ? formatDateTime(src.lastScannedAt) : src.pathOrId }}
             </div>
           </div>
-          <button
-            type="button"
-            class="shrink-0 cursor-pointer rounded-full border border-[var(--card-border)] bg-[var(--card-light)] px-3 py-1 text-[11.5px] font-semibold text-[var(--ink-primary)] hover:bg-[#EFE8D8]"
-            @click="
-              src.sourceType === 'photokit'
-                ? library.startPhotoKitLibraryScan()
-                : library.startLocalFolderScan(src.pathOrId)
-            "
-          >
-            增量扫描
-          </button>
+          <div class="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              class="cursor-pointer rounded-full border border-[var(--card-border)] bg-[var(--card-light)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[#EFE8D8]"
+              @click.stop="
+                src.sourceType === 'photokit'
+                  ? library.startPhotoKitLibraryScan()
+                  : library.startLocalFolderScan(src.pathOrId)
+              "
+            >
+              增量扫描
+            </button>
+            <button
+              type="button"
+              class="cursor-pointer rounded-full border border-[#E5C8BE] bg-[#FAF0EC] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-red)] hover:bg-[#F5E0D9]"
+              @click.stop="library.removeScanSource(src.id)"
+            >
+              移除
+            </button>
+          </div>
         </div>
+      </div>
+    </section>
+
+    <!-- 已授权系统相册子集 -->
+    <section
+      v-if="library.photoKitAlbums.length > 0"
+      class="rounded-[18px] border border-[var(--card-border)] bg-[var(--card-light)] p-4"
+    >
+      <div class="mb-3 flex items-center justify-between">
+        <div>
+          <h3 class="text-[15px] font-extrabold text-[var(--ink-primary)]">macOS 系统自建相册</h3>
+          <p class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
+            通过 PhotoKit 实时读取的系统相册列表
+          </p>
+        </div>
+        <span class="text-[11.5px] text-[var(--ink-muted)]">
+          共 {{ library.photoKitAlbums.length }} 个相册
+        </span>
+      </div>
+      <div class="grid grid-cols-3 gap-2.5">
+        <button
+          v-for="alb in library.photoKitAlbums"
+          :key="alb.localId"
+          type="button"
+          class="cursor-pointer rounded-[12px] border border-[var(--card-border)] bg-[#FAF6EC] px-3 py-2.5 text-left transition hover:bg-[#F3ECDC]"
+          @click="openAlbum('all')"
+        >
+          <div class="truncate text-[13px] font-bold text-[var(--ink-primary)]">
+            {{ alb.title }}
+          </div>
+          <div class="mt-0.5 text-[11px] text-[var(--ink-muted)]">{{ alb.assetCount }} 项</div>
+        </button>
       </div>
     </section>
   </div>

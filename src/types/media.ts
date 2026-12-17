@@ -7,6 +7,7 @@ export type DesktopViewKey =
 
 export type CategoryKey =
   | "random"
+  | "unreviewed"
   | "onthisday"
   | "week"
   | "month"
@@ -25,6 +26,7 @@ export type SimilarityLevel = "strict" | "standard" | "loose";
 export interface MediaAssetDto {
   id: number;
   sourceType: "local" | "photokit" | "demo";
+  sourceRoot: string;
   externalId: string;
   filename: string;
   formatExt: string;
@@ -45,7 +47,7 @@ export interface MediaAssetDto {
   utilityReason: string | null;
   ocrSummary: string | null;
   thumbUrl: string;
-  /** 仅演示数据时用于兜底色块/场景渲染 */
+  /** 仅浏览器纯预览演示数据时用于兜底渲染 */
   demoScene?: string;
   demoTitle?: string;
   demoColor?: string;
@@ -103,6 +105,7 @@ export interface LibraryInsights {
 export interface LibraryOverview {
   hasRealData: boolean;
   totalCount: number;
+  unreviewedTotal: number;
   totalBytes: number;
   localBytes: number;
   cloudBytes: number;
@@ -115,6 +118,7 @@ export interface LibraryOverview {
   duplicatesBytes: number;
   similarGroupsCount: number;
   utilityCount: number;
+  utilityBytes: number;
   screenshotsCount: number;
   screenshotsBytes: number;
   recordingsCount: number;
@@ -172,6 +176,45 @@ export interface CleanupResult {
   freedLocalBytes: number;
   freedCloudBytes: number;
   failedIds: number[];
+}
+
+export interface CleanupLogDto {
+  id: number;
+  externalId: string;
+  filename: string;
+  sourceType: string;
+  fileSize: number;
+  isCloudOnly: boolean;
+  category: string;
+  cleanedAt: number;
+}
+
+export interface AssetQueryFilter {
+  category?: string;
+  sourceRoot?: string;
+  mediaType?: "all" | "image" | "video" | "screenshot";
+  onlyUnreviewed?: boolean;
+  search?: string;
+  sortBy?: "date_desc" | "size_desc" | "random";
+  limit?: number;
+  offset?: number;
+  largeVideoThresholdMb?: number;
+}
+
+export interface AssetPageDto {
+  items: MediaAssetDto[];
+  totalCount: number;
+}
+
+export interface ThumbCacheStatsDto {
+  fileCount: number;
+  totalBytes: number;
+}
+
+export interface PhotoKitAlbumDto {
+  localId: string;
+  title: string;
+  assetCount: number;
 }
 
 export interface AppSettings {

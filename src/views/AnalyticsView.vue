@@ -12,7 +12,8 @@ const reclaimTotalBytes = computed(
   () =>
     library.overview.screenshotsBytes +
     library.overview.recordingsBytes +
-    library.overview.duplicatesBytes
+    library.overview.duplicatesBytes +
+    library.overview.utilityBytes
 );
 
 const reclaimBase = computed(() => Math.max(1, reclaimTotalBytes.value));
@@ -29,6 +30,7 @@ function pctOfReclaim(bytes: number): string {
 }
 
 function monthHeight(count: number): string {
+  if (count <= 0) return "4px";
   return `${Math.max(6, Math.round((count / maxMonthlyCount.value) * 60))}px`;
 }
 
@@ -49,6 +51,9 @@ function openCat(cat: CategoryKey) {
           <template v-if="library.overview.cloudBytes > 0">
             （本地 {{ formatBytes(library.overview.localBytes) }} · iCloud 云端
             {{ formatBytes(library.overview.cloudBytes) }}）
+          </template>
+          <template v-if="library.overview.freedTotalBytes > 0">
+            · 累计已安全释放 {{ formatBytes(library.overview.freedTotalBytes) }}
           </template>
         </span>
         <span class="text-[13px] font-semibold text-[var(--ink-on-dark)]">
@@ -102,8 +107,11 @@ function openCat(cat: CategoryKey) {
             <div class="border-r border-b border-[var(--divider-light)] px-4 py-3.5">
               <div class="mb-1 text-[12px] text-[var(--ink-muted)]">记录跨度</div>
               <div class="text-[18px] font-bold tracking-[-0.01em] text-[var(--ink-primary)]">
-                <span class="serif-num mr-0.5">{{ library.overview.insights.spanYears }}</span>年
-                <span class="serif-num mr-0.5 ml-1">{{ library.overview.insights.spanMonths }}</span>个月
+                <template v-if="library.overview.totalCount > 0">
+                  <span class="serif-num mr-0.5">{{ library.overview.insights.spanYears }}</span>年
+                  <span class="serif-num mr-0.5 ml-1">{{ library.overview.insights.spanMonths }}</span>个月
+                </template>
+                <template v-else>—</template>
               </div>
               <div class="mt-1 text-[11.5px] tabular-nums text-[#9A9385]">
                 {{ library.overview.insights.spanRange }}
@@ -112,7 +120,10 @@ function openCat(cat: CategoryKey) {
             <div class="border-b border-[var(--divider-light)] px-4 py-3.5">
               <div class="mb-1 text-[12px] text-[var(--ink-muted)]">拍得最多的一年</div>
               <div class="text-[18px] font-bold tracking-[-0.01em] text-[var(--ink-primary)]">
-                <span class="serif-num mr-0.5">{{ library.overview.insights.peakYear }}</span>年
+                <template v-if="library.overview.insights.peakYear > 0">
+                  <span class="serif-num mr-0.5">{{ library.overview.insights.peakYear }}</span>年
+                </template>
+                <template v-else>—</template>
               </div>
               <div class="mt-1 text-[11.5px] tabular-nums text-[#9A9385]">
                 {{ library.overview.insights.peakYearCount }} 项记录
@@ -194,7 +205,7 @@ function openCat(cat: CategoryKey) {
         <div class="flex items-baseline justify-between gap-2">
           <div>
             <h3 class="text-[15.5px] font-extrabold text-[var(--ink-primary)]">可释放空间评估</h3>
-            <p class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">综合重复项、截图与录屏估算</p>
+            <p class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">综合重复项、截图、录屏与废片估算</p>
           </div>
           <div class="serif-num text-[26px] leading-tight text-[var(--accent-red)]">
             {{ formatBytes(reclaimTotalBytes) }}
@@ -234,15 +245,23 @@ function openCat(cat: CategoryKey) {
 
           <div class="flex flex-col gap-1">
             <div class="flex justify-between text-[12px] text-[var(--ink-secondary)]">
-              <span>完全重复</span>
+              <span>完全重复与废片</span>
               <strong class="serif-num text-[var(--ink-primary)]">
-                {{ formatBytes(library.overview.duplicatesBytes) }}
+                {{
+                  formatBytes(
+                    library.overview.duplicatesBytes + library.overview.utilityBytes
+                  )
+                }}
               </strong>
             </div>
             <div class="h-[7px] overflow-hidden rounded-full bg-[#EAE2D3]">
               <div
                 class="h-full rounded-full bg-[var(--accent-red)] transition-all"
-                :style="{ width: pctOfReclaim(library.overview.duplicatesBytes) }"
+                :style="{
+                  width: pctOfReclaim(
+                    library.overview.duplicatesBytes + library.overview.utilityBytes
+                  )
+                }"
               ></div>
             </div>
           </div>
@@ -251,7 +270,7 @@ function openCat(cat: CategoryKey) {
         <div class="mt-auto flex flex-wrap gap-2 pt-1">
           <button type="button" class="ana-pill-btn" @click="openCat('screenshots')">清理截图 ›</button>
           <button type="button" class="ana-pill-btn" @click="library.setActiveView('smartclean')">
-            去重清理 ›
+            去重与废片审查 ›
           </button>
           <button type="button" class="ana-pill-btn" @click="openCat('recordings')">清理录屏 ›</button>
         </div>
@@ -275,7 +294,7 @@ function openCat(cat: CategoryKey) {
             class="flex flex-col gap-1"
           >
             <div class="flex justify-between text-[12px] text-[var(--ink-secondary)]">
-              <span>{{ fmt.label }}</span>
+              <span>{{ fmt.label }}（{{ fmt.count }} 项）</span>
               <strong class="serif-num text-[var(--ink-primary)]">
                 {{ formatBytes(fmt.sizeBytes) }} · {{ Math.round(fmt.percent) }}%
               </strong>
@@ -290,7 +309,9 @@ function openCat(cat: CategoryKey) {
                       ? 'var(--accent-red)'
                       : idx === 1
                         ? 'var(--accent-gold-bar)'
-                        : 'var(--accent-blue)'
+                        : idx === 2
+                          ? 'var(--accent-blue)'
+                          : '#8C8577'
                 }"
               ></div>
             </div>
@@ -307,17 +328,24 @@ function openCat(cat: CategoryKey) {
     <section class="flex flex-col gap-3 rounded-[18px] border border-[var(--card-border)] bg-[var(--card-light)] p-4">
       <div class="flex items-baseline justify-between">
         <h3 class="text-[15.5px] font-extrabold text-[var(--ink-primary)]">
-          {{ library.overview.insights.peakYear }} 年月度拍摄活跃度
+          {{
+            library.overview.insights.peakYear > 0
+              ? `${library.overview.insights.peakYear} 年月度拍摄活跃度`
+              : "月度拍摄活跃度"
+          }}
         </h3>
         <span class="text-[12px] text-[var(--ink-muted)]">
-          全年共
-          <strong class="text-[var(--ink-primary)]">
-            {{ library.overview.insights.peakYearCount }} 项
-          </strong>
-          · 峰值月份
-          <strong class="text-[var(--accent-red)]">
-            {{ library.overview.insights.peakMonth }}（{{ library.overview.insights.peakMonthCount }} 项）
-          </strong>
+          <template v-if="library.overview.insights.peakYear > 0">
+            全年共
+            <strong class="text-[var(--ink-primary)]">
+              {{ library.overview.insights.peakYearCount }} 项
+            </strong>
+            · 峰值月份
+            <strong class="text-[var(--accent-red)]">
+              {{ library.overview.insights.peakMonth }}（{{ library.overview.insights.peakMonthCount }} 项）
+            </strong>
+          </template>
+          <template v-else>导入照片后自动绘制月度活跃曲线</template>
         </span>
       </div>
 

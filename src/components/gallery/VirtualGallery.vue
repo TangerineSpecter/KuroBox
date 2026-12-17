@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { useVirtualizer } from "@tanstack/vue-virtual";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { useLibraryStore } from "@/stores/library";
 import type { MediaAssetDto } from "@/types/media";
-import { formatBytes, formatDateTime } from "@/utils/format";
+import { formatBytes, formatDateTime, formatDuration } from "@/utils/format";
 
 const props = defineProps<{
   items: MediaAssetDto[];
@@ -14,6 +15,7 @@ const emit = defineEmits<{
   toggle: [asset: MediaAssetDto];
 }>();
 
+const library = useLibraryStore();
 const scrollContainerRef = ref<HTMLElement | null>(null);
 const containerWidth = ref(860);
 
@@ -28,7 +30,7 @@ const rowVirtualizer = useVirtualizer(
   computed(() => ({
     count: rowCount.value,
     getScrollElement: () => scrollContainerRef.value,
-    estimateSize: () => 192,
+    estimateSize: () => 204,
     overscan: 3
   }))
 );
@@ -62,11 +64,11 @@ function rowItems(rowIndex: number): MediaAssetDto[] {
 <template>
   <div
     ref="scrollContainerRef"
-    class="h-[460px] w-full overflow-y-auto rounded-[18px] border border-[var(--card-border)] bg-[var(--card-light)] p-3"
+    class="h-[440px] w-full overflow-y-auto rounded-[18px] border border-[var(--card-border)] bg-[var(--card-light)] p-3"
   >
     <div v-if="items.length === 0" class="flex h-full flex-col items-center justify-center gap-2 text-[var(--ink-muted)]">
       <div class="text-[28px]">🐾</div>
-      <div class="text-[14px] font-bold text-[var(--ink-primary)]">暂无可展示的媒体项</div>
+      <div class="text-[14px] font-bold text-[var(--ink-primary)]">当前筛选条件下暂无媒体项</div>
       <div class="text-[12px]">点击顶部「导入照片源」扫描本地文件夹或系统照片库</div>
     </div>
 
@@ -84,10 +86,11 @@ function rowItems(rowIndex: number): MediaAssetDto[] {
           gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`
         }"
       >
-        <button
+        <div
           v-for="item in rowItems(virtualRow.index)"
           :key="item.id"
-          type="button"
+          role="button"
+          tabindex="0"
           class="group relative flex cursor-pointer flex-col overflow-hidden rounded-[14px] border text-left transition"
           :class="
             selectedIds.has(item.id)
@@ -95,6 +98,7 @@ function rowItems(rowIndex: number): MediaAssetDto[] {
               : 'border-[var(--card-border)] bg-[#FAF6EC] hover:border-[#CFC3AA]'
           "
           @click="emit('toggle', item)"
+          @keydown.enter="emit('toggle', item)"
         >
           <div class="relative h-[126px] w-full overflow-hidden bg-[#23211C]">
             <img
@@ -109,7 +113,7 @@ function rowItems(rowIndex: number): MediaAssetDto[] {
               v-if="item.mediaType === 'video'"
               class="absolute bottom-1.5 left-1.5 rounded-full bg-black/65 px-2 py-0.5 text-[10.5px] font-semibold text-[#FAF6EE]"
             >
-              视频
+              视频 {{ formatDuration(item.duration) }}
             </span>
             <span
               v-if="item.isCloudOnly"
@@ -133,11 +137,19 @@ function rowItems(rowIndex: number): MediaAssetDto[] {
             <div class="truncate text-[12px] font-bold text-[var(--ink-primary)]">
               {{ item.filename }}
             </div>
-            <div class="truncate text-[10.5px] text-[var(--ink-muted)]">
-              {{ formatDateTime(item.takenAt) }}
+            <div class="flex items-center justify-between gap-1 text-[10.5px] text-[var(--ink-muted)]">
+              <span class="truncate">{{ formatDateTime(item.takenAt) }}</span>
+              <button
+                v-if="item.sourceType === 'local'"
+                type="button"
+                class="shrink-0 cursor-pointer font-semibold text-[var(--accent-blue)] opacity-0 transition group-hover:opacity-100 hover:underline"
+                @click.stop="library.revealAssetInFinder(item)"
+              >
+                定位
+              </button>
             </div>
           </div>
-        </button>
+        </div>
       </div>
     </div>
   </div>

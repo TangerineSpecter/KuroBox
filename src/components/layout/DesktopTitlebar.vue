@@ -3,6 +3,7 @@ import { computed } from "vue";
 import { isTauriRuntime } from "@/api/tauri";
 import { useLibraryStore } from "@/stores/library";
 import { useSettingsStore } from "@/stores/settings";
+import { formatBytes } from "@/utils/format";
 
 const library = useLibraryStore();
 const settingsStore = useSettingsStore();
@@ -23,7 +24,6 @@ const progressPercent = computed(() => {
     :class="inTauri ? 'pl-[82px]' : 'pl-4'"
   >
     <div class="flex items-center gap-2.5" data-tauri-drag-region>
-      <!-- 仅在纯浏览器预览模式显示模拟红绿灯，Tauri 原生窗口使用系统自带交通灯 -->
       <div v-if="!inTauri" class="flex items-center gap-[7px]" aria-hidden="true">
         <span class="h-[11px] w-[11px] rounded-full bg-[#D86A5B]"></span>
         <span class="h-[11px] w-[11px] rounded-full bg-[#DFB55B]"></span>
@@ -50,11 +50,19 @@ const progressPercent = computed(() => {
         </span>
         <button
           type="button"
-          class="ml-1 rounded px-1.5 py-0.5 text-[10.5px] text-[var(--ink-secondary)] hover:bg-black/5"
+          class="ml-1 cursor-pointer rounded px-1.5 py-0.5 text-[10.5px] text-[var(--ink-secondary)] hover:bg-black/5"
           @click="library.cancelActiveScan"
         >
           取消
         </button>
+      </div>
+
+      <!-- 累计已释放空间提示 -->
+      <div
+        v-if="library.overview.freedTotalBytes > 0"
+        class="rounded-full border border-[#D8CEB8] bg-[#F7F1E2] px-2.5 py-1 text-[11px] font-semibold text-[#6B5120]"
+      >
+        累计已释放 {{ formatBytes(library.overview.freedTotalBytes) }}
       </div>
 
       <!-- 数据源导入快捷按钮 -->
@@ -70,12 +78,19 @@ const progressPercent = computed(() => {
       </button>
 
       <!-- 图库同步状态胶囊 -->
-      <div
-        class="rounded-full border border-[var(--card-border)] bg-[rgba(252,249,242,0.82)] px-2.5 py-1 text-[11.5px] text-[var(--ink-secondary)]"
+      <button
+        type="button"
+        class="cursor-pointer rounded-full border border-[var(--card-border)] bg-[rgba(252,249,242,0.82)] px-2.5 py-1 text-[11.5px] text-[var(--ink-secondary)] transition hover:bg-[#FFFDF8]"
+        @click="
+          library.overview.totalCount === 0
+            ? settingsStore.openScanSourceModal()
+            : library.setActiveView('albums')
+        "
       >
-        <span v-if="library.isDemoMode">示例图库 · {{ library.overview.totalCount }} 项媒体</span>
+        <span v-if="library.isDemoMode">演示图库 · {{ library.overview.totalCount }} 项媒体</span>
+        <span v-else-if="library.overview.totalCount === 0">未导入照片源 · 点击开始</span>
         <span v-else>已同步 · {{ library.overview.totalCount }} 项媒体</span>
-      </div>
+      </button>
     </div>
   </header>
 </template>

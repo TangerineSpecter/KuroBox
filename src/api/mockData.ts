@@ -8,6 +8,89 @@ import { buildDemoSceneSvgDataUri } from "@/utils/format";
 
 const MB = 1024 * 1024;
 
+export function createEmptyOverview(largeVideoThresholdMb = 300): LibraryOverview {
+  return {
+    hasRealData: false,
+    totalCount: 0,
+    unreviewedTotal: 0,
+    totalBytes: 0,
+    localBytes: 0,
+    cloudBytes: 0,
+    photosCount: 0,
+    photosBytes: 0,
+    videosCount: 0,
+    videosBytes: 0,
+    onThisDayCount: 0,
+    duplicatesCount: 0,
+    duplicatesBytes: 0,
+    similarGroupsCount: 0,
+    utilityCount: 0,
+    utilityBytes: 0,
+    screenshotsCount: 0,
+    screenshotsBytes: 0,
+    recordingsCount: 0,
+    recordingsBytes: 0,
+    livePhotosCount: 0,
+    livePhotosBytes: 0,
+    largeVideosCount: 0,
+    largeVideosBytes: 0,
+    weekBucket: { total: 0, pending: 0 },
+    monthBucket: { total: 0, pending: 0 },
+    yearBucket: { total: 0, pending: 0 },
+    usageItems: [
+      {
+        id: "screenshots",
+        title: "截图",
+        desc: "系统截图",
+        count: 0,
+        sizeBytes: 0,
+        mediaType: "image"
+      },
+      {
+        id: "livephotos",
+        title: "Live Photos",
+        desc: "包含动态片段",
+        count: 0,
+        sizeBytes: 0,
+        mediaType: "image"
+      },
+      {
+        id: "largevideos",
+        title: "大视频",
+        desc: `单项超过 ${largeVideoThresholdMb} MB`,
+        count: 0,
+        sizeBytes: 0,
+        mediaType: "video"
+      }
+    ],
+    formatBreakdown: [
+      { id: "video", label: "MOV / MP4 视频", sizeBytes: 0, count: 0, percent: 0 },
+      { id: "heic", label: "HEIC / HEIF 高效照片", sizeBytes: 0, count: 0, percent: 0 },
+      { id: "png", label: "PNG 截图与无损图片", sizeBytes: 0, count: 0, percent: 0 },
+      { id: "other", label: "JPG / RAW 与其他照片", sizeBytes: 0, count: 0, percent: 0 }
+    ],
+    insights: {
+      spanYears: 0,
+      spanMonths: 0,
+      spanRange: "—",
+      peakYear: 0,
+      peakYearCount: 0,
+      peakMonth: "—",
+      peakMonthCount: 0,
+      peakDay: "—",
+      peakDayCount: 0,
+      avgPerMonth: 0,
+      activeMonths: 0,
+      yearlyDistribution: [],
+      peakYearMonthly: Array.from({ length: 12 }, (_, idx) => ({
+        month: idx + 1,
+        count: 0
+      }))
+    },
+    freedTotalBytes: 0
+  };
+}
+
 function demoAsset(
   id: number,
   filename: string,
@@ -23,6 +106,7 @@ function demoAsset(
   return {
     id,
     sourceType: "demo",
+    sourceRoot: "/Users/demo/Pictures",
     externalId: `/Users/demo/Pictures/${filename}`,
     filename,
     formatExt: ext,
@@ -30,7 +114,9 @@ function demoAsset(
     isCloudOnly: false,
     fileSize: Math.round(sizeMB * MB),
     duration: mediaType === "video" ? 32 : 0,
-    takenAt: Math.floor(new Date("2025-12-31T17:23:00+08:00").getTime() / 1000) - id * 86400,
+    takenAt:
+      Math.floor(new Date("2025-12-31T17:23:00+08:00").getTime() / 1000) -
+      id * 86400,
     width: 4032,
     height: 3024,
     mediaSubtypes: 0,
@@ -55,6 +141,7 @@ export function createDemoOverview(): LibraryOverview {
   return {
     hasRealData: false,
     totalCount: 259,
+    unreviewedTotal: 259,
     totalBytes: Math.round(861 * MB),
     localBytes: Math.round(861 * MB),
     cloudBytes: 0,
@@ -67,6 +154,7 @@ export function createDemoOverview(): LibraryOverview {
     duplicatesBytes: Math.round(11.1 * MB),
     similarGroupsCount: 3,
     utilityCount: 6,
+    utilityBytes: Math.round(15.5 * MB),
     screenshotsCount: 21,
     screenshotsBytes: Math.round(62.6 * MB),
     recordingsCount: 2,
@@ -192,6 +280,7 @@ export function createDemoCategoryMap(): Record<CategoryKey, MediaAssetDto[]> {
 
   return {
     all: swipeDeck,
+    unreviewed: swipeDeck,
     random: swipeDeck.slice(0, 6),
     onthisday: [
       demoAsset(201, "IMG_2023_1216.HEIC", 4.2, "image", "sunset", "2023年往年今日", "#C48A47", "回忆")

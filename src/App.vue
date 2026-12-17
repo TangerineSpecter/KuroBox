@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
+import { isTauriRuntime } from "@/api/tauri";
 import DesktopSidebar from "@/components/layout/DesktopSidebar.vue";
 import DesktopTitlebar from "@/components/layout/DesktopTitlebar.vue";
 import CleanupModal from "@/components/modals/CleanupModal.vue";
@@ -27,7 +28,10 @@ const headerMeta = computed(() => {
     case "analytics":
       return {
         title: "照片库分析",
-        sub: `跨越 ${ov.insights.spanYears} 年 ${ov.insights.spanMonths} 个月 · 累计 ${ov.totalCount} 项记录`
+        sub:
+          ov.totalCount > 0
+            ? `跨越 ${ov.insights.spanYears} 年 ${ov.insights.spanMonths} 个月 · 累计 ${ov.totalCount} 项记录`
+            : "导入照片后自动生成空间分布与拍摄洞察"
       };
     case "smartclean":
       return {
@@ -42,20 +46,27 @@ const headerMeta = computed(() => {
     case "swipe":
       return {
         title: "划一划",
-        sub: "键盘 ← → 切换照片，↑ 标记待删，↓ 移入废纸篓"
+        sub: "键盘 ← → 切换照片，Space 保留标已整理，↑ 标记待删，↓ 移入废纸篓"
       };
     default:
       return {
         title: "整理工作台",
-        sub: `照片与视频共占用 ${formatBytes(ov.totalBytes)} · 视频占比 ${library.videoPercent.toFixed(0)}%（${formatBytes(ov.videosBytes)}）`
+        sub:
+          ov.totalCount > 0
+            ? `照片与视频共占用 ${formatBytes(ov.totalBytes)} · 视频占比 ${library.videoPercent.toFixed(0)}%（${formatBytes(ov.videosBytes)}）`
+            : "欢迎使用黑猫相册 · 请选择本地照片目录或连接系统“照片”图库"
       };
   }
 });
 
 async function handleRefresh() {
   refreshing.value = true;
-  await library.refreshFromBackend();
-  await cleanup.refreshSwipeDeck();
+  if (isTauriRuntime()) {
+    await library.rescanAllSources();
+  } else {
+    await library.refreshFromBackend(false);
+    await cleanup.refreshSwipeDeck();
+  }
   setTimeout(() => {
     refreshing.value = false;
   }, 600);
@@ -90,9 +101,9 @@ onMounted(async () => {
             <button
               type="button"
               class="circle-btn"
-              :class="{ spinning: refreshing }"
-              aria-label="刷新照片库"
-              title="刷新照片库"
+              :class="{ spinning: refreshing || library.scanProgress.isRunning }"
+              aria-label="增量重扫照片库"
+              title="增量重扫全部已导入照片源"
               @click="handleRefresh"
             >
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">

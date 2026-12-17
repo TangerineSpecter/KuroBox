@@ -3,13 +3,28 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useCleanupStore } from "@/stores/cleanup";
 import { useLibraryStore } from "@/stores/library";
 import { useSettingsStore } from "@/stores/settings";
-import { formatBytes, formatDateTime } from "@/utils/format";
+import type { CategoryKey } from "@/types/media";
+import {
+  formatBytes,
+  formatDateTime,
+  formatDuration,
+  formatResolution
+} from "@/utils/format";
 
 const library = useLibraryStore();
 const cleanup = useCleanupStore();
 const settingsStore = useSettingsStore();
 
 const animClass = ref("");
+
+const sliceOptions: Array<{ key: CategoryKey; label: string }> = [
+  { key: "unreviewed", label: "待整理" },
+  { key: "random", label: "随机 10 项" },
+  { key: "week", label: "本周新增" },
+  { key: "screenshots", label: "系统截图" },
+  { key: "videos", label: "视频" },
+  { key: "all", label: "全部" }
+];
 
 const currentAsset = computed(() => cleanup.currentSwipeAsset);
 const isCurrentMarked = computed(() =>
@@ -34,6 +49,11 @@ function handlePrev() {
 function handleNext() {
   if (cleanup.swipeDeck.length <= 1) return;
   runAnimated("anim-left", () => cleanup.swipeNext());
+}
+
+function handleKeepCurrent() {
+  if (!currentAsset.value) return;
+  runAnimated("anim-right", () => cleanup.swipeKeepCurrent());
 }
 
 function handleToggleMark() {
@@ -68,6 +88,9 @@ function onKeyDown(e: KeyboardEvent) {
   } else if (e.key === "ArrowDown") {
     e.preventDefault();
     handleDeleteDirect();
+  } else if (e.key === " ") {
+    e.preventDefault();
+    handleKeepCurrent();
   }
 }
 
@@ -82,13 +105,42 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="flex flex-1 flex-col gap-3">
+    <!-- 切片范围切换条 -->
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="inline-flex flex-wrap rounded-full border border-[var(--card-border)] bg-[var(--card-light)] p-1">
+        <button
+          v-for="opt in sliceOptions"
+          :key="opt.key"
+          type="button"
+          class="cursor-pointer rounded-full px-3 py-1 text-[12px] font-bold transition"
+          :class="
+            cleanup.swipeFilterCategory === opt.key
+              ? 'bg-[var(--card-dark)] text-[var(--ink-on-dark)]'
+              : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+          "
+          @click="cleanup.refreshSwipeDeck(opt.key)"
+        >
+          {{ opt.label }}
+        </button>
+      </div>
+
+      <button
+        v-if="currentAsset && currentAsset.sourceType === 'local'"
+        type="button"
+        class="cursor-pointer rounded-full border border-[var(--card-border)] bg-[var(--card-light)] px-3 py-1 text-[12px] font-semibold text-[var(--accent-blue)] hover:bg-[#F7F2E6]"
+        @click="library.revealAssetInFinder(currentAsset)"
+      >
+        在访达中显示
+      </button>
+    </div>
+
     <!-- Dark Gallery Photo Stage -->
     <div
       class="relative flex flex-col gap-2.5 overflow-hidden rounded-[20px] bg-[#181714] px-4 pt-3.5 pb-3.5 text-[var(--ink-on-dark)] shadow-[0_10px_26px_rgba(24,22,18,0.16)]"
     >
       <div class="flex items-center justify-between text-[12px] text-[var(--ink-on-dark-muted)]">
         <span class="truncate font-medium">
-          {{ currentAsset ? currentAsset.filename : "全部整理完成" }}
+          {{ currentAsset ? currentAsset.filename : "当前筛选已整理完毕" }}
         </span>
         <span class="rounded-full bg-[rgba(255,250,238,0.1)] px-2.5 py-0.5 font-semibold text-[var(--ink-on-dark)]">
           {{
@@ -99,7 +151,7 @@ onBeforeUnmount(() => {
         </span>
       </div>
 
-      <div class="relative flex h-[280px] items-center justify-center">
+      <div class="relative flex h-[272px] items-center justify-center">
         <button
           type="button"
           class="swipe-nav-arrow left-1"
@@ -129,9 +181,19 @@ onBeforeUnmount(() => {
             class="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#24221D] text-[#EAE3D2]"
           >
             <div class="text-[32px]">🐾</div>
-            <div class="text-[15px] font-bold">照片已经全部划完啦</div>
-            <div class="text-[12px] text-[#9D978B]">
-              可导入新目录或在偏好设置中恢复示例数据
+            <div class="text-[15px] font-bold">
+              {{ library.overview.totalCount === 0 ? "尚未导入任何照片" : "这一批照片已经划完啦" }}
+            </div>
+            <button
+              v-if="library.overview.totalCount === 0"
+              type="button"
+              class="mt-1 cursor-pointer rounded-full bg-[var(--accent-red)] px-4 py-1.5 text-[12px] font-bold text-white"
+              @click="settingsStore.openScanSourceModal"
+            >
+              导入照片源
+            </button>
+            <div v-else class="text-[12px] text-[#9D978B]">
+              可切换上方切片分类或导入更多本地文件夹
             </div>
           </div>
         </div>
@@ -150,7 +212,14 @@ onBeforeUnmount(() => {
 
       <div class="text-center text-[12.5px] text-[#D7D1C5]">
         <template v-if="currentAsset">
-          {{ formatDateTime(currentAsset.takenAt) }} · {{ formatBytes(currentAsset.fileSize) }}
+          {{ formatDateTime(currentAsset.takenAt) }} ·
+          <template v-if="formatResolution(currentAsset.width, currentAsset.height)">
+            {{ formatResolution(currentAsset.width, currentAsset.height) }} ·
+          </template>
+          <template v-if="currentAsset.duration > 0">
+            {{ formatDuration(currentAsset.duration) }} ·
+          </template>
+          {{ formatBytes(currentAsset.fileSize) }}
           <span v-if="currentAsset.isCloudOnly" class="ml-1.5 text-[var(--accent-gold)]">
             · iCloud 云端
           </span>
@@ -162,6 +231,10 @@ onBeforeUnmount(() => {
         <button type="button" class="swipe-key-btn" @click="handlePrev">
           <span class="keycap">←</span>
           <span>上一张</span>
+        </button>
+        <button type="button" class="swipe-key-btn" @click="handleKeepCurrent">
+          <span class="keycap">Space</span>
+          <span>保留并标已整理</span>
         </button>
         <button
           type="button"
@@ -289,7 +362,7 @@ onBeforeUnmount(() => {
 .swipe-photo-frame {
   width: 420px;
   max-width: calc(100% - 104px);
-  height: 266px;
+  height: 256px;
   border-radius: 16px;
   overflow: hidden;
   position: relative;

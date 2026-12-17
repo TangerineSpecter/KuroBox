@@ -27,6 +27,19 @@ export function formatDateTime(unixSec: number): string {
   return `${y}年${m}月${day}日 · ${hh}:${mm}`;
 }
 
+export function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "";
+  const total = Math.round(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+export function formatResolution(width: number, height: number): string {
+  if (!width || !height) return "";
+  return `${width}×${height}`;
+}
+
 export function photoKitStatusText(code: number): string {
   switch (code) {
     case 0:

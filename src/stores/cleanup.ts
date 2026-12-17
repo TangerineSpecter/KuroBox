@@ -8,7 +8,8 @@ export const CATEGORY_META: Record<
   CategoryKey,
   { title: string; subtitle: string }
 > = {
-  random: { title: "随机整理", subtitle: "每次抽取最多 10 项快速筛选" },
+  random: { title: "随机整理", subtitle: "每次抽取最多 10 项未整理媒体快速筛选" },
+  unreviewed: { title: "待整理媒体", subtitle: "尚未标记保留或清理的照片与视频" },
   onthisday: { title: "往年今日", subtitle: "回顾历年今日拍摄的照片" },
   week: { title: "本周新增", subtitle: "整理本周新拍摄或保存的媒体" },
   month: { title: "本月新增", subtitle: "整理本月尚未归档的媒体" },
@@ -17,7 +18,7 @@ export const CATEGORY_META: Record<
   videos: { title: "视频整理", subtitle: "按体积排行快速清理冗余视频" },
   screenshots: { title: "截图整理", subtitle: "系统截图 · 建议定期清理" },
   recordings: { title: "屏幕录制", subtitle: "系统录屏文件通常占用较大空间" },
-  livephotos: { title: "Live Photos", subtitle: "包含动态片段的实况照片" },
+  livephotos: { title: "Live Photos", subtitle: "包含动态片段的实况照片，支持转静态图瘦身" },
   largevideos: { title: "大视频", subtitle: "单项超过阈值的超清视频" },
   utility: { title: "废片与低价值内容", subtitle: "过期凭证、二维码与失焦模糊项" },
   all: { title: "全部照片与视频", subtitle: "当前索引的全部媒体" }
@@ -26,17 +27,25 @@ export const CATEGORY_META: Record<
 export const useCleanupStore = defineStore("cleanup", () => {
   const modalOpen = ref(false);
   const currentCategory = ref<CategoryKey>("random");
+  const customModalTitle = ref<string | null>(null);
+  const customModalSubtitle = ref<string | null>(null);
+  const currentSourceRoot = ref<string | undefined>(undefined);
   const modalItems = ref<MediaAssetDto[]>([]);
   const modalLoading = ref(false);
   const selectedIds = ref<Set<number>>(new Set());
 
   // 划一划（Swipe Triage）状态
+  const swipeFilterCategory = ref<CategoryKey>("unreviewed");
   const swipeDeck = ref<MediaAssetDto[]>([]);
   const swipeIndex = ref(0);
   const swipeMarkedIds = ref<number[]>([]);
 
   const selectedItems = computed(() =>
     modalItems.value.filter((i) => selectedIds.value.has(i.id))
+  );
+
+  const unselectedItems = computed(() =>
+    modalItems.value.filter((i) => !selectedIds.value.has(i.id))
   );
 
   const selectedLocalBytes = computed(() =>
@@ -57,7 +66,10 @@ export const useCleanupStore = defineStore("cleanup", () => {
 
   const currentSwipeAsset = computed<MediaAssetDto | null>(() => {
     if (swipeDeck.value.length === 0) return null;
-    const clamped = Math.max(0, Math.min(swipeIndex.value, swipeDeck.value.length - 1));
+    const clamped = Math.max(
+      0,
+      Math.min(swipeIndex.value, swipeDeck.value.length - 1)
+    );
     return swipeDeck.value[clamped] || null;
   });
 
@@ -69,14 +81,23 @@ export const useCleanupStore = defineStore("cleanup", () => {
     markedSwipeAssets.value.reduce((acc, p) => acc + p.fileSize, 0)
   );
 
-  async function openCategoryModal(category: CategoryKey) {
+  async function openCategoryModal(
+    category: CategoryKey,
+    options?: { sourceRoot?: string; title?: string; subtitle?: string }
+  ) {
     const library = useLibraryStore();
     currentCategory.value = category;
+    currentSourceRoot.value = options?.sourceRoot;
+    customModalTitle.value = options?.title ?? null;
+    customModalSubtitle.value = options?.subtitle ?? null;
     selectedIds.value = new Set();
     modalOpen.value = true;
     modalLoading.value = true;
     try {
-      modalItems.value = await library.loadCategoryAssets(category);
+      modalItems.value = await library.loadCategoryAssets(
+        category,
+        options?.sourceRoot
+      );
     } finally {
       modalLoading.value = false;
     }
@@ -85,6 +106,9 @@ export const useCleanupStore = defineStore("cleanup", () => {
   function closeModal() {
     modalOpen.value = false;
     selectedIds.value = new Set();
+    customModalTitle.value = null;
+    customModalSubtitle.value = null;
+    currentSourceRoot.value = undefined;
   }
 
   function toggleItemSelection(id: number) {
@@ -120,10 +144,37 @@ export const useCleanupStore = defineStore("cleanup", () => {
     closeModal();
   }
 
-  async function refreshSwipeDeck() {
+  async function markUnselectedAsReviewed() {
     const library = useLibraryStore();
-    const list = await library.loadCategoryAssets("all");
-    swipeDeck.value = list.slice(0, 80);
+    const toKeep = unselectedItems.value;
+    if (toKeep.length === 0) return;
+    await library.markAssetsReviewed(
+      toKeep.map((i) => i.id),
+      true
+    );
+    library.showToast(`已将未选中的 ${toKeep.length} 项标记为「已整理保留」`);
+    closeModal();
+  }
+
+  async function slimSelectedLivePhotos() {
+    const library = useLibraryStore();
+    const targets = selectedItems.value;
+    if (targets.length === 0) return;
+    await library.slimLivePhotos(targets);
+    modalItems.value = await library.loadCategoryAssets(
+      currentCategory.value,
+      currentSourceRoot.value
+    );
+    selectedIds.value = new Set();
+  }
+
+  async function refreshSwipeDeck(category?: CategoryKey) {
+    const library = useLibraryStore();
+    if (category) {
+      swipeFilterCategory.value = category;
+    }
+    const list = await library.loadCategoryAssets(swipeFilterCategory.value);
+    swipeDeck.value = list.slice(0, 100);
     swipeIndex.value = 0;
     swipeMarkedIds.value = [];
   }
@@ -142,6 +193,23 @@ export const useCleanupStore = defineStore("cleanup", () => {
   function swipeJumpTo(id: number) {
     const idx = swipeDeck.value.findIndex((p) => p.id === id);
     if (idx >= 0) swipeIndex.value = idx;
+  }
+
+  async function swipeKeepCurrent() {
+    const cur = currentSwipeAsset.value;
+    if (!cur) return;
+    const library = useLibraryStore();
+    await library.markAssetsReviewed([cur.id], true);
+    swipeMarkedIds.value = swipeMarkedIds.value.filter((id) => id !== cur.id);
+    if (swipeFilterCategory.value === "unreviewed") {
+      swipeDeck.value = swipeDeck.value.filter((p) => p.id !== cur.id);
+      if (swipeIndex.value >= swipeDeck.value.length) {
+        swipeIndex.value = Math.max(0, swipeDeck.value.length - 1);
+      }
+    } else {
+      swipeNext();
+    }
+    library.showToast(`已保留并标记已整理：${cur.filename}`);
   }
 
   function swipeToggleMarkCurrent() {
@@ -201,13 +269,18 @@ export const useCleanupStore = defineStore("cleanup", () => {
   return {
     modalOpen,
     currentCategory,
+    customModalTitle,
+    customModalSubtitle,
+    currentSourceRoot,
     modalItems,
     modalLoading,
     selectedIds,
     selectedItems,
+    unselectedItems,
     selectedLocalBytes,
     selectedCloudBytes,
     selectedTotalBytes,
+    swipeFilterCategory,
     swipeDeck,
     swipeIndex,
     swipeMarkedIds,
@@ -219,10 +292,13 @@ export const useCleanupStore = defineStore("cleanup", () => {
     toggleItemSelection,
     toggleSelectAll,
     confirmModalCleanup,
+    markUnselectedAsReviewed,
+    slimSelectedLivePhotos,
     refreshSwipeDeck,
     swipePrev,
     swipeNext,
     swipeJumpTo,
+    swipeKeepCurrent,
     swipeToggleMarkCurrent,
     swipeUnmark,
     swipeClearMarked,

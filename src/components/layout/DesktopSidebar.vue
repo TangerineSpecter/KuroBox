@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import { useCleanupStore } from "@/stores/cleanup";
 import { useLibraryStore } from "@/stores/library";
 import { useSettingsStore } from "@/stores/settings";
@@ -10,6 +11,10 @@ const cleanup = useCleanupStore();
 const settingsStore = useSettingsStore();
 
 const appVersion = __APP_VERSION__;
+
+const totalAlbumsBadge = computed(
+  () => 6 + library.scanSources.length + library.photoKitAlbums.length
+);
 
 function selectView(view: DesktopViewKey) {
   library.setActiveView(view);
@@ -122,7 +127,7 @@ function openQuickCategory(cat: CategoryKey) {
           </svg>
           <span>我的相册</span>
         </span>
-        <span class="desk-badge">{{ Math.max(6, library.scanSources.length + 6) }}</span>
+        <span class="desk-badge">{{ totalAlbumsBadge }}</span>
       </button>
 
       <button
