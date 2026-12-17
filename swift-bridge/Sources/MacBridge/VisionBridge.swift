@@ -15,6 +15,7 @@ public func mac_analyze_image_vision(
     _ imageLen: Int,
     _ runOcr: Bool,
     _ tagsOnly: Bool,
+    _ classify: Bool,
     _ outResult: UnsafeMutablePointer<VisionAnalysisResult>?
 ) -> Int32 {
     guard let imageBytes, imageLen > 0, let outResult else {
@@ -33,7 +34,7 @@ public func mac_analyze_image_vision(
     )
 
     return autoreleasepool {
-        analyzeImage(imageBytes, imageLen, runOcr, tagsOnly, outResult)
+        analyzeImage(imageBytes, imageLen, runOcr, tagsOnly, classify, outResult)
     }
 }
 
@@ -42,6 +43,7 @@ private func analyzeImage(
     _ imageLen: Int,
     _ runOcr: Bool,
     _ tagsOnly: Bool,
+    _ classify: Bool,
     _ outResult: UnsafeMutablePointer<VisionAnalysisResult>
 ) -> Int32 {
     let data = Data(bytes: imageBytes, count: imageLen)
@@ -51,7 +53,7 @@ private func analyzeImage(
     let classifyRequest = VNClassifyImageRequest()
     let barcodeRequest = VNDetectBarcodesRequest()
 
-    var requests: [VNRequest] = [classifyRequest]
+    var requests: [VNRequest] = classify ? [classifyRequest] : []
     if !tagsOnly { requests += [featureRequest, barcodeRequest] }
     var aestheticsRequestAny: Any?
 

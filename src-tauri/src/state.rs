@@ -41,6 +41,7 @@ impl Default for ScanProgress {
 pub struct AppState {
     pub db: Database,
     pub thumb_cache_dir: PathBuf,
+    pub model_dir: PathBuf,
     pub scan_progress: Arc<Mutex<ScanProgress>>,
     pub scan_cancel: Arc<AtomicBool>,
 }
@@ -51,6 +52,7 @@ impl AppState {
         ensure_thumb_cache_version(&thumb_cache_dir);
         Self {
             db,
+            model_dir: thumb_cache_dir.with_file_name("siglip2"),
             thumb_cache_dir,
             scan_progress: Arc::new(Mutex::new(ScanProgress::default())),
             scan_cancel: Arc::new(AtomicBool::new(false)),

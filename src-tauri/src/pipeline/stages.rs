@@ -237,7 +237,8 @@ pub fn run_all_stages(
 
     // 3B. 开启 Vision AI 时执行 NPU 复合推理（FeaturePrint + 美学 + isUtility + 分类 + 二维码 + 按需 OCR）
     if enable_vision_ai {
-        let missing = state.db.missing_classifications()?;
+        let enhanced = crate::engine::semantic::enabled(state);
+        let missing = state.db.missing_classifications(enhanced)?;
         // 保留原有的每轮 600 项复合分析预算，其余图片只补标签和 OCR。
         let mut full_budget = 600;
         let need_vision: Vec<_> = refreshed_assets
@@ -248,7 +249,9 @@ pub fn run_all_stages(
                     full_budget -= 1;
                     Some((a, false))
                 } else {
-                    missing.contains(&a.id).then_some((a, true))
+                    let needs_ocr = a.media_subtypes & SUBTYPE_SCREENSHOT != 0
+                        || (1..600).contains(&a.width.max(a.height));
+                    (missing.contains(&a.id) && (!enhanced || needs_ocr)).then_some((a, true))
                 }
             })
             .collect();
@@ -272,13 +275,15 @@ pub fn run_all_stages(
             ) {
                 let is_screenshot = (asset.media_subtypes & SUBTYPE_SCREENSHOT) != 0;
                 let small = (1..600).contains(&asset.width.max(asset.height));
-                let analysis = swift_bridge::analyze_image_vision(&bytes, is_screenshot || small, tags_only);
+                let analysis = swift_bridge::analyze_image_vision(
+                    &bytes, is_screenshot || small, tags_only, !enhanced,
+                );
                 if tags_only {
                     if let Ok(vision) = &analysis {
-                        state.db.save_classification(asset.id, vision)?;
+                        state.db.save_classification(asset.id, vision, !enhanced)?;
                     }
                 } else if let Ok(vision) = analysis {
-                    let labels_json = serde_json::to_string(&vision.labels).ok();
+                    let labels_json = if enhanced { None } else { serde_json::to_string(&vision.labels).ok() };
                     let util_class = classify_utility(&UtilitySignals {
                         media_type: &asset.media_type,
                         duration: asset.duration,
@@ -325,7 +330,7 @@ pub fn run_all_stages(
                         Some(vision.aesthetic_score),
                         vision.has_barcode,
                         labels_json.as_deref(),
-                        vision.ocr_text.as_deref(),
+                        if is_screenshot || small { Some(vision.ocr_text.as_deref().unwrap_or("")) } else { None },
                         vec_slice,
                         true,
                     );

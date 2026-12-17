@@ -147,6 +147,7 @@ extern "C" {
         image_len: usize,
         run_ocr: bool,
         tags_only: bool,
+        classify: bool,
         out_result: *mut VisionAnalysisResultRaw,
     ) -> i32;
 
@@ -425,7 +426,7 @@ pub fn delete_photokit_assets(_local_ids: &[String]) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn analyze_image_vision(image_bytes: &[u8], run_ocr: bool, tags_only: bool) -> Result<VisionAnalysis, String> {
+pub fn analyze_image_vision(image_bytes: &[u8], run_ocr: bool, tags_only: bool, classify: bool) -> Result<VisionAnalysis, String> {
     let mut raw = VisionAnalysisResultRaw {
         aesthetic_score: 0.0,
         is_utility: false,
@@ -438,7 +439,7 @@ pub fn analyze_image_vision(image_bytes: &[u8], run_ocr: bool, tags_only: bool) 
     };
 
     let rc = unsafe {
-        mac_analyze_image_vision(image_bytes.as_ptr(), image_bytes.len(), run_ocr, tags_only, &mut raw)
+        mac_analyze_image_vision(image_bytes.as_ptr(), image_bytes.len(), run_ocr, tags_only, classify, &mut raw)
     };
     if rc != 0 {
         unsafe { mac_free_vision_result(&mut raw) };
@@ -479,7 +480,7 @@ pub fn analyze_image_vision(image_bytes: &[u8], run_ocr: bool, tags_only: bool) 
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn analyze_image_vision(_image_bytes: &[u8], _run_ocr: bool, _tags_only: bool) -> Result<VisionAnalysis, String> {
+pub fn analyze_image_vision(_image_bytes: &[u8], _run_ocr: bool, _tags_only: bool, _classify: bool) -> Result<VisionAnalysis, String> {
     Err("Vision bridge is only available on macOS".into())
 }
 

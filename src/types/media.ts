@@ -1,3 +1,5 @@
+import presets from "./siglip.json";
+
 export type DesktopViewKey =
   | "workspace"
   | "analytics"
@@ -23,13 +25,24 @@ export type CategoryKey =
 
 export type SimilarityLevel = "strict" | "standard" | "loose";
 
-export const contentTagLabels = {
+export const basicTagLabels = {
   cat: "猫咪", dog: "狗狗", people: "人物", scenery: "风景", food: "美食", building: "建筑",
   game: "游戏", illustration: "插画", meme: "疑似表情包", shopping: "电商",
   chat: "聊天", payment: "支付", document: "文档", camera: "相机拍摄", phone: "手机拍摄", raw: "RAW"
 } as const;
 
-export type ContentTag = keyof typeof contentTagLabels;
+export type ContentTag = keyof typeof basicTagLabels | keyof typeof presets;
+export const contentTagLabels: Record<ContentTag, string> = {
+  ...basicTagLabels,
+  ...Object.fromEntries(Object.entries(presets).map(([key, [label]]) => [key, label]))
+} as Record<ContentTag, string>;
+
+export interface SemanticStatus {
+  enabled: boolean;
+  installed: boolean;
+  count: number;
+  total: number;
+}
 
 export interface MediaAssetDto {
   contentTags?: ContentTag[];

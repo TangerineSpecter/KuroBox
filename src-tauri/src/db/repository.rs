@@ -218,6 +218,8 @@ pub struct CleanupLogDto {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetQueryFilter {
+    #[serde(skip)]
+    pub semantic_ids: Option<Vec<i64>>,
     pub content_tags: Option<Vec<String>>,
     pub category: Option<String>,
     pub source_root: Option<String>,
@@ -1428,6 +1430,11 @@ impl Database {
             bind_values.push(Value::Text(serde_json::to_string(tags).map_err(|e| e.to_string())?));
             conditions.push("a.id IN (SELECT asset_id FROM asset_tags WHERE tag IN
                 (SELECT value FROM json_each(?1)))".into());
+        }
+
+        if let Some(ids) = &filter.semantic_ids {
+            bind_values.push(Value::Text(serde_json::to_string(ids).map_err(|e| e.to_string())?));
+            conditions.push(format!("a.id IN (SELECT value FROM json_each(?{})) AND a.id IN (SELECT asset_id FROM semantic_vectors)", bind_values.len()));
         }
 
         if let Some(cat) = filter.category.as_deref() {

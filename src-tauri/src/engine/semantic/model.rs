@@ -1,0 +1,216 @@
+use super::{progress, DIM, MODEL};
+use crate::state::AppState;
+use sha2::{Digest, Sha256};
+use std::{fs, path::Path, process::Command, sync::atomic::Ordering, time::Duration};
+use tauri::AppHandle;
+
+const FILES: &[(&str, u64, &str)] = &[
+    (
+        "Manifest.json",
+        617,
+        "21aa4b29e7069137a501106362e914b1e09ae1cd6bc7994f855dd3d94284a6ce",
+    ),
+    (
+        "Data/com.apple.CoreML/model.mlmodel",
+        150932,
+        "e3e81fff125a6736b0c1cec6ef4005101d926ad5d370b82c0d9c0d43f1762a03",
+    ),
+    (
+        "Data/com.apple.CoreML/weights/weight.bin",
+        92668288,
+        "5d38b41405771896d180cd6382a924c6a928ff23de369b734891c534cfe6403e",
+    ),
+];
+
+pub fn installed(path: &Path) -> bool {
+    FILES
+        .iter()
+        .all(|(file, size, _)| fs::metadata(path.join(file)).is_ok_and(|m| m.len() == *size))
+}
+
+fn verify(path: &Path, sha: &str) -> bool {
+    let Ok(mut input) = fs::File::open(path) else {
+        return false;
+    };
+    let mut digest = Sha256::new();
+    std::io::copy(&mut input, &mut digest).is_ok() && format!("{:x}", digest.finalize()) == sha
+}
+
+pub fn import(state: &AppState, directory: &Path) -> Result<(), String> {
+    let source = directory.join("SigLIPImage.mlpackage");
+    let target = state.model_dir.join("SigLIPImage.mlpackage");
+    for &(file, size, sha) in FILES {
+        let from = source.join(file);
+        if !fs::metadata(&from).is_ok_and(|m| m.is_file() && m.len() == size) || !verify(&from, sha)
+        {
+            return Err(
+                "请选中包含匹配版本 SigLIPImage.mlpackage 的文件夹，模型文件必须完整".into(),
+            );
+        }
+    }
+    for &(file, _, sha) in FILES {
+        let path = target.join(file);
+        if verify(&path, sha) {
+            continue;
+        }
+        fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+        let part = path.with_extension("part");
+        fs::copy(source.join(file), &part).map_err(|e| e.to_string())?;
+        if !verify(&part, sha) {
+            return Err("导入文件校验失败".into());
+        }
+        fs::rename(part, path).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub fn prepare(state: &AppState, app: Option<&AppHandle>, download: bool) -> Result<(), String> {
+    let target = state.model_dir.join("SigLIPImage.mlpackage");
+    let total = FILES.iter().map(|f| f.1).sum::<u64>();
+    let mut done = 0;
+    if download {
+        fs::create_dir_all(&state.model_dir).map_err(|e| e.to_string())?;
+        fs::write(
+            state.model_dir.join("LICENSE"),
+            include_bytes!("../../../resources/SigLIP-LICENSE"),
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            state.model_dir.join("NOTICE"),
+            include_bytes!("../../../resources/SigLIP-NOTICE"),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    for &(file, size, sha) in FILES {
+        if state.scan_cancel.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let path = target.join(file);
+        if verify(&path, sha) {
+            done += size;
+            continue;
+        }
+        if !download {
+            return Err("模型缺失或损坏，请在偏好设置中重新下载".into());
+        }
+        if !cfg!(target_os = "macos") {
+            return Err("仅支持 macOS".into());
+        }
+        fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+        let part = path.with_extension("part");
+        let url=format!("https://huggingface.co/Crjstobal/siglip2-base-patch16-256-coreml/resolve/{MODEL}/SigLIPImage.mlpackage/{file}");
+        let mut child = Command::new("/usr/bin/curl")
+            .args([
+                "-q",
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--connect-timeout",
+                "20",
+                "--max-time",
+                "600",
+                "--retry",
+                "2",
+                "--retry-all-errors",
+                "--max-filesize",
+                &size.to_string(),
+                "-o",
+            ])
+            .arg(&part)
+            .arg(url)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let status = loop {
+            if state.scan_cancel.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = fs::remove_file(&part);
+                return Ok(());
+            }
+            if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
+                break s;
+            }
+            progress(
+                state,
+                app,
+                "下载 SigLIP 2",
+                (done + fs::metadata(&part).map(|m| m.len()).unwrap_or(0)) as usize,
+                total as usize,
+            );
+            std::thread::sleep(Duration::from_millis(250));
+        };
+        if !status.success() || !verify(&part, sha) {
+            let _ = fs::remove_file(&part);
+            return Err("SigLIP 2 下载或校验失败，请检查网络后重试".into());
+        }
+        fs::rename(part, path).map_err(|e| e.to_string())?;
+        done += size;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+mod native {
+    use super::*;
+    use std::ffi::{c_char, c_void, CString};
+    extern "C" {
+        fn kuro_siglip_open(path: *const c_char) -> *mut c_void;
+        fn kuro_siglip_close(handle: *mut c_void);
+        fn kuro_siglip_encode(
+            handle: *mut c_void,
+            bytes: *const u8,
+            len: usize,
+            out: *mut f32,
+        ) -> bool;
+    }
+    pub struct Encoder(*mut c_void);
+    impl Encoder {
+        pub fn open(dir: &Path) -> Result<Self, String> {
+            let path = CString::new(
+                dir.join("SigLIPImage.mlpackage")
+                    .as_os_str()
+                    .as_encoded_bytes(),
+            )
+            .map_err(|e| e.to_string())?;
+            let p = unsafe { kuro_siglip_open(path.as_ptr()) };
+            if p.is_null() {
+                return Err("Core ML 无法加载 SigLIP 2，请检查系统兼容性或重新安装模型".into());
+            }
+            Ok(Self(p))
+        }
+        pub fn encode(&self, bytes: &[u8]) -> Option<[f32; DIM]> {
+            let mut out = [0.; DIM];
+            if !unsafe { kuro_siglip_encode(self.0, bytes.as_ptr(), bytes.len(), out.as_mut_ptr()) }
+            {
+                return None;
+            }
+            let norm = out.iter().map(|v| v * v).sum::<f32>().sqrt();
+            if !norm.is_finite() || norm < 0.001 {
+                return None;
+            }
+            out.iter_mut().for_each(|x| *x /= norm);
+            Some(out)
+        }
+    }
+    impl Drop for Encoder {
+        fn drop(&mut self) {
+            unsafe { kuro_siglip_close(self.0) }
+        }
+    }
+}
+#[cfg(target_os = "macos")]
+pub use native::Encoder;
+
+#[cfg(not(target_os = "macos"))]
+pub struct Encoder;
+#[cfg(not(target_os = "macos"))]
+impl Encoder {
+    pub fn open(_: &Path) -> Result<Self, String> {
+        Err("仅支持 macOS".into())
+    }
+    pub fn encode(&self, _: &[u8]) -> Option<[f32; DIM]> {
+        None
+    }
+}

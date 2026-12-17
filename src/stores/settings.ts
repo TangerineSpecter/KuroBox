@@ -1,5 +1,7 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
+import { isTauriRuntime, pickLocalDirectory, tauriInvoke } from "@/api/tauri";
+import type { SemanticStatus } from "@/types/media";
 import {
   fetchAppSettings,
   fetchSystemCapabilities,
@@ -33,11 +35,36 @@ export const useSettingsStore = defineStore("settings", () => {
   const settingsModalOpen = ref(false);
   const scanSourceModalOpen = ref(false);
 
+  const semantic = ref<SemanticStatus>({ enabled: false, installed: false, count: 0, total: 0 });
+  const semanticBusy = ref(false);
+  const semanticError = ref("");
+
+  async function refreshSemantic() {
+    if (isTauriRuntime()) semantic.value = await tauriInvoke<SemanticStatus>("semantic_status");
+  }
+
+  async function manageSemantic(action: "enable" | "disable" | "remove" | "import") {
+    if (semanticBusy.value) return;
+    semanticBusy.value = true;
+    semanticError.value = "";
+    try {
+      const directory = action === "import" ? await pickLocalDirectory("选择包含 SigLIPImage.mlpackage 的文件夹") : null;
+      if (action === "import" && !directory) return;
+      await tauriInvoke("manage_semantic", { action, directory });
+    } catch (error) {
+      semanticError.value = String(error);
+    } finally {
+      semanticBusy.value = false;
+      await refreshSemantic();
+    }
+  }
+
   async function refreshCapabilities() {
     try {
       const [caps, cacheStats] = await Promise.all([
         fetchSystemCapabilities(),
-        fetchThumbCacheStats()
+        fetchThumbCacheStats(),
+        refreshSemantic()
       ]);
       capabilities.value = caps;
       thumbCacheStats.value = cacheStats;
@@ -104,6 +131,7 @@ export const useSettingsStore = defineStore("settings", () => {
 
   return {
     settings,
+    semantic, semanticBusy, semanticError, manageSemantic,
     capabilities,
     thumbCacheStats,
     settingsModalOpen,

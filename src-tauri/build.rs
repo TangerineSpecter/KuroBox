@@ -86,6 +86,7 @@ fn build_and_link_swift_bridge() {
         "CoreGraphics",
         "ImageIO",
         "CoreImage",
+        "CoreML",
         "Vision",
         "Photos",
         "AVFoundation",

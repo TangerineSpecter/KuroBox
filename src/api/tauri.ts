@@ -30,14 +30,14 @@ export async function tauriListen<T>(
   return listen<T>(event, (ev) => handler(ev.payload));
 }
 
-export async function pickLocalDirectory(): Promise<string | null> {
+export async function pickLocalDirectory(title = "选择要扫描清理的本地照片文件夹"): Promise<string | null> {
   if (!isTauriRuntime()) {
     return null;
   }
   const selected = await open({
     directory: true,
     multiple: false,
-    title: "选择要扫描清理的本地照片文件夹"
+    title
   });
   if (typeof selected === "string") {
     return selected;

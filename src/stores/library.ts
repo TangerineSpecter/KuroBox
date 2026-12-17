@@ -31,6 +31,7 @@ import {
 } from "@/api/mockData";
 import { isTauriRuntime, pickLocalDirectory, tauriListen } from "@/api/tauri";
 import { useCleanupStore } from "@/stores/cleanup";
+import { basicTagLabels } from "@/types/media";
 import { useSettingsStore } from "@/stores/settings";
 import type {
   AssetGroupDto,
@@ -184,6 +185,16 @@ export const useLibraryStore = defineStore("library", () => {
 
     await tauriListen<ScanProgress>("kurobox://scan-completed", async (payload) => {
       scanProgress.value = payload;
+      if (payload.sourceName === "SigLIP 2") {
+        await refreshFromBackend(true);
+        const cleanup = useCleanupStore();
+        const semantic = useSettingsStore().semantic;
+        const tags = semantic.enabled || semantic.count ? cleanup.swipeTags
+          : cleanup.swipeTags.filter((tag) => tag in basicTagLabels);
+        await cleanup.refreshSwipeDeck(cleanup.swipeFilterCategory, tags);
+        showToast(payload.lastError || payload.stageLabel);
+        return;
+      }
       if (payload.lastError) {
         showToast(`扫描中断：${payload.lastError}`);
       } else {

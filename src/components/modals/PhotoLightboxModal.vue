@@ -338,7 +338,9 @@ onBeforeUnmount(() => {
           <span class="text-[11px] text-[#9B9384]">
             {{
               lightbox.entries.length > 1
-                ? "← → 切换候选 · Space 保留/待删 · Z 放大细节 · Esc 关闭"
+                ? lightbox.canToggleSelect
+                  ? "← → 切换候选 · Space 保留/待删 · Z 放大细节 · Esc 关闭"
+                  : "← → 切换照片 · Z 放大细节 · Esc 关闭"
                 : "Z 放大细节 · Esc 关闭"
             }}
           </span>

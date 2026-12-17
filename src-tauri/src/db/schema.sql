@@ -111,3 +111,23 @@ BEGIN
     DELETE FROM asset_tags WHERE asset_id = NEW.id;
     DELETE FROM asset_analysis WHERE asset_id = NEW.id;
 END;
+
+-- SigLIP 向量与 Vision FeaturePrint 使用不同的向量空间。
+CREATE TABLE IF NOT EXISTS semantic_vectors (
+    asset_id INTEGER PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+    model TEXT NOT NULL,
+    embedding BLOB NOT NULL CHECK(length(embedding) = 1536),
+    prompts TEXT NOT NULL,
+    tags TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS invalidate_semantic_photo
+AFTER UPDATE OF file_size, mtime, deleted_at ON assets
+WHEN OLD.file_size <> NEW.file_size OR OLD.mtime <> NEW.mtime OR NEW.deleted_at IS NOT NULL
+BEGIN
+    DELETE FROM semantic_vectors WHERE asset_id = NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS invalidate_semantic_snapshot
+AFTER DELETE ON semantic_vectors
+BEGIN
+    DELETE FROM app_settings WHERE key='siglip_snapshot';
+END;

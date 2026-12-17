@@ -46,7 +46,9 @@ const progressPercent = computed(() => {
         <span class="inline-block h-2 w-2 animate-pulse rounded-full bg-[var(--accent-red)]"></span>
         <span>{{ library.scanProgress.stageLabel }}</span>
         <span v-if="library.scanProgress.total > 0" class="serif-num text-[11px]">
-          {{ library.scanProgress.processed }}/{{ library.scanProgress.total }} ({{ progressPercent }}%)
+          <template v-if="library.scanProgress.stageLabel === '下载 SigLIP 2'">{{ formatBytes(library.scanProgress.processed) }} / {{ formatBytes(library.scanProgress.total) }}</template>
+          <template v-else>{{ library.scanProgress.processed }}/{{ library.scanProgress.total }}</template>
+          ({{ progressPercent }}%)
         </span>
         <button
           type="button"

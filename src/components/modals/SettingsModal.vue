@@ -13,6 +13,8 @@ const cleanup = useCleanupStore();
 
 const inTauri = isTauriRuntime();
 const reclusterBusy = ref(false);
+const confirmRemove = ref(false);
+const SIGLIP_DOWNLOAD_URL = "https://huggingface.co/Crjstobal/siglip2-base-patch16-256-coreml/tree/29d54f0126e84c6dd21cd20126fdd0e5e6c226dc/SigLIPImage.mlpackage";
 const GITHUB_REPO_URL = "https://github.com/TangerineSpecter/KuroBox";
 
 const thresholds = [100, 300, 500, 1024];
@@ -58,9 +60,9 @@ async function handleResetIndex() {
   settingsStore.closeSettings();
 }
 
-async function handleOpenGitHub() {
+async function openLink(url: string) {
   try {
-    await openExternalUrl(GITHUB_REPO_URL);
+    await openExternalUrl(url);
   } catch (err) {
     library.showToast(`无法打开浏览器：${String(err)}`);
   }
@@ -198,6 +200,49 @@ async function handleOpenGitHub() {
             ></button>
           </div>
 
+          <section v-if="inTauri" class="rounded-2xl border border-[var(--card-border)] bg-[var(--card-light)] p-3.5 text-xs">
+            <div class="flex items-center justify-between gap-2">
+              <strong class="text-[13.5px]">增强内容分类 · SigLIP 2</strong>
+              <span class="text-[var(--ink-secondary)]">{{ settingsStore.semantic.enabled ? "已开启" : "未开启" }}</span>
+            </div>
+            <p class="mt-1 leading-5 text-[var(--ink-muted)]">
+              本地识别 46 类内容，支持找相似 ·
+              {{ settingsStore.semantic.installed ? "已编码 " + settingsStore.semantic.count + " / " + settingsStore.semantic.total + " 张" : "约 89 MiB" }}
+            </p>
+            <div v-if="settingsStore.semanticBusy" class="mt-2 flex items-center gap-2" role="status">
+              <span>{{ library.scanProgress.isRunning ? library.scanProgress.stageLabel : "准备中" }}</span>
+              <progress v-if="library.scanProgress.total" class="min-w-0 flex-1" :max="library.scanProgress.total" :value="library.scanProgress.processed" />
+              <button type="button" class="cursor-pointer" @click="library.cancelActiveScan()">取消</button>
+            </div>
+            <div v-else-if="confirmRemove" class="mt-2 flex items-center gap-3">
+              <span>移除模型、向量和增强标签？原图会保留。</span>
+              <button type="button" class="cursor-pointer" @click="confirmRemove = false">取消</button>
+              <button type="button" class="cursor-pointer text-[var(--accent-red)]" @click="confirmRemove = false; settingsStore.manageSemantic('remove')">确认移除</button>
+            </div>
+            <div v-else class="mt-2 flex flex-wrap items-center gap-3">
+              <button type="button" class="cursor-pointer rounded-full bg-[var(--card-dark)] px-3 py-1.5 font-bold text-[var(--ink-on-dark)] disabled:opacity-50"
+                :disabled="library.scanProgress.isRunning" @click="settingsStore.manageSemantic('enable')">
+                {{ !settingsStore.semantic.installed ? "下载并开启" : settingsStore.semantic.enabled ? "校验并补齐分类" : "开启并分类" }}
+              </button>
+              <button v-if="!settingsStore.semantic.installed || settingsStore.semanticError" type="button" class="cursor-pointer" :disabled="library.scanProgress.isRunning" title="选择包含 SigLIPImage.mlpackage 的文件夹" @click="settingsStore.manageSemantic('import')">离线导入</button>
+              <button
+                v-if="!settingsStore.semantic.installed || settingsStore.semanticError"
+                type="button"
+                class="inline-flex cursor-pointer items-center gap-1 text-[var(--accent-blue)] hover:underline"
+                title="在 Hugging Face 下载完整的 SigLIPImage.mlpackage 文件夹"
+                @click="openLink(SIGLIP_DOWNLOAD_URL)"
+              >
+                离线下载
+                <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M2 10 10 2M3.5 2H10v6.5"/>
+                </svg>
+              </button>
+              <button v-if="settingsStore.semantic.enabled" type="button" class="cursor-pointer" :disabled="library.scanProgress.isRunning" @click="settingsStore.manageSemantic('disable')">暂停自动分类</button>
+              <button v-if="settingsStore.semantic.installed || settingsStore.semantic.count" type="button" class="ml-auto cursor-pointer text-[var(--accent-red)]" :disabled="library.scanProgress.isRunning" @click="confirmRemove = true">移除模型</button>
+            </div>
+            <p v-if="settingsStore.semanticError" role="alert" class="mt-2 text-[var(--accent-red)]">{{ settingsStore.semanticError }}</p>
+          </section>
+
           <div class="setting-row">
             <div>
               <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">删除移入系统废纸篓 / 最近删除</div>
@@ -309,7 +354,7 @@ async function handleOpenGitHub() {
               type="button"
               class="inline-flex shrink-0 whitespace-nowrap cursor-pointer items-center gap-1.5 rounded-[12px] border border-[var(--card-border)] bg-[#FAF6EC] px-3 py-2 text-[13px] font-semibold text-[var(--ink-primary)] transition hover:bg-[#EFE8D8]"
               title="访问黑猫相册 GitHub 仓库"
-              @click="handleOpenGitHub"
+              @click="openLink(GITHUB_REPO_URL)"
             >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                 <path

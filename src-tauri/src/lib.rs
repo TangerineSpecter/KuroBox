@@ -50,11 +50,15 @@ pub fn run() {
             let (db_path, thumb_cache_dir) = resolve_data_dirs(app);
             let db = Database::open(&db_path)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-            let state = AppState::new(db, thumb_cache_dir);
+            let mut state = AppState::new(db, thumb_cache_dir);
+            state.model_dir = db_path.with_file_name("siglip2");
             app.manage(state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            engine::semantic::semantic_status,
+            engine::semantic::manage_semantic,
+            engine::semantic::semantic_neighbors,
             commands::scan::start_local_scan,
             commands::scan::start_photokit_scan,
             commands::scan::rescan_all_sources,

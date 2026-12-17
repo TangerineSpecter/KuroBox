@@ -69,6 +69,12 @@ pub fn spawn_scan_pipeline(
             }
         }
 
+        if outcome.is_ok() && !state.scan_cancel.load(Ordering::Relaxed)
+            && crate::engine::semantic::enabled(&state)
+        {
+            outcome = crate::engine::semantic::analyze(&state, Some(&app), false);
+        }
+
         let final_progress = state.update_progress(|p| {
             p.is_running = false;
             match &outcome {

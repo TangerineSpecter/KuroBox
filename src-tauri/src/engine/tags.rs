@@ -105,23 +105,31 @@ impl Database {
         &self,
         id: i64,
         vision: &crate::ffi::swift_bridge::VisionAnalysis,
+        classify: bool,
     ) -> Result<(), String> {
-        let labels = serde_json::to_string(&vision.labels).map_err(|e| e.to_string())?;
+        let labels = if classify {
+            Some(serde_json::to_string(&vision.labels).map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
         self.with_conn(|conn| {
             conn.execute("INSERT INTO asset_analysis(asset_id,top_labels,ocr_summary) VALUES (?1,?2,?3)
                 ON CONFLICT(asset_id) DO UPDATE SET top_labels=excluded.top_labels, ocr_summary=excluded.ocr_summary",
-                (id,labels,&vision.ocr_text))?;
+                (id,labels,vision.ocr_text.as_deref().unwrap_or("")))?;
             Ok(())
         })
     }
 
-    pub fn missing_classifications(&self) -> Result<std::collections::HashSet<i64>, String> {
+    pub fn missing_classifications(
+        &self,
+        enhanced: bool,
+    ) -> Result<std::collections::HashSet<i64>, String> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT a.id FROM assets a LEFT JOIN asset_analysis an ON an.asset_id=a.id
-                WHERE a.deleted_at IS NULL AND a.media_type='image' AND an.top_labels IS NULL",
+                WHERE a.deleted_at IS NULL AND a.media_type='image' AND an.top_labels IS NULL AND (?1=0 OR an.ocr_summary IS NULL)",
             )?;
-            let ids = stmt.query_map([], |row| row.get(0))?.collect();
+            let ids = stmt.query_map([enhanced], |row| row.get(0))?.collect();
             ids
         })
     }
@@ -137,7 +145,8 @@ impl Database {
                     let mut stmt = tx.prepare("SELECT a.id, a.media_subtypes, COALESCE(an.has_face, 0),
                         COALESCE(an.top_labels, '[]'), COALESCE(an.ocr_summary, ''),
                         MAX(a.width, a.height) BETWEEN 1 AND 599,
-                        (SELECT group_concat(tag, ',') FROM (SELECT tag FROM asset_tags WHERE asset_id=a.id ORDER BY tag))
+                        (SELECT group_concat(tag, ',') FROM (SELECT tag FROM asset_tags WHERE asset_id=a.id ORDER BY tag)),
+                        (SELECT tags FROM semantic_vectors WHERE asset_id=a.id)
                         FROM assets a LEFT JOIN asset_analysis an ON an.asset_id=a.id
                         WHERE a.deleted_at IS NULL AND a.media_type='image' AND a.id>?1 ORDER BY a.id LIMIT 256")?;
                     let mut rows = stmt.query([cursor])?;
@@ -146,8 +155,12 @@ impl Database {
                         let id: i64 = row.get(0)?;
                         last = Some(id);
                         let labels: Vec<VisionLabel> = serde_json::from_str(&row.get::<_, String>(3)?).unwrap_or_default();
-                        let tags = classify(row.get(1)?, row.get(2)?, &labels, &row.get::<_, String>(4)?, row.get(5)?);
-                        if tags.iter().copied().collect::<Vec<_>>().join(",") == row.get::<_, Option<String>>(6)?.unwrap_or_default() {
+                        let mut tags: BTreeSet<String> = classify(row.get(1)?, row.get(2)?, &labels, &row.get::<_, String>(4)?, row.get(5)?)
+                            .into_iter().map(str::to_owned).collect();
+                        if let Some(json) = row.get::<_, Option<String>>(7)? {
+                            tags.extend(serde_json::from_str::<Vec<String>>(&json).unwrap_or_default());
+                        }
+                        if tags.iter().map(String::as_str).collect::<Vec<_>>().join(",") == row.get::<_, Option<String>>(6)?.unwrap_or_default() {
                             continue;
                         }
                         tx.execute("DELETE FROM asset_tags WHERE asset_id=?1", [id])?;
@@ -219,7 +232,7 @@ mod tests {
             )
         })
         .unwrap();
-        assert_eq!(db.missing_classifications().unwrap().len(), 602);
+        assert_eq!(db.missing_classifications(false).unwrap().len(), 602);
         db.refresh_content_tags(|| false).unwrap();
         let mut filter = AssetQueryFilter {
             content_tags: Some(vec!["cat".into(), "game".into()]),

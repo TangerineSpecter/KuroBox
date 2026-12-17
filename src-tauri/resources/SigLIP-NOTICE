@@ -1,0 +1,5 @@
+SigLIP 2 base/16 @256 — original model © Google LLC, Apache License 2.0.
+https://huggingface.co/google/siglip2-base-patch16-256
+Core ML conversion by Crjstobal (separate image/text towers, L2 normalization, symmetric per-channel INT8 weights):
+https://huggingface.co/Crjstobal/siglip2-base-patch16-256-coreml/tree/29d54f0126e84c6dd21cd20126fdd0e5e6c226dc
+KuroBox uses precomputed text embeddings for its own category descriptions.

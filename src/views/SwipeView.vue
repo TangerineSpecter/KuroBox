@@ -4,7 +4,8 @@ import { useCleanupStore } from "@/stores/cleanup";
 import { useLibraryStore } from "@/stores/library";
 import { useLightboxStore } from "@/stores/lightbox";
 import { useSettingsStore } from "@/stores/settings";
-import { contentTagLabels, type CategoryKey } from "@/types/media";
+import { tauriInvoke } from "@/api/tauri";
+import { basicTagLabels, contentTagLabels, type CategoryKey, type MediaAssetDto } from "@/types/media";
 import {
   formatBytes,
   formatDateTime,
@@ -36,6 +37,30 @@ const sliceOptions: Array<{ key: CategoryKey; label: string }> = [
 ];
 
 const currentAsset = computed(() => cleanup.currentSwipeAsset);
+const availableTags = computed(() => settingsStore.semantic.count || settingsStore.semantic.enabled || library.isDemoMode
+  ? contentTagLabels : basicTagLabels);
+const searching = ref(false);
+
+async function findSimilar() {
+  const asset = currentAsset.value;
+  if (!asset || searching.value) return;
+  searching.value = true;
+  try {
+    const photos = await tauriInvoke<MediaAssetDto[]>("semantic_neighbors", { assetId: asset.id });
+    if (currentAsset.value?.id !== asset.id || library.activeView !== "swipe") return;
+    if (!photos.length) return library.showToast("暂时没有找到内容相似的照片");
+    lightbox.open({
+      title: "内容相似 · 仅供浏览",
+      entries: [asset, ...photos].map((item, i) => ({ asset: item, badgeText: i ? "内容相似" : "参考照片" })),
+      startIndex: 1
+    });
+  } catch (err) {
+    library.showToast(String(err));
+  } finally {
+    searching.value = false;
+  }
+}
+
 const isCurrentMarked = computed(() =>
   currentAsset.value
     ? cleanup.swipeMarkedIds.includes(currentAsset.value.id)
@@ -204,9 +229,9 @@ onBeforeUnmount(() => {
             <strong>分类筛选 · 符合任一项</strong>
             <button type="button" class="cursor-pointer text-[var(--accent-blue)]" @click="cleanup.toggleSwipeTag()">重置</button>
           </div>
-          <div class="flex flex-wrap gap-1.5">
+          <div class="flex max-h-[38vh] flex-wrap gap-1.5 overflow-y-auto">
             <button
-              v-for="(label, tag) in contentTagLabels" :key="tag" type="button"
+              v-for="(label, tag) in availableTags" :key="tag" type="button"
               class="cursor-pointer rounded-lg border border-[var(--card-border)] px-2.5 py-1.5 font-semibold"
               :class="cleanup.swipeTags.includes(tag) ? 'bg-[var(--card-dark)] text-[var(--ink-on-dark)]' : 'hover:bg-black/5'"
               :aria-pressed="cleanup.swipeTags.includes(tag)"
@@ -215,7 +240,7 @@ onBeforeUnmount(() => {
           </div>
           <div class="mt-3 flex items-center gap-3">
             <span class="flex-1 leading-5 text-[var(--ink-muted)]">
-              {{ !library.isDemoMode && !settingsStore.settings.enableVisionAi ? "开启 Vision AI 并重新扫描，可识别画面和截图文字。" : "仅清理当前列表中已标记的照片。" }}
+              {{ !library.isDemoMode && !settingsStore.semantic.enabled && !settingsStore.settings.enableVisionAi ? "开启 Vision AI 并重新扫描，可识别画面和截图文字。" : "仅清理当前列表中已标记的照片。" }}
             </span>
             <button type="button" class="cursor-pointer rounded-full bg-[var(--card-dark)] px-4 py-2 font-bold text-[var(--ink-on-dark)]" @click="filterPanel && (filterPanel.open = false)">完成</button>
           </div>
@@ -239,6 +264,10 @@ onBeforeUnmount(() => {
         <span class="truncate font-medium">
           {{ currentAsset ? currentAsset.filename : "划一划" }}
         </span>
+        <button v-if="settingsStore.semantic.count && currentAsset?.mediaType === 'image'" type="button"
+          class="ml-auto mr-3 cursor-pointer text-[var(--accent-gold)]" :disabled="searching" @click="findSimilar">
+          {{ searching ? "查找中…" : "找相似" }}
+        </button>
         <button v-if="cleanup.swipeHasMore" type="button" class="ml-auto mr-3 cursor-pointer text-[var(--accent-gold)]" :disabled="cleanup.swipeLoading" @click="cleanup.loadSwipePage()">
           {{ cleanup.swipeLoading ? "加载中…" : "加载更多" }}
         </button>

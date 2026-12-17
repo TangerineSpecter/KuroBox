@@ -125,7 +125,11 @@ pub fn clear_thumb_cache(state: State<'_, AppState>) -> Result<ThumbCacheStatsDt
 
 #[tauri::command]
 pub fn reset_library_index(state: State<'_, AppState>) -> Result<(), String> {
+    if state.current_progress().is_running {
+        return Err("请等待当前扫描结束后再重置索引".into());
+    }
     state.db.reset_library_index()?;
+    crate::engine::semantic::clear_index(&state)?;
     if state.thumb_cache_dir.exists() {
         let _ = std::fs::remove_dir_all(&state.thumb_cache_dir);
     }
