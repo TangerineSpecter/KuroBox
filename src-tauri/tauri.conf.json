@@ -15,8 +15,8 @@
       {
         "label": "main",
         "title": "黑猫相册 · KuroBox",
-        "width": 1220,
-        "height": 800,
+        "width": 1240,
+        "height": 880,
         "minWidth": 960,
         "minHeight": 660,
         "resizable": true,

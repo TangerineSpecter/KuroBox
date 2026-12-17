@@ -33,14 +33,14 @@ function yearBarHeight(count: number): string {
 </script>
 
 <template>
-  <div class="flex flex-col gap-[15px]">
+  <div class="flex flex-col gap-3.5">
     <!-- Row 1: Hero Overview + 2 Accent Cards -->
     <div class="grid grid-cols-[1.58fr_1fr] items-stretch gap-3.5">
       <!-- 照片库概览 + 黑猫纸箱 -->
       <div
         role="button"
         tabindex="0"
-        class="cat-card-host relative flex min-h-[196px] cursor-pointer flex-col justify-between overflow-hidden rounded-[20px] border border-[var(--card-border)] bg-[var(--card-light)] px-5 py-[18px] transition hover:-translate-y-[1px] hover:border-[#D2C5AC] hover:shadow-[0_8px_22px_rgba(45,38,26,0.07)]"
+        class="cat-card-host relative flex min-h-[186px] cursor-pointer flex-col justify-between overflow-hidden rounded-[20px] border border-[var(--card-border)] bg-[var(--card-light)] px-5 py-4 transition hover:-translate-y-[1px] hover:border-[#D2C5AC] hover:shadow-[0_8px_22px_rgba(45,38,26,0.07)]"
         :class="{ 'cat-happy': library.catHappy }"
         @click="
           isEmptyRealLibrary
@@ -132,7 +132,7 @@ function yearBarHeight(count: number): string {
       <div class="flex flex-col gap-3">
         <button
           type="button"
-          class="flex min-h-[92px] flex-1 cursor-pointer items-center justify-between gap-3 rounded-[20px] bg-[var(--accent-red)] px-4 py-3.5 text-left text-[#FAF6EE] transition hover:-translate-y-[1px] hover:shadow-[0_6px_14px_rgba(45,38,26,0.14)]"
+          class="flex min-h-[87px] flex-1 cursor-pointer items-center justify-between gap-3 rounded-[20px] bg-[var(--accent-red)] px-4 py-3 text-left text-[#FAF6EE] transition hover:-translate-y-[1px] hover:shadow-[0_6px_14px_rgba(45,38,26,0.14)]"
           @click="openCat('random')"
         >
           <div>
@@ -160,7 +160,7 @@ function yearBarHeight(count: number): string {
 
         <button
           type="button"
-          class="flex min-h-[92px] flex-1 cursor-pointer items-center justify-between gap-3 rounded-[20px] bg-[var(--accent-gold)] px-4 py-3.5 text-left text-[var(--ink-primary)] transition hover:-translate-y-[1px] hover:shadow-[0_6px_14px_rgba(45,38,26,0.12)]"
+          class="flex min-h-[87px] flex-1 cursor-pointer items-center justify-between gap-3 rounded-[20px] bg-[var(--accent-gold)] px-4 py-3 text-left text-[var(--ink-primary)] transition hover:-translate-y-[1px] hover:shadow-[0_6px_14px_rgba(45,38,26,0.12)]"
           @click="openCat('onthisday')"
         >
           <div>
@@ -386,8 +386,8 @@ function yearBarHeight(count: number): string {
 
         <div class="overflow-hidden rounded-[18px] border border-[var(--card-border)] bg-[var(--card-light)]">
           <div class="grid grid-cols-2">
-            <div class="border-r border-b border-[var(--divider-light)] px-4 py-3.5">
-              <div class="mb-1.5 text-[12px] text-[var(--ink-muted)]">记录跨度</div>
+            <div class="border-r border-b border-[var(--divider-light)] px-4 py-3">
+              <div class="mb-1 text-[12px] text-[var(--ink-muted)]">记录跨度</div>
               <div class="text-[18px] font-bold tracking-[-0.01em] text-[var(--ink-primary)]">
                 <template v-if="library.overview.totalCount > 0">
                   <span class="serif-num mr-0.5">{{ library.overview.insights.spanYears }}</span>年
@@ -399,8 +399,8 @@ function yearBarHeight(count: number): string {
                 {{ library.overview.insights.spanRange }}
               </div>
             </div>
-            <div class="border-b border-[var(--divider-light)] px-4 py-3.5">
-              <div class="mb-1.5 text-[12px] text-[var(--ink-muted)]">拍得最多的一年</div>
+            <div class="border-b border-[var(--divider-light)] px-4 py-3">
+              <div class="mb-1 text-[12px] text-[var(--ink-muted)]">拍得最多的一年</div>
               <div class="text-[18px] font-bold tracking-[-0.01em] text-[var(--ink-primary)]">
                 <template v-if="library.overview.insights.peakYear > 0">
                   <span class="serif-num mr-0.5">{{ library.overview.insights.peakYear }}</span>年
@@ -411,8 +411,8 @@ function yearBarHeight(count: number): string {
                 {{ library.overview.insights.peakYearCount }} 项记录
               </div>
             </div>
-            <div class="border-r border-b border-[var(--divider-light)] px-4 py-3.5">
-              <div class="mb-1.5 text-[12px] text-[var(--ink-muted)]">拍得最多的月份</div>
+            <div class="border-r border-b border-[var(--divider-light)] px-4 py-3">
+              <div class="mb-1 text-[12px] text-[var(--ink-muted)]">拍得最多的月份</div>
               <div class="serif-num text-[18px] text-[var(--ink-primary)]">
                 {{ library.overview.insights.peakMonth }}
               </div>
@@ -420,8 +420,8 @@ function yearBarHeight(count: number): string {
                 {{ library.overview.insights.peakMonthCount }} 项记录
               </div>
             </div>
-            <div class="border-b border-[var(--divider-light)] px-4 py-3.5">
-              <div class="mb-1.5 text-[12px] text-[var(--ink-muted)]">拍得最多的一天</div>
+            <div class="border-b border-[var(--divider-light)] px-4 py-3">
+              <div class="mb-1 text-[12px] text-[var(--ink-muted)]">拍得最多的一天</div>
               <div class="serif-num text-[18px] text-[var(--ink-primary)]">
                 {{ library.overview.insights.peakDay }}
               </div>
@@ -430,7 +430,7 @@ function yearBarHeight(count: number): string {
               </div>
             </div>
           </div>
-          <div class="flex items-center justify-between px-4 py-3 text-[12.5px] text-[var(--ink-muted)]">
+          <div class="flex items-center justify-between px-4 py-2.5 text-[12.5px] text-[var(--ink-muted)]">
             <span>平均每月</span>
             <span>
               <strong class="serif-num text-[13.5px] text-[var(--ink-primary)]">

@@ -105,7 +105,7 @@ onBeforeUnmount(() => {
     <div class="relative z-10 flex min-h-0 flex-1">
       <DesktopSidebar />
 
-      <main class="flex min-w-0 flex-1 flex-col gap-4 overflow-y-auto px-6 pt-5 pb-6">
+      <main class="flex min-w-0 flex-1 flex-col gap-3.5 overflow-y-auto px-6 pt-4 pb-5">
         <header class="flex items-center justify-between gap-3">
           <div>
             <h1 class="text-[22px] leading-[1.2] font-extrabold text-[var(--ink-primary)]">
