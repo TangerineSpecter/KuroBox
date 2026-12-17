@@ -18,7 +18,7 @@
         "width": 1240,
         "height": 824,
         "minWidth": 960,
-        "minHeight": 660,
+        "minHeight": 824,
         "resizable": true,
         "center": true,
         "titleBarStyle": "Overlay",
