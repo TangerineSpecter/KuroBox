@@ -88,6 +88,7 @@ fn build_and_link_swift_bridge() {
         "CoreImage",
         "Vision",
         "Photos",
+        "AVFoundation",
         "UniformTypeIdentifiers",
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");

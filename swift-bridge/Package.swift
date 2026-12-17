@@ -30,6 +30,7 @@ let package = Package(
                 .linkedFramework("CoreImage"),
                 .linkedFramework("Vision"),
                 .linkedFramework("Photos"),
+                .linkedFramework("AVFoundation"),
                 .linkedFramework("UniformTypeIdentifiers")
             ]
         )

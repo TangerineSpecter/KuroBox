@@ -18,10 +18,13 @@ private struct PhotoKitAssetDTO: Encodable {
     let filename: String
 }
 
-/// 返回系统相册授权状态：0=notDetermined, 1=restricted, 2=denied, 3=authorized, 4=limited
-@_cdecl("mac_photokit_auth_status")
-public func mac_photokit_auth_status() -> Int32 {
-    let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+private struct PhotoKitAlbumDTO: Encodable {
+    let localId: String
+    let title: String
+    let assetCount: Int
+}
+
+private func mapAuthStatus(_ status: PHAuthorizationStatus) -> Int32 {
     switch status {
     case .notDetermined: return 0
     case .restricted: return 1
@@ -32,6 +35,34 @@ public func mac_photokit_auth_status() -> Int32 {
     }
 }
 
+/// 返回系统相册授权状态：0=notDetermined, 1=restricted, 2=denied, 3=authorized, 4=limited
+@_cdecl("mac_photokit_auth_status")
+public func mac_photokit_auth_status() -> Int32 {
+    mapAuthStatus(PHPhotoLibrary.authorizationStatus(for: .readWrite))
+}
+
+/// 若尚未决定授权状态，向系统弹窗请求“照片”图库访问权限并同步返回最新状态码。
+@_cdecl("mac_request_photokit_auth")
+public func mac_request_photokit_auth() -> Int32 {
+    let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    if current != .notDetermined {
+        return mapAuthStatus(current)
+    }
+
+    let semaphore = DispatchSemaphore(value: 0)
+    final class StatusBox: @unchecked Sendable {
+        var value: PHAuthorizationStatus = .notDetermined
+    }
+    let box = StatusBox()
+
+    PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
+        box.value = status
+        semaphore.signal()
+    }
+    semaphore.wait()
+    return mapAuthStatus(box.value)
+}
+
 /// 枚举系统“照片”图库资产元数据（严禁下载原文件，仅读取本地索引及 dataSize/fileSize）。
 @_cdecl("mac_enumerate_photokit_assets")
 public func mac_enumerate_photokit_assets(
@@ -40,7 +71,11 @@ public func mac_enumerate_photokit_assets(
 ) -> Int32 {
     guard let outJsonPtr else { return -1 }
 
-    let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    if status == .notDetermined {
+        _ = mac_request_photokit_auth()
+        status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    }
     guard status == .authorized || status == .limited else {
         return -10
     }
@@ -63,7 +98,9 @@ public func mac_enumerate_photokit_assets(
         var hasLocalFile = false
 
         for resource in resources {
-            if let fileSize = resource.value(forKey: "fileSize") as? Int64 {
+            if let dataSize = resource.value(forKey: "dataSize") as? Int64, dataSize > 0 {
+                totalSize += dataSize
+            } else if let fileSize = resource.value(forKey: "fileSize") as? Int64 {
                 totalSize += fileSize
             } else if let fileSizeNum = resource.value(forKey: "fileSize") as? NSNumber {
                 totalSize += fileSizeNum.int64Value
@@ -79,13 +116,23 @@ public func mac_enumerate_photokit_assets(
             }
         }
 
-        // 位掩码：bit0=LivePhoto, bit1=Screenshot, bit2=Burst, bit3=RAW, bit4=Favorite
+        // 位掩码：bit0=LivePhoto, bit1=Screenshot, bit2=Burst, bit3=RAW, bit4=Favorite, bit5=ScreenRecording
         var subtypesMask: UInt32 = 0
         if asset.mediaSubtypes.contains(.photoLive) { subtypesMask |= (1 << 0) }
         if asset.mediaSubtypes.contains(.photoScreenshot) { subtypesMask |= (1 << 1) }
         if asset.burstIdentifier != nil { subtypesMask |= (1 << 2) }
         if hasRaw { subtypesMask |= (1 << 3) }
         if asset.isFavorite { subtypesMask |= (1 << 4) }
+
+        let lowerName = primaryFilename.lowercased()
+        if asset.mediaType == .video && (
+            lowerName.hasPrefix("rpreplay") ||
+            lowerName.hasPrefix("screen recording") ||
+            lowerName.contains("录屏") ||
+            lowerName.contains("屏幕录制")
+        ) {
+            subtypesMask |= (1 << 5)
+        }
 
         let takenTs = Int64(asset.creationDate?.timeIntervalSince1970 ?? 0)
         let modTs = Int64(asset.modificationDate?.timeIntervalSince1970 ?? Double(takenTs))
@@ -110,6 +157,40 @@ public func mac_enumerate_photokit_assets(
     }
 
     guard let json = encodeJSON(items), let cStr = allocateCString(json) else {
+        return -2
+    }
+    outJsonPtr.pointee = cStr
+    return 0
+}
+
+/// 枚举用户自建系统相册（仅在已授权时返回）。
+@_cdecl("mac_enumerate_photokit_albums")
+public func mac_enumerate_photokit_albums(
+    _ outJsonPtr: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) -> Int32 {
+    guard let outJsonPtr else { return -1 }
+
+    let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    guard status == .authorized || status == .limited else {
+        return -10
+    }
+
+    var albums: [PhotoKitAlbumDTO] = []
+    let collections = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil)
+    collections.enumerateObjects { collection, _, _ in
+        let count = PHAsset.fetchAssets(in: collection, options: nil).count
+        if count > 0 {
+            albums.append(
+                PhotoKitAlbumDTO(
+                    localId: collection.localIdentifier,
+                    title: collection.localizedTitle ?? "未命名相册",
+                    assetCount: count
+                )
+            )
+        }
+    }
+
+    guard let json = encodeJSON(albums), let cStr = allocateCString(json) else {
         return -2
     }
     outJsonPtr.pointee = cStr
@@ -196,15 +277,18 @@ public func mac_delete_photokit_assets(_ localIdsJsonPtr: UnsafePointer<CChar>?)
     guard assets.count > 0 else { return 0 }
 
     let semaphore = DispatchSemaphore(value: 0)
-    var deleteSuccess = false
+    final class BoolBox: @unchecked Sendable {
+        var value = false
+    }
+    let successBox = BoolBox()
 
     PHPhotoLibrary.shared().performChanges({
         PHAssetChangeRequest.deleteAssets(assets)
     }) { success, _ in
-        deleteSuccess = success
+        successBox.value = success
         semaphore.signal()
     }
 
     semaphore.wait()
-    return deleteSuccess ? 0 : -3
+    return successBox.value ? 0 : -3
 }

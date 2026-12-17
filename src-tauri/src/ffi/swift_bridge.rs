@@ -58,6 +58,24 @@ pub struct FaceAnalysis {
     pub has_smile: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaMetadata {
+    pub width: i32,
+    pub height: i32,
+    pub duration: f64,
+    pub taken_at: i64,
+    pub has_camera_exif: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhotoKitAlbumDto {
+    pub local_id: String,
+    pub title: String,
+    pub asset_count: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhotoKitAssetRecord {
@@ -79,7 +97,20 @@ pub struct PhotoKitAssetRecord {
 extern "C" {
     fn mac_bridge_version(out_json_ptr: *mut *mut c_char) -> i32;
 
+    fn mac_read_media_metadata(
+        file_path: *const c_char,
+        is_video: bool,
+        out_json_ptr: *mut *mut c_char,
+    ) -> i32;
+
     fn mac_decode_thumbnail(
+        file_path: *const c_char,
+        max_pixel_size: u32,
+        out_buf: *mut *mut u8,
+        out_len: *mut usize,
+    ) -> i32;
+
+    fn mac_decode_video_thumbnail(
         file_path: *const c_char,
         max_pixel_size: u32,
         out_buf: *mut *mut u8,
@@ -88,7 +119,11 @@ extern "C" {
 
     fn mac_photokit_auth_status() -> i32;
 
+    fn mac_request_photokit_auth() -> i32;
+
     fn mac_enumerate_photokit_assets(limit: u32, out_json_ptr: *mut *mut c_char) -> i32;
+
+    fn mac_enumerate_photokit_albums(out_json_ptr: *mut *mut c_char) -> i32;
 
     fn mac_fetch_photokit_thumbnail(
         local_id: *const c_char,
@@ -150,6 +185,27 @@ pub fn get_bridge_capabilities() -> Result<BridgeCapabilities, String> {
 }
 
 #[cfg(target_os = "macos")]
+pub fn read_media_metadata(file_path: &str, is_video: bool) -> Result<MediaMetadata, String> {
+    let c_path = CString::new(file_path).map_err(|e| format!("invalid path: {e}"))?;
+    let mut ptr_out: *mut c_char = ptr::null_mut();
+    let rc = unsafe { mac_read_media_metadata(c_path.as_ptr(), is_video, &mut ptr_out) };
+    if rc != 0 || ptr_out.is_null() {
+        return Err(format!("mac_read_media_metadata failed with code {rc}"));
+    }
+    let json = unsafe {
+        let s = CStr::from_ptr(ptr_out).to_string_lossy().into_owned();
+        mac_free_c_string(ptr_out);
+        s
+    };
+    serde_json::from_str(&json).map_err(|e| format!("failed to parse media metadata: {e}"))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn read_media_metadata(_file_path: &str, _is_video: bool) -> Result<MediaMetadata, String> {
+    Ok(MediaMetadata::default())
+}
+
+#[cfg(target_os = "macos")]
 pub fn decode_local_thumbnail(file_path: &str, max_pixel_size: u32) -> Result<Vec<u8>, String> {
     let c_path = CString::new(file_path).map_err(|e| format!("invalid path: {e}"))?;
     let mut out_buf: *mut u8 = ptr::null_mut();
@@ -175,6 +231,33 @@ pub fn decode_local_thumbnail(_file_path: &str, _max_pixel_size: u32) -> Result<
 }
 
 #[cfg(target_os = "macos")]
+pub fn decode_video_thumbnail(file_path: &str, max_pixel_size: u32) -> Result<Vec<u8>, String> {
+    let c_path = CString::new(file_path).map_err(|e| format!("invalid path: {e}"))?;
+    let mut out_buf: *mut u8 = ptr::null_mut();
+    let mut out_len: usize = 0;
+
+    let rc = unsafe {
+        mac_decode_video_thumbnail(c_path.as_ptr(), max_pixel_size, &mut out_buf, &mut out_len)
+    };
+    if rc != 0 || out_buf.is_null() || out_len == 0 {
+        return Err(format!("mac_decode_video_thumbnail failed with code {rc}"));
+    }
+
+    let bytes = unsafe {
+        let slice = std::slice::from_raw_parts(out_buf, out_len);
+        let vec = slice.to_vec();
+        mac_free_bytes(out_buf, out_len);
+        vec
+    };
+    Ok(bytes)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn decode_video_thumbnail(_file_path: &str, _max_pixel_size: u32) -> Result<Vec<u8>, String> {
+    Err("Swift AVFoundation bridge is only available on macOS".into())
+}
+
+#[cfg(target_os = "macos")]
 pub fn photokit_auth_status() -> i32 {
     unsafe { mac_photokit_auth_status() }
 }
@@ -182,6 +265,39 @@ pub fn photokit_auth_status() -> i32 {
 #[cfg(not(target_os = "macos"))]
 pub fn photokit_auth_status() -> i32 {
     -1
+}
+
+#[cfg(target_os = "macos")]
+pub fn request_photokit_auth() -> i32 {
+    unsafe { mac_request_photokit_auth() }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn request_photokit_auth() -> i32 {
+    -1
+}
+
+#[cfg(target_os = "macos")]
+pub fn enumerate_photokit_albums() -> Result<Vec<PhotoKitAlbumDto>, String> {
+    let mut ptr_out: *mut c_char = ptr::null_mut();
+    let rc = unsafe { mac_enumerate_photokit_albums(&mut ptr_out) };
+    if rc == -10 {
+        return Ok(Vec::new());
+    }
+    if rc != 0 || ptr_out.is_null() {
+        return Err(format!("mac_enumerate_photokit_albums failed with code {rc}"));
+    }
+    let json = unsafe {
+        let s = CStr::from_ptr(ptr_out).to_string_lossy().into_owned();
+        mac_free_c_string(ptr_out);
+        s
+    };
+    serde_json::from_str(&json).map_err(|e| format!("failed to parse PhotoKit albums JSON: {e}"))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn enumerate_photokit_albums() -> Result<Vec<PhotoKitAlbumDto>, String> {
+    Ok(Vec::new())
 }
 
 #[cfg(target_os = "macos")]
@@ -389,6 +505,29 @@ mod tests {
         let review = foundation_review_utility(r#"{"hasBarcode":true}"#)
             .expect("mac_foundation_review_utility should succeed");
         assert!(review.contains("二维码"));
+    }
+
+    #[test]
+    fn imageio_metadata_and_thumbnail_work_on_real_image() {
+        let tmp_dir = std::env::temp_dir().join("kurobox_swift_test");
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let img_path = tmp_dir.join("sample_test.png");
+
+        let img = image::RgbaImage::from_fn(320, 180, |x, y| {
+            image::Rgba([(x % 255) as u8, (y % 255) as u8, 128, 255])
+        });
+        img.save(&img_path).expect("save sample png");
+
+        let path_str = img_path.to_string_lossy().into_owned();
+        let meta = read_media_metadata(&path_str, false).expect("read_media_metadata should succeed");
+        assert_eq!(meta.width, 320);
+        assert_eq!(meta.height, 180);
+        assert!(!meta.has_camera_exif);
+
+        let jpeg = decode_local_thumbnail(&path_str, 160).expect("decode_local_thumbnail should succeed");
+        assert!(jpeg.starts_with(&[0xFF, 0xD8, 0xFF]));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
 
