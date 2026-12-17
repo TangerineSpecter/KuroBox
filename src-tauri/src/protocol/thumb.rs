@@ -1,8 +1,46 @@
 use crate::ffi::swift_bridge;
 use crate::state::AppState;
 use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex, OnceLock};
 use tauri::http::{header, Response, StatusCode};
 use tauri::{Manager, Runtime, UriSchemeContext, UriSchemeResponder};
+
+const MAX_CONCURRENT_CLOUD_FETCHES: usize = 4;
+const CACHE_CONTROL_IMMUTABLE: &str = "public, max-age=86400";
+const CACHE_CONTROL_NO_STORE: &str = "no-store";
+
+static CLOUD_FETCH_GATE: OnceLock<(Mutex<usize>, Condvar)> = OnceLock::new();
+
+struct CloudFetchGuard {
+    gate: &'static (Mutex<usize>, Condvar),
+}
+
+impl CloudFetchGuard {
+    fn acquire() -> Self {
+        let gate = CLOUD_FETCH_GATE.get_or_init(|| (Mutex::new(0), Condvar::new()));
+        let (lock, cvar) = gate;
+        if let Ok(mut active) = lock.lock() {
+            while *active >= MAX_CONCURRENT_CLOUD_FETCHES {
+                match cvar.wait(active) {
+                    Ok(guard) => active = guard,
+                    Err(_) => return Self { gate },
+                }
+            }
+            *active += 1;
+        }
+        Self { gate }
+    }
+}
+
+impl Drop for CloudFetchGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = self.gate;
+        if let Ok(mut active) = lock.lock() {
+            *active = active.saturating_sub(1);
+            cvar.notify_one();
+        }
+    }
+}
 
 /// Tauri 2.0 异步自定义缩略图协议：`thumb://localhost/{asset_id}`（支持 `?size=hd` 按需 1024px 高清预览）
 /// 严禁通过 invoke 传输 Base64；独立线程池按需读取缓存或调用 Swift ImageIO/PhotoKit 硬件生成。
@@ -35,7 +73,7 @@ pub fn handle_thumb_protocol<R: Runtime>(
 
         // 1. 优先命中本地磁盘对应规格缓存
         if let Ok(bytes) = std::fs::read(&cache_file) {
-            responder.respond(build_image_response("image/jpeg", bytes));
+            responder.respond(build_image_response("image/jpeg", bytes, CACHE_CONTROL_IMMUTABLE));
             return;
         }
 
@@ -57,13 +95,33 @@ pub fn handle_thumb_protocol<R: Runtime>(
             if is_hd {
                 prune_hd_cache_if_needed(&state.thumb_cache_dir.join("hd"), 400);
             }
-            responder.respond(build_image_response("image/jpeg", jpeg_bytes));
+            responder.respond(build_image_response("image/jpeg", jpeg_bytes, CACHE_CONTROL_IMMUTABLE));
             return;
+        }
+
+        // 2.5 高清预览超时或失败时：立即返回本地 384px 基础缓存 / 零流量本地微缩图（不写 hd 缓存），防止卡片长时间黑屏
+        if is_hd {
+            let base_cache = state.thumb_cache_path(asset_id);
+            let temp_bytes = std::fs::read(&base_cache).ok().or_else(|| {
+                if source_type == "photokit" {
+                    swift_bridge::fetch_photokit_thumbnail(&external_id, 384, false).ok()
+                } else {
+                    None
+                }
+            });
+            if let Some(bytes) = temp_bytes {
+                responder.respond(build_image_response("image/jpeg", bytes, CACHE_CONTROL_NO_STORE));
+                return;
+            }
         }
 
         // 3. 视频或无法解码文件回退轻量占位图，避免 UI 破图
         let svg = placeholder_svg(media_type == "video");
-        responder.respond(build_image_response("image/svg+xml", svg.into_bytes()));
+        responder.respond(build_image_response(
+            "image/svg+xml",
+            svg.into_bytes(),
+            CACHE_CONTROL_NO_STORE,
+        ));
     });
 }
 
@@ -90,10 +148,13 @@ pub fn generate_and_cache_thumbnail_with_size(
     }
 
     let bytes = if source_type == "photokit" {
-        // 两阶段拉取：阶段 1 严格 0 流量本地 proxy；仅缺失或降质时按 max_pixel_size 拉取轻量预览
+        // 两阶段拉取：阶段 1 严格 0 流量本地 proxy；仅缺失或降质时受 4 路并发门控限制拉取轻量预览
         match swift_bridge::fetch_photokit_thumbnail(external_id, max_pixel_size, false) {
             Ok(b) => Some(b),
-            Err(-20) => swift_bridge::fetch_photokit_thumbnail(external_id, max_pixel_size, true).ok(),
+            Err(-20) => {
+                let _guard = CloudFetchGuard::acquire();
+                swift_bridge::fetch_photokit_thumbnail(external_id, max_pixel_size, true).ok()
+            }
             Err(_) => None,
         }
     } else {
@@ -162,11 +223,11 @@ fn prune_hd_cache_if_needed(hd_dir: &Path, max_files: usize) {
     }
 }
 
-fn build_image_response(content_type: &str, body: Vec<u8>) -> Response<Vec<u8>> {
+fn build_image_response(content_type: &str, body: Vec<u8>, cache_control: &str) -> Response<Vec<u8>> {
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type)
-        .header(header::CACHE_CONTROL, "public, max-age=86400")
+        .header(header::CACHE_CONTROL, cache_control)
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .body(body)
         .unwrap_or_else(|_| Response::new(Vec::new()))

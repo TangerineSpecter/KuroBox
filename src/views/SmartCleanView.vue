@@ -12,9 +12,16 @@ const library = useLibraryStore();
 type SmartTab = "groups" | "utility" | "gallery";
 type GroupFilterKey = "all" | "exact" | "similar" | "raw_pair";
 
+const PAGE_STEP = 12;
+
 const activeTab = ref<SmartTab>("groups");
 const groupFilter = ref<GroupFilterKey>("all");
+const visibleGroupLimit = ref<number>(PAGE_STEP);
 const gallerySelectedIds = ref<Set<number>>(new Set());
+
+watch([activeTab, groupFilter], () => {
+  visibleGroupLimit.value = PAGE_STEP;
+});
 
 const searchKeyword = ref(library.galleryFilter.search || "");
 const mediaTypeFilter = ref<"all" | "image" | "video" | "screenshot">(
@@ -56,6 +63,10 @@ const filteredGroups = computed(() => {
     (g) => g.groupType === "burst" || g.groupType === "similar"
   );
 });
+
+const visibleGroups = computed(() =>
+  filteredGroups.value.slice(0, visibleGroupLimit.value)
+);
 
 const exactNonRecommendedTargets = computed(() => {
   const list: MediaAssetDto[] = [];
@@ -205,11 +216,24 @@ async function handleCleanGallerySelected() {
       </div>
 
       <SimilarGroupCard
-        v-for="group in filteredGroups"
+        v-for="group in visibleGroups"
         :key="group.groupId"
         :group="group"
         @clean="handleCleanGroup"
       />
+
+      <div
+        v-if="visibleGroups.length < filteredGroups.length"
+        class="flex justify-center pt-1"
+      >
+        <button
+          type="button"
+          class="cursor-pointer rounded-full border border-[var(--card-border)] bg-[var(--card-light)] px-5 py-1.5 text-[12px] font-bold text-[var(--ink-primary)] hover:bg-[#F7F2E6]"
+          @click="visibleGroupLimit += PAGE_STEP"
+        >
+          展开更多分组（剩余 {{ filteredGroups.length - visibleGroups.length }} 组）
+        </button>
+      </div>
     </div>
 
     <!-- Tab 2: 废片分类审查 -->

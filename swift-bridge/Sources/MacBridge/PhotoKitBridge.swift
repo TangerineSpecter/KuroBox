@@ -206,42 +206,113 @@ private func requestPhotoKitImageJPEG(
     allowNetwork: Bool
 ) -> (data: Data?, inCloudMissing: Bool, isDegraded: Bool, maxSide: Int) {
     let options = PHImageRequestOptions()
-    options.isSynchronous = true
     options.deliveryMode = deliveryMode
-    options.resizeMode = .exact
+    // 使用 .fast 优先零流量命中系统相册本地 SSD 已缓存的清晰预览，避免 .exact 误触发云端重新拉取
+    options.resizeMode = .fast
     // 红线控制：阶段 1 allowNetwork=false 严格 0 流量；阶段 2 仅按 384px~1024px 预览尺寸兜底，绝不请求 PHImageManagerMaximumSize
     options.isNetworkAccessAllowed = allowNetwork
 
     let targetSize = CGSize(width: targetPixels, height: targetPixels)
-    var resultData: Data?
-    var inCloudMissing = false
-    var isDegraded = false
-    var maxSide = 0
     let jpegQuality: CGFloat = targetPixels >= 768 ? 0.86 : 0.82
 
-    PHImageManager.default().requestImage(
+    if !allowNetwork {
+        options.isSynchronous = true
+        var resultData: Data?
+        var inCloudMissing = false
+        var isDegraded = false
+        var maxSide = 0
+
+        PHImageManager.default().requestImage(
+            for: asset,
+            targetSize: targetSize,
+            contentMode: .aspectFit,
+            options: options
+        ) { image, info in
+            if let info {
+                if let inCloud = info[PHImageResultIsInCloudKey] as? Bool, inCloud, image == nil {
+                    inCloudMissing = true
+                    return
+                }
+                if let degraded = info[PHImageResultIsDegradedKey] as? Bool, degraded {
+                    isDegraded = true
+                }
+            }
+            guard let nsImage = image else { return }
+            if let cgImage = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                maxSide = max(cgImage.width, cgImage.height)
+                resultData = encodeCGImageAsJPEG(cgImage, quality: jpegQuality)
+            }
+        }
+
+        return (resultData, inCloudMissing, isDegraded, maxSide)
+    }
+
+    // 云端网络预览禁止无限同步阻塞：设置 4 秒硬超时并在超时后取消 PhotoKit 请求释放队列
+    options.isSynchronous = false
+    let semaphore = DispatchSemaphore(value: 0)
+    final class RequestBox: @unchecked Sendable {
+        let lock = NSLock()
+        var finished = false
+        var data: Data?
+        var inCloudMissing = false
+        var isDegraded = false
+        var maxSide = 0
+    }
+    let box = RequestBox()
+
+    let requestId = PHImageManager.default().requestImage(
         for: asset,
         targetSize: targetSize,
         contentMode: .aspectFit,
         options: options
     ) { image, info in
+        box.lock.lock()
+        if box.finished {
+            box.lock.unlock()
+            return
+        }
         if let info {
+            if let cancelled = info[PHImageCancelledKey] as? Bool, cancelled {
+                box.finished = true
+                box.lock.unlock()
+                semaphore.signal()
+                return
+            }
             if let inCloud = info[PHImageResultIsInCloudKey] as? Bool, inCloud, image == nil {
-                inCloudMissing = true
+                box.inCloudMissing = true
+                box.finished = true
+                box.lock.unlock()
+                semaphore.signal()
                 return
             }
             if let degraded = info[PHImageResultIsDegradedKey] as? Bool, degraded {
-                isDegraded = true
+                box.isDegraded = true
+                box.lock.unlock()
+                return
             }
         }
-        guard let nsImage = image else { return }
-        if let cgImage = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-            maxSide = max(cgImage.width, cgImage.height)
-            resultData = encodeCGImageAsJPEG(cgImage, quality: jpegQuality)
+        if let nsImage = image,
+           let cgImage = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            box.maxSide = max(cgImage.width, cgImage.height)
+            box.data = encodeCGImageAsJPEG(cgImage, quality: jpegQuality)
+        }
+        box.finished = true
+        box.lock.unlock()
+        semaphore.signal()
+    }
+
+    if semaphore.wait(timeout: .now() + .milliseconds(4000)) == .timedOut {
+        box.lock.lock()
+        let alreadyFinished = box.finished
+        box.finished = true
+        box.lock.unlock()
+        if !alreadyFinished {
+            PHImageManager.default().cancelImageRequest(requestId)
+            return (nil, true, true, 0)
         }
     }
 
-    return (resultData, inCloudMissing, isDegraded, maxSide)
+    return (box.data, box.inCloudMissing, box.isDegraded, box.maxSide)
 }
 
 /// PhotoKit 两阶段缩略图拉取（严格遵循零原图下载红线：固定 targetSize 最高 1600px，绝不请求 PHImageManagerMaximumSize）。
@@ -278,8 +349,7 @@ public func mac_fetch_photokit_thumbnail(
         if primary.inCloudMissing {
             return -20
         }
-        let minAcceptableHd = min(clamped / 2, 320)
-        if clamped >= 768 && (primary.isDegraded || primary.maxSide < minAcceptableHd) {
+        if clamped >= 768 && (primary.isDegraded || primary.maxSide < 300) {
             return -20
         }
         if let data = primary.data {
@@ -311,19 +381,7 @@ public func mac_fetch_photokit_thumbnail(
         return 0
     }
 
-    // 若离线或网络拉取失败，仍回退本地缓存微缩图避免页面破图
-    let offlineFallback = requestPhotoKitImageJPEG(
-        asset: asset,
-        targetPixels: clamped,
-        deliveryMode: .fastFormat,
-        allowNetwork: false
-    )
-    if let data = offlineFallback.data {
-        let (ptr, len) = allocateBytes(data)
-        outBuf.pointee = ptr
-        outLen.pointee = len
-        return 0
-    }
+    // 网络失败或超时时绝不在高清分支伪装返回糊图，交由 Rust 层返回不落盘的临时降级响应
     return primary.inCloudMissing ? -20 : -3
 }
 
