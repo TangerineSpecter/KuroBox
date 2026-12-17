@@ -86,6 +86,12 @@ export interface MonthCountItem {
   count: number;
 }
 
+export interface YearlyMonthlyItem {
+  year: number;
+  total: number;
+  months: MonthCountItem[];
+}
+
 export interface LibraryInsights {
   spanYears: number;
   spanMonths: number;
@@ -100,6 +106,7 @@ export interface LibraryInsights {
   activeMonths: number;
   yearlyDistribution: YearCountItem[];
   peakYearMonthly: MonthCountItem[];
+  monthlyByYear: YearlyMonthlyItem[];
 }
 
 export interface LibraryOverview {

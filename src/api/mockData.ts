@@ -85,7 +85,8 @@ export function createEmptyOverview(largeVideoThresholdMb = 300): LibraryOvervie
       peakYearMonthly: Array.from({ length: 12 }, (_, idx) => ({
         month: idx + 1,
         count: 0
-      }))
+      })),
+      monthlyByYear: []
     },
     freedTotalBytes: 0
   };
@@ -248,6 +249,116 @@ export function createDemoOverview(): LibraryOverview {
         { month: 10, count: 6 },
         { month: 11, count: 5 },
         { month: 12, count: 22 }
+      ],
+      monthlyByYear: [
+        {
+          year: 2026,
+          total: 36,
+          months: [
+            { month: 1, count: 3 },
+            { month: 2, count: 2 },
+            { month: 3, count: 4 },
+            { month: 4, count: 5 },
+            { month: 5, count: 6 },
+            { month: 6, count: 3 },
+            { month: 7, count: 2 },
+            { month: 8, count: 3 },
+            { month: 9, count: 2 },
+            { month: 10, count: 3 },
+            { month: 11, count: 2 },
+            { month: 12, count: 1 }
+          ]
+        },
+        {
+          year: 2025,
+          total: 83,
+          months: [
+            { month: 1, count: 4 },
+            { month: 2, count: 3 },
+            { month: 3, count: 5 },
+            { month: 4, count: 6 },
+            { month: 5, count: 8 },
+            { month: 6, count: 4 },
+            { month: 7, count: 7 },
+            { month: 8, count: 9 },
+            { month: 9, count: 4 },
+            { month: 10, count: 6 },
+            { month: 11, count: 5 },
+            { month: 12, count: 22 }
+          ]
+        },
+        {
+          year: 2024,
+          total: 56,
+          months: [
+            { month: 1, count: 3 },
+            { month: 2, count: 4 },
+            { month: 3, count: 5 },
+            { month: 4, count: 4 },
+            { month: 5, count: 9 },
+            { month: 6, count: 3 },
+            { month: 7, count: 6 },
+            { month: 8, count: 5 },
+            { month: 9, count: 4 },
+            { month: 10, count: 7 },
+            { month: 11, count: 3 },
+            { month: 12, count: 3 }
+          ]
+        },
+        {
+          year: 2023,
+          total: 46,
+          months: [
+            { month: 1, count: 2 },
+            { month: 2, count: 3 },
+            { month: 3, count: 3 },
+            { month: 4, count: 4 },
+            { month: 5, count: 5 },
+            { month: 6, count: 3 },
+            { month: 7, count: 4 },
+            { month: 8, count: 3 },
+            { month: 9, count: 10 },
+            { month: 10, count: 4 },
+            { month: 11, count: 3 },
+            { month: 12, count: 2 }
+          ]
+        },
+        {
+          year: 2022,
+          total: 36,
+          months: [
+            { month: 1, count: 2 },
+            { month: 2, count: 2 },
+            { month: 3, count: 3 },
+            { month: 4, count: 3 },
+            { month: 5, count: 4 },
+            { month: 6, count: 2 },
+            { month: 7, count: 5 },
+            { month: 8, count: 6 },
+            { month: 9, count: 3 },
+            { month: 10, count: 2 },
+            { month: 11, count: 2 },
+            { month: 12, count: 2 }
+          ]
+        },
+        {
+          year: 2021,
+          total: 23,
+          months: [
+            { month: 1, count: 1 },
+            { month: 2, count: 1 },
+            { month: 3, count: 2 },
+            { month: 4, count: 2 },
+            { month: 5, count: 2 },
+            { month: 6, count: 1 },
+            { month: 7, count: 2 },
+            { month: 8, count: 3 },
+            { month: 9, count: 2 },
+            { month: 10, count: 4 },
+            { month: 11, count: 2 },
+            { month: 12, count: 1 }
+          ]
+        }
       ]
     },
     freedTotalBytes: 0

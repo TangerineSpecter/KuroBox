@@ -754,6 +754,11 @@ mod tests {
         assert!(overview.duplicates_count >= 1);
         assert!(overview.similar_groups_count >= 3);
         assert!(overview.utility_count >= 2);
+        assert!(!overview.insights.monthly_by_year.is_empty());
+        for item in &overview.insights.monthly_by_year {
+            let month_sum: i64 = item.months.iter().map(|m| m.count).sum();
+            assert_eq!(item.total, month_sum);
+        }
 
         let groups = state.db.query_asset_groups(None, 50).expect("query groups");
         assert!(groups.iter().any(|g| g.group_type == "exact"));

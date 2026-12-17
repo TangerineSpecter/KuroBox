@@ -1,12 +1,55 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 import { useCleanupStore } from "@/stores/cleanup";
 import { useLibraryStore } from "@/stores/library";
-import type { CategoryKey } from "@/types/media";
+import type { CategoryKey, YearlyMonthlyItem } from "@/types/media";
 import { formatBytes } from "@/utils/format";
 
 const library = useLibraryStore();
 const cleanup = useCleanupStore();
+
+const selectedYear = ref<number>(0);
+
+const availableYearEntries = computed<YearlyMonthlyItem[]>(() => {
+  const list = library.overview.insights.monthlyByYear ?? [];
+  if (list.length > 0) return list;
+  if (library.overview.insights.peakYear > 0) {
+    return [
+      {
+        year: library.overview.insights.peakYear,
+        total: library.overview.insights.peakYearCount,
+        months: library.overview.insights.peakYearMonthly
+      }
+    ];
+  }
+  return [];
+});
+
+watch(
+  availableYearEntries,
+  (entries) => {
+    if (entries.length === 0) {
+      selectedYear.value = 0;
+      return;
+    }
+    if (!entries.some((e) => e.year === selectedYear.value)) {
+      // 默认优先展示最新有记录年份，支持用户自由切换历年
+      selectedYear.value = entries[0].year;
+    }
+  },
+  { immediate: true }
+);
+
+const activeYearEntry = computed<YearlyMonthlyItem | null>(
+  () =>
+    availableYearEntries.value.find((e) => e.year === selectedYear.value) ??
+    availableYearEntries.value[0] ??
+    null
+);
+
+const activeMonths = computed(
+  () => activeYearEntry.value?.months ?? library.overview.insights.peakYearMonthly
+);
 
 const reclaimTotalBytes = computed(
   () =>
@@ -19,11 +62,23 @@ const reclaimTotalBytes = computed(
 const reclaimBase = computed(() => Math.max(1, reclaimTotalBytes.value));
 
 const maxMonthlyCount = computed(() =>
-  Math.max(
-    1,
-    ...library.overview.insights.peakYearMonthly.map((m) => m.count)
-  )
+  Math.max(1, ...activeMonths.value.map((m) => m.count))
 );
+
+const activeYearPeakMonth = computed(() => {
+  const year = activeYearEntry.value?.year ?? 0;
+  let best = { month: 0, count: 0 };
+  for (const m of activeMonths.value) {
+    if (m.count > best.count) {
+      best = m;
+    }
+  }
+  const label =
+    year > 0 && best.month > 0
+      ? `${year}.${String(best.month).padStart(2, "0")}`
+      : "—";
+  return { label, count: best.count };
+});
 
 function pctOfReclaim(bytes: number): string {
   return `${Math.min(100, (bytes / reclaimBase.value) * 100).toFixed(1)}%`;
@@ -324,26 +379,65 @@ function openCat(cat: CategoryKey) {
       </section>
     </div>
 
-    <!-- Row 4: Peak Year Monthly Activity -->
+    <!-- Row 4: Monthly Activity (Switchable by Year) -->
     <section class="flex flex-col gap-3 rounded-[18px] border border-[var(--card-border)] bg-[var(--card-light)] p-4">
-      <div class="flex items-baseline justify-between">
-        <h3 class="text-[15.5px] font-extrabold text-[var(--ink-primary)]">
-          {{
-            library.overview.insights.peakYear > 0
-              ? `${library.overview.insights.peakYear} 年月度拍摄活跃度`
-              : "月度拍摄活跃度"
-          }}
-        </h3>
-        <span class="text-[12px] text-[var(--ink-muted)]">
-          <template v-if="library.overview.insights.peakYear > 0">
+      <div class="flex flex-wrap items-center justify-between gap-2.5">
+        <div class="flex flex-wrap items-center gap-2.5">
+          <h3 class="text-[15.5px] font-extrabold text-[var(--ink-primary)]">
+            {{
+              activeYearEntry
+                ? `${activeYearEntry.year} 年月度拍摄活跃度`
+                : "月度拍摄活跃度"
+            }}
+          </h3>
+
+          <div
+            v-if="availableYearEntries.length > 1"
+            class="flex flex-wrap items-center gap-1 rounded-full border border-[var(--card-border)] bg-[#F4EFE2] p-0.5"
+            role="tablist"
+            aria-label="切换年份"
+          >
+            <button
+              v-for="entry in availableYearEntries"
+              :key="entry.year"
+              type="button"
+              role="tab"
+              :aria-selected="entry.year === activeYearEntry?.year"
+              class="inline-flex shrink-0 whitespace-nowrap cursor-pointer items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition"
+              :class="
+                entry.year === activeYearEntry?.year
+                  ? 'bg-[var(--card-dark)] text-[var(--ink-on-dark)]'
+                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+              "
+              :title="
+                entry.year === library.overview.insights.peakYear
+                  ? `${entry.year} 年（历史拍摄最多，共 ${entry.total} 项）`
+                  : `${entry.year} 年（共 ${entry.total} 项）`
+              "
+              @click="selectedYear = entry.year"
+            >
+              <span>{{ entry.year }}</span>
+              <span
+                v-if="entry.year === library.overview.insights.peakYear"
+                class="h-1.5 w-1.5 rounded-full bg-[var(--accent-red)]"
+                aria-hidden="true"
+              ></span>
+            </button>
+          </div>
+        </div>
+
+        <span class="shrink-0 text-[12px] text-[var(--ink-muted)]">
+          <template v-if="activeYearEntry">
             全年共
-            <strong class="text-[var(--ink-primary)]">
-              {{ library.overview.insights.peakYearCount }} 项
+            <strong class="serif-num text-[var(--ink-primary)]">
+              {{ activeYearEntry.total }} 项
             </strong>
-            · 峰值月份
-            <strong class="text-[var(--accent-red)]">
-              {{ library.overview.insights.peakMonth }}（{{ library.overview.insights.peakMonthCount }} 项）
-            </strong>
+            <template v-if="activeYearPeakMonth.count > 0">
+              · 当年峰值
+              <strong class="serif-num text-[var(--accent-red)]">
+                {{ activeYearPeakMonth.label }}（{{ activeYearPeakMonth.count }} 项）
+              </strong>
+            </template>
           </template>
           <template v-else>导入照片后自动绘制月度活跃曲线</template>
         </span>
@@ -351,10 +445,10 @@ function openCat(cat: CategoryKey) {
 
       <div class="grid h-[84px] grid-cols-12 items-end gap-2 pt-1">
         <div
-          v-for="m in library.overview.insights.peakYearMonthly"
+          v-for="m in activeMonths"
           :key="m.month"
           class="flex h-[82px] flex-col items-center justify-end gap-1.5"
-          :title="`${m.month}月 · ${m.count} 项`"
+          :title="`${activeYearEntry ? `${activeYearEntry.year}.` : ''}${String(m.month).padStart(2, '0')} · ${m.count} 项`"
         >
           <div class="flex h-[60px] w-full items-end justify-center">
             <div

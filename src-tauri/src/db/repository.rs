@@ -85,6 +85,14 @@ pub struct MonthCountItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct YearlyMonthlyItem {
+    pub year: i32,
+    pub total: i64,
+    pub months: Vec<MonthCountItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LibraryInsights {
     pub span_years: i32,
     pub span_months: i32,
@@ -99,6 +107,7 @@ pub struct LibraryInsights {
     pub active_months: i64,
     pub yearly_distribution: Vec<YearCountItem>,
     pub peak_year_monthly: Vec<MonthCountItem>,
+    pub monthly_by_year: Vec<YearlyMonthlyItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1150,6 +1159,21 @@ impl Database {
                 0
             };
 
+            let monthly_by_year: Vec<YearlyMonthlyItem> = year_counts
+                .iter()
+                .rev()
+                .map(|(year, total)| YearlyMonthlyItem {
+                    year: *year,
+                    total: *total,
+                    months: (1..=12)
+                        .map(|m| MonthCountItem {
+                            month: m,
+                            count: *year_month_counts.get(&(*year, m)).unwrap_or(&0),
+                        })
+                        .collect(),
+                })
+                .collect();
+
             let yearly_distribution: Vec<YearCountItem> = year_counts
                 .into_iter()
                 .rev()
@@ -1226,6 +1250,7 @@ impl Database {
                     active_months,
                     yearly_distribution,
                     peak_year_monthly,
+                    monthly_by_year,
                 },
                 freed_total_bytes,
             })
