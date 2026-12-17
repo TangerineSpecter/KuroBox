@@ -49,7 +49,7 @@ const headerMeta = computed(() => {
     case "swipe":
       return {
         title: "划一划",
-        sub: "键盘 ← → 切换照片，Space 保留标已整理，↑ 标记待删，↓ 移入废纸篓"
+        sub: ""
       };
     default:
       return {
@@ -111,13 +111,16 @@ onBeforeUnmount(() => {
     <div class="relative z-10 flex min-h-0 flex-1">
       <DesktopSidebar />
 
-      <main class="flex min-w-0 flex-1 flex-col gap-3.5 overflow-y-auto px-6 pt-4 pb-5">
+      <main
+        class="flex min-w-0 flex-1 flex-col overflow-y-auto"
+        :class="library.activeView === 'swipe' ? 'gap-2 px-4 py-3' : 'gap-3.5 px-6 pt-4 pb-5'"
+      >
         <header class="flex items-center justify-between gap-3">
           <div>
             <h1 class="text-[22px] leading-[1.2] font-extrabold text-[var(--ink-primary)]">
               {{ headerMeta.title }}
             </h1>
-            <p class="mt-0.5 text-[12.5px] text-[var(--ink-muted)]">
+            <p v-if="headerMeta.sub" class="mt-0.5 text-[12.5px] text-[var(--ink-muted)]">
               {{ headerMeta.sub }}
             </p>
           </div>

@@ -192,7 +192,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="flex flex-1 flex-col gap-3">
+  <div class="flex flex-1 flex-col gap-2">
     <!-- 切片范围切换条 -->
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="inline-flex flex-wrap rounded-full border border-[var(--card-border)] bg-[var(--card-light)] p-1">
@@ -258,17 +258,29 @@ onBeforeUnmount(() => {
 
     <!-- Dark Gallery Photo Stage -->
     <div
-      class="relative flex flex-col gap-2.5 overflow-hidden rounded-[20px] bg-[#181714] px-4 pt-3.5 pb-3.5 text-[var(--ink-on-dark)] shadow-[0_10px_26px_rgba(24,22,18,0.16)]"
+      class="relative flex flex-1 flex-col gap-2 overflow-hidden rounded-[16px] bg-[#181714] px-3 py-2.5 text-[var(--ink-on-dark)] shadow-[0_10px_26px_rgba(24,22,18,0.16)]"
     >
-      <div class="flex items-center justify-between text-[12px] text-[var(--ink-on-dark-muted)]">
-        <span class="truncate font-medium">
+      <div class="flex items-center gap-3 text-[12px] whitespace-nowrap text-[var(--ink-on-dark-muted)]">
+        <span class="flex-1 truncate font-medium">
           {{ currentAsset ? currentAsset.filename : "划一划" }}
         </span>
+        <button v-if="currentAsset"
+          type="button"
+          class="inline-flex cursor-pointer items-center gap-1 text-[var(--accent-gold)] hover:underline"
+          title="以原比例高清大图查看（支持 ← → 切换与 Z 放大细节）"
+          @click.stop="openSwipeLightbox"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="7" />
+            <path d="M21 21l-4.35-4.35M11 8v6M8 11h6" />
+          </svg>
+          <span>放大查看</span>
+        </button>
         <button v-if="settingsStore.semantic.count && currentAsset?.mediaType === 'image'" type="button"
-          class="ml-auto mr-3 cursor-pointer text-[var(--accent-gold)]" :disabled="searching" @click="findSimilar">
+          class="cursor-pointer text-[var(--accent-gold)]" :disabled="searching" @click="findSimilar">
           {{ searching ? "查找中…" : "找相似" }}
         </button>
-        <button v-if="cleanup.swipeHasMore" type="button" class="ml-auto mr-3 cursor-pointer text-[var(--accent-gold)]" :disabled="cleanup.swipeLoading" @click="cleanup.loadSwipePage()">
+        <button v-if="cleanup.swipeHasMore" type="button" class="cursor-pointer text-[var(--accent-gold)]" :disabled="cleanup.swipeLoading" @click="cleanup.loadSwipePage()">
           {{ cleanup.swipeLoading ? "加载中…" : "加载更多" }}
         </button>
         <span class="rounded-full bg-[rgba(255,250,238,0.1)] px-2.5 py-0.5 font-semibold text-[var(--ink-on-dark)]">
@@ -280,7 +292,7 @@ onBeforeUnmount(() => {
         </span>
       </div>
 
-      <div class="relative flex h-[272px] items-center justify-center">
+      <div class="relative flex min-h-[220px] flex-1 items-center justify-center">
         <button
           type="button"
           class="swipe-nav-arrow left-1"
@@ -312,23 +324,11 @@ onBeforeUnmount(() => {
               :key="currentAsset.id"
               :src="toHdThumbUrl(currentAsset.thumbUrl)"
               :alt="currentAsset.filename"
-              class="h-full w-full object-cover transition-opacity duration-150"
+              class="absolute inset-0 h-full w-full object-contain transition-opacity duration-150"
               :class="imageLoaded ? 'opacity-100' : 'opacity-0'"
               @load="imageLoaded = true"
               @error="imageLoaded = true"
             />
-            <button
-              type="button"
-              class="absolute right-2.5 bottom-2.5 inline-flex cursor-pointer items-center gap-1 rounded-full border border-white/20 bg-black/65 px-2.5 py-1 text-[11px] font-semibold text-[#FAF6EE] backdrop-blur-[2px] transition hover:bg-black/85"
-              title="以原比例高清大图查看（支持 ← → 切换与 Z 放大细节）"
-              @click.stop="openSwipeLightbox"
-            >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="11" cy="11" r="7" />
-                <path d="M21 21l-4.35-4.35M11 8v6M8 11h6" />
-              </svg>
-              <span>放大查看</span>
-            </button>
           </template>
           <div
             v-else
@@ -412,42 +412,23 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- Bottom Marked Photos List -->
-    <div
-      class="flex flex-col gap-2.5 rounded-[18px] border border-[var(--card-border)] bg-[var(--card-light)] px-4 py-3.5"
-    >
-      <div class="flex items-center justify-between text-[13px]">
-        <span class="inline-flex items-center gap-2 font-extrabold text-[var(--ink-primary)]">
-          <span>当前列表待清理</span>
-          <span
-            class="rounded-full border border-[#E8CBC2] bg-[#F8ECE8] px-2 py-0.5 text-[11.5px] font-bold text-[var(--accent-red)]"
-          >
-            {{ cleanup.markedSwipeAssets.length }} 张 ·
-            {{ formatBytes(cleanup.markedSwipeBytes) }}
-          </span>
-        </span>
-        <button
-          type="button"
-          class="cursor-pointer rounded-md px-1.5 py-0.5 text-[12.5px] text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink-primary)]"
-          @click="cleanup.swipeClearMarked"
-        >
-          清空标记
-        </button>
-      </div>
-
-      <div class="flex min-h-[78px] items-center gap-2.5 overflow-x-auto py-1">
-        <div
-          v-if="cleanup.markedSwipeAssets.length === 0"
-          class="w-full py-3 text-center text-[12.5px] text-[var(--ink-muted)]"
-        >
-          按键盘 ↑ 或点击「标记待删」，标记的照片会汇集在这里统一安全清理
+    <!-- 固定一行，避免标记时预览尺寸跳动 -->
+    <div class="flex items-center gap-3 rounded-[14px] border border-[var(--card-border)] bg-[var(--card-light)] px-3">
+      <div class="shrink-0 text-xs font-bold">
+        <div>当前列表待清理</div>
+        <div class="mt-0.5 text-[var(--accent-red)]">
+          {{ cleanup.markedSwipeAssets.length }} 张 · {{ formatBytes(cleanup.markedSwipeBytes) }}
         </div>
-
+      </div>
+      <div class="flex h-16 min-w-0 flex-1 items-center gap-2 overflow-x-auto">
+        <span v-if="!cleanup.markedSwipeAssets.length" class="text-xs text-[var(--ink-muted)]">
+          按 ↑ 标记待删，点击缩略图可回看
+        </span>
         <div
           v-for="item in cleanup.markedSwipeAssets"
           :key="item.id"
-          class="relative flex w-[74px] shrink-0 cursor-pointer flex-col items-center gap-1"
-          :title="`点击查看 ${item.filename}`"
+          class="relative flex w-[56px] shrink-0 cursor-pointer flex-col items-center gap-1"
+          :title="`点击查看 ${item.filename} · ${formatBytes(item.fileSize)}`"
           @click="cleanup.swipeJumpTo(item.id)"
         >
           <button
@@ -458,22 +439,23 @@ onBeforeUnmount(() => {
           >
             ×
           </button>
-          <div class="h-[52px] w-[70px] overflow-hidden rounded-[10px] border-2 border-[var(--accent-red)] shadow-sm">
+          <div class="h-10 w-[52px] overflow-hidden rounded-[10px] border-2 border-[var(--accent-red)] shadow-sm">
             <img :src="item.thumbUrl" :alt="item.filename" class="h-full w-full object-cover" />
           </div>
-          <span class="whitespace-nowrap text-[10.5px] text-[var(--ink-muted)]">
-            {{ formatBytes(item.fileSize) }}
-          </span>
         </div>
       </div>
-    </div>
-
-    <!-- Floating Finish CTA -->
-    <div class="flex justify-center pt-0.5">
+      <button
+        v-if="cleanup.markedSwipeAssets.length"
+        type="button"
+        class="cursor-pointer text-xs text-[var(--ink-secondary)] hover:underline"
+        @click="cleanup.swipeClearMarked"
+      >
+        清空标记
+      </button>
       <button
         type="button"
         :disabled="cleanup.markedSwipeAssets.length === 0"
-        class="inline-flex cursor-pointer items-center gap-2 rounded-full bg-[var(--card-dark)] px-6 py-2.5 text-[13.5px] font-bold text-[var(--ink-on-dark)] shadow-[0_10px_24px_rgba(28,27,23,0.24)] transition hover:-translate-y-0.5 hover:bg-[var(--accent-red)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:translate-y-0 disabled:hover:bg-[var(--card-dark)]"
+        class="inline-flex cursor-pointer items-center gap-2 rounded-full bg-[var(--card-dark)] px-4 py-2 text-[13.5px] font-bold text-[var(--ink-on-dark)] transition hover:-translate-y-0.5 hover:bg-[var(--accent-red)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:translate-y-0 disabled:hover:bg-[var(--card-dark)]"
         @click="cleanup.finishSwipeMarkedCleanup"
       >
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
@@ -481,11 +463,7 @@ onBeforeUnmount(() => {
           <path d="M8 6V4h8v2" />
           <path d="M19 6l-1 14H6L5 6" />
         </svg>
-        <span v-if="cleanup.markedSwipeAssets.length > 0">
-          完成整理 · 清理 {{ cleanup.markedSwipeAssets.length }} 张（释放
-          {{ formatBytes(cleanup.markedSwipeBytes) }}）
-        </span>
-        <span v-else>完成整理</span>
+        <span>完成整理{{ cleanup.markedSwipeAssets.length ? ` · 清理 ${cleanup.markedSwipeAssets.length} 张` : "" }}</span>
       </button>
     </div>
   </div>
@@ -516,14 +494,11 @@ onBeforeUnmount(() => {
 }
 
 .swipe-photo-frame {
-  width: 420px;
-  max-width: calc(100% - 104px);
-  height: 256px;
-  border-radius: 16px;
+  position: absolute;
+  inset: 0 46px;
+  border-radius: 6px;
   overflow: hidden;
-  position: relative;
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.42);
-  border: 2px solid rgba(255, 250, 238, 0.12);
+  border: 2px solid transparent;
   transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, border-color 0.2s ease;
 }
 
