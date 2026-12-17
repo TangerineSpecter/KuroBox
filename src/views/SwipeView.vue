@@ -4,7 +4,7 @@ import { useCleanupStore } from "@/stores/cleanup";
 import { useLibraryStore } from "@/stores/library";
 import { useLightboxStore } from "@/stores/lightbox";
 import { useSettingsStore } from "@/stores/settings";
-import type { CategoryKey } from "@/types/media";
+import { contentTagLabels, type CategoryKey } from "@/types/media";
 import {
   formatBytes,
   formatDateTime,
@@ -20,6 +20,11 @@ const lightbox = useLightboxStore();
 
 const animClass = ref("");
 const imageLoaded = ref(false);
+const filterPanel = ref<HTMLDetailsElement>();
+function closeOutside(event: MouseEvent) {
+  const panel = filterPanel.value;
+  if (panel && !panel.contains(event.target as Node)) panel.open = false;
+}
 
 const sliceOptions: Array<{ key: CategoryKey; label: string }> = [
   { key: "unreviewed", label: "待整理" },
@@ -56,10 +61,15 @@ watch(
 );
 
 function runAnimated(cls: string, action: () => void | Promise<void>) {
+  if (animClass.value || cleanup.swipeLoading) return;
+  const id = currentAsset.value?.id;
   animClass.value = cls;
   setTimeout(async () => {
-    await action();
-    animClass.value = "";
+    try {
+      if (id === currentAsset.value?.id) await action();
+    } finally {
+      animClass.value = "";
+    }
   }, 150);
 }
 
@@ -113,6 +123,11 @@ function openSwipeLightbox() {
 
 function onKeyDown(e: KeyboardEvent) {
   if (library.activeView !== "swipe") return;
+  if (filterPanel.value?.open) {
+    if (e.key === "Escape") filterPanel.value.open = false;
+    return;
+  }
+  if (e.target instanceof Element && e.target.closest("details") && e.key === " ") return;
   if (
     lightbox.isOpen ||
     cleanup.modalOpen ||
@@ -142,10 +157,12 @@ function onKeyDown(e: KeyboardEvent) {
 
 onMounted(() => {
   window.addEventListener("keydown", onKeyDown);
+  document.addEventListener("click", closeOutside);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKeyDown);
+  document.removeEventListener("click", closeOutside);
 });
 </script>
 
@@ -170,6 +187,40 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
+      <details v-if="cleanup.swipeFilterCategory !== 'videos'" ref="filterPanel" class="relative mr-auto">
+        <summary
+          class="flex cursor-pointer list-none items-center gap-1.5 rounded-full border border-[var(--card-border)] px-3 py-1.5 text-xs font-bold"
+          :class="cleanup.swipeTags.length ? 'bg-[var(--card-dark)] text-[var(--ink-on-dark)]' : 'bg-[var(--card-light)]'"
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <path d="M2 3h12M4.5 8h7M7 13h2"/>
+          </svg>
+          {{ cleanup.swipeTags.length ? contentTagLabels[cleanup.swipeTags[0]] : "分类筛选" }}
+          <span v-if="cleanup.swipeTags.length > 1">+{{ cleanup.swipeTags.length - 1 }}</span>
+          <span aria-hidden="true">⌄</span>
+        </summary>
+        <div class="absolute top-full right-0 z-30 mt-2 w-[316px] rounded-2xl border border-[var(--card-border)] bg-[var(--card-light)] p-4 text-xs shadow-xl">
+          <div class="mb-3 flex items-center justify-between">
+            <strong>分类筛选 · 符合任一项</strong>
+            <button type="button" class="cursor-pointer text-[var(--accent-blue)]" @click="cleanup.toggleSwipeTag()">重置</button>
+          </div>
+          <div class="flex flex-wrap gap-1.5">
+            <button
+              v-for="(label, tag) in contentTagLabels" :key="tag" type="button"
+              class="cursor-pointer rounded-lg border border-[var(--card-border)] px-2.5 py-1.5 font-semibold"
+              :class="cleanup.swipeTags.includes(tag) ? 'bg-[var(--card-dark)] text-[var(--ink-on-dark)]' : 'hover:bg-black/5'"
+              :aria-pressed="cleanup.swipeTags.includes(tag)"
+              @click="cleanup.toggleSwipeTag(tag)"
+            >{{ label }}</button>
+          </div>
+          <div class="mt-3 flex items-center gap-3">
+            <span class="flex-1 leading-5 text-[var(--ink-muted)]">
+              {{ !library.isDemoMode && !settingsStore.settings.enableVisionAi ? "开启 Vision AI 并重新扫描，可识别画面和截图文字。" : "仅清理当前列表中已标记的照片。" }}
+            </span>
+            <button type="button" class="cursor-pointer rounded-full bg-[var(--card-dark)] px-4 py-2 font-bold text-[var(--ink-on-dark)]" @click="filterPanel && (filterPanel.open = false)">完成</button>
+          </div>
+        </div>
+      </details>
       <button
         v-if="currentAsset && currentAsset.sourceType === 'local'"
         type="button"
@@ -186,8 +237,11 @@ onBeforeUnmount(() => {
     >
       <div class="flex items-center justify-between text-[12px] text-[var(--ink-on-dark-muted)]">
         <span class="truncate font-medium">
-          {{ currentAsset ? currentAsset.filename : "当前筛选已整理完毕" }}
+          {{ currentAsset ? currentAsset.filename : "划一划" }}
         </span>
+        <button v-if="cleanup.swipeHasMore" type="button" class="ml-auto mr-3 cursor-pointer text-[var(--accent-gold)]" :disabled="cleanup.swipeLoading" @click="cleanup.loadSwipePage()">
+          {{ cleanup.swipeLoading ? "加载中…" : "加载更多" }}
+        </button>
         <span class="rounded-full bg-[rgba(255,250,238,0.1)] px-2.5 py-0.5 font-semibold text-[var(--ink-on-dark)]">
           {{
             currentAsset
@@ -253,7 +307,7 @@ onBeforeUnmount(() => {
           >
             <div class="text-[32px]">🐾</div>
             <div class="text-[15px] font-bold">
-              {{ library.overview.totalCount === 0 ? "尚未导入任何照片" : "这一批照片已经划完啦" }}
+              {{ library.overview.totalCount === 0 ? "尚未导入任何照片" : cleanup.swipeLoading ? "正在读取…" : cleanup.swipeTags.length ? "没有符合所选分类的照片" : "这一批照片已经划完啦" }}
             </div>
             <button
               v-if="library.overview.totalCount === 0"
@@ -264,7 +318,8 @@ onBeforeUnmount(() => {
               导入照片源
             </button>
             <div v-else class="text-[12px] text-[#9D978B]">
-              可切换上方切片分类或导入更多本地文件夹
+              <button v-if="cleanup.swipeTags.length" type="button" class="cursor-pointer text-[var(--accent-gold)]" @click="cleanup.toggleSwipeTag()">清除分类筛选</button>
+              <span v-else>可切换上方范围或导入更多本地文件夹</span>
             </div>
           </div>
         </div>
@@ -283,6 +338,7 @@ onBeforeUnmount(() => {
 
       <div class="text-center text-[12.5px] text-[#D7D1C5]">
         <template v-if="currentAsset">
+          <span v-for="tag in currentAsset.contentTags" :key="tag" class="mr-1.5 rounded-md bg-white/10 px-2 py-1 text-[var(--accent-gold)]">{{ contentTagLabels[tag] }}</span>
           {{ formatDateTime(currentAsset.takenAt) }} ·
           <template v-if="formatResolution(currentAsset.width, currentAsset.height)">
             {{ formatResolution(currentAsset.width, currentAsset.height) }} ·
@@ -295,7 +351,7 @@ onBeforeUnmount(() => {
             · iCloud 云端
           </span>
         </template>
-        <template v-else>所有待划照片都已处理完毕</template>
+        <template v-else>可切换范围或分类继续整理</template>
       </div>
 
       <div class="flex flex-wrap items-center justify-center gap-2.5">
@@ -333,7 +389,7 @@ onBeforeUnmount(() => {
     >
       <div class="flex items-center justify-between text-[13px]">
         <span class="inline-flex items-center gap-2 font-extrabold text-[var(--ink-primary)]">
-          <span>已标记待清理列表</span>
+          <span>当前列表待清理</span>
           <span
             class="rounded-full border border-[#E8CBC2] bg-[#F8ECE8] px-2 py-0.5 text-[11.5px] font-bold text-[var(--accent-red)]"
           >

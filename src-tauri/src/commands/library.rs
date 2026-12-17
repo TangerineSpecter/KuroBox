@@ -50,10 +50,11 @@ pub fn get_asset_groups(
     state: State<'_, AppState>,
     group_type: Option<String>,
     limit: Option<usize>,
+    offset: Option<usize>,
 ) -> Result<Vec<AssetGroupDto>, String> {
     state
         .db
-        .query_asset_groups(group_type.as_deref(), limit.unwrap_or(80))
+        .query_asset_groups_page(group_type.as_deref(), limit.unwrap_or(80), offset.unwrap_or(0))
 }
 
 /// 统一安全删除入口（红线：绝不静默永久删除；本地文件移入 macOS 废纸篓，PhotoKit 移入“最近删除”保留 30 天）

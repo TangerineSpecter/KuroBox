@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, HashSet};
 pub const SUBTYPE_LIVE_PHOTO: u32 = 1 << 0;
 pub const SUBTYPE_SCREENSHOT: u32 = 1 << 1;
 pub const SUBTYPE_BURST: u32 = 1 << 2;
+pub const SUBTYPE_CAMERA: u32 = 1 << 6;
+pub const SUBTYPE_PHONE: u32 = 1 << 7;
 pub const SUBTYPE_RAW: u32 = 1 << 3;
 pub const SUBTYPE_FAVORITE: u32 = 1 << 4;
 pub const SUBTYPE_SCREEN_RECORDING: u32 = 1 << 5;
@@ -39,6 +41,7 @@ pub struct MediaAssetDto {
     pub utility_category: Option<String>,
     pub utility_reason: Option<String>,
     pub ocr_summary: Option<String>,
+    pub content_tags: Vec<String>,
     pub thumb_url: String,
 }
 
@@ -215,6 +218,7 @@ pub struct CleanupLogDto {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetQueryFilter {
+    pub content_tags: Option<Vec<String>>,
     pub category: Option<String>,
     pub source_root: Option<String>,
     pub media_type: Option<String>,
@@ -379,7 +383,7 @@ impl Database {
 
             {
                 let mut select_stmt = tx.prepare_cached(
-                    "SELECT file_size, mtime, deleted_at, source_root, width, height, taken_at
+                    "SELECT file_size, mtime, deleted_at, source_root, width, height, taken_at, media_subtypes
                      FROM assets WHERE external_id = ?1",
                 )?;
                 let mut fix_root_stmt = tx.prepare_cached(
@@ -411,12 +415,13 @@ impl Database {
                         height = CASE WHEN excluded.height > 0 THEN excluded.height ELSE assets.height END,
                         media_subtypes = excluded.media_subtypes,
                         content_id = excluded.content_id,
+                        phash = NULL,
                         scan_stage = 0,
                         deleted_at = NULL",
                 )?;
 
                 for item in items {
-                    let existing: Option<(i64, i64, Option<i64>, String, i32, i32, Option<i64>)> =
+                    let existing: Option<(i64, i64, Option<i64>, String, i32, i32, Option<i64>, u32)> =
                         select_stmt
                             .query_row(params![item.external_id], |r| {
                                 Ok((
@@ -427,11 +432,12 @@ impl Database {
                                     r.get(4)?,
                                     r.get(5)?,
                                     r.get(6)?,
+                                    r.get(7)?,
                                 ))
                             })
                             .optional()?;
 
-                    if let Some((old_size, old_mtime, deleted_at, old_root, old_w, old_h, old_taken)) =
+                    if let Some((old_size, old_mtime, deleted_at, old_root, old_w, old_h, old_taken, old_types)) =
                         existing
                     {
                         if old_size == item.file_size
@@ -439,6 +445,7 @@ impl Database {
                             && deleted_at.is_none()
                         {
                             if old_root != item.source_root
+                                || old_types != item.media_subtypes
                                 || (old_w == 0 && item.width > 0)
                                 || (old_h == 0 && item.height > 0)
                                 || old_taken.unwrap_or(0) == 0
@@ -1123,10 +1130,12 @@ impl Database {
             )?;
 
             let similar_groups_count: i64 = conn.query_row(
-                "SELECT COUNT(DISTINCT g.group_id)
-                 FROM asset_groups g
-                 JOIN assets a ON a.id = g.asset_id
-                 WHERE a.deleted_at IS NULL",
+                "SELECT COUNT(*) FROM (
+                    SELECT g.group_id FROM asset_groups g
+                    JOIN assets a ON a.id = g.asset_id
+                    WHERE a.deleted_at IS NULL
+                    GROUP BY g.group_id HAVING COUNT(*) >= 2
+                 )",
                 [],
                 |r| r.get(0),
             )?;
@@ -1415,6 +1424,12 @@ impl Database {
         let mut conditions: Vec<String> = vec!["a.deleted_at IS NULL".into()];
         let mut bind_values: Vec<Value> = Vec::new();
 
+        if let Some(tags) = filter.content_tags.as_ref().filter(|t| !t.is_empty()) {
+            bind_values.push(Value::Text(serde_json::to_string(tags).map_err(|e| e.to_string())?));
+            conditions.push("a.id IN (SELECT asset_id FROM asset_tags WHERE tag IN
+                (SELECT value FROM json_each(?1)))".into());
+        }
+
         if let Some(cat) = filter.category.as_deref() {
             match cat {
                 "unreviewed" => conditions.push("a.reviewed = 0".into()),
@@ -1529,7 +1544,8 @@ impl Database {
                     a.media_subtypes, a.scan_stage, a.reviewed,
                     an.aesthetic_score, an.blur_score, COALESCE(an.is_utility, 0),
                     an.utility_category, an.utility_reason, an.ocr_summary,
-                    an.overall_score
+                    an.overall_score,
+                    (SELECT json_group_array(tag) FROM asset_tags WHERE asset_id = a.id) AS content_tags
              FROM assets a
              LEFT JOIN asset_analysis an ON an.asset_id = a.id
              WHERE {where_sql}
@@ -1610,34 +1626,31 @@ impl Database {
         group_type_filter: Option<&str>,
         limit: usize,
     ) -> Result<Vec<AssetGroupDto>, String> {
+        self.query_asset_groups_page(group_type_filter, limit, 0)
+    }
+
+    pub fn query_asset_groups_page(
+        &self,
+        group_type_filter: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<AssetGroupDto>, String> {
         self.with_conn(|conn| {
-            let group_ids: Vec<(i64, String)> = if let Some(gt) = group_type_filter {
-                let mut s = conn.prepare(
-                    "SELECT DISTINCT g.group_id, g.group_type
-                     FROM asset_groups g
-                     JOIN assets a ON a.id = g.asset_id
-                     WHERE a.deleted_at IS NULL AND g.group_type = ?1
-                     ORDER BY g.group_id ASC
-                     LIMIT ?2",
-                )?;
-                let res = s
-                    .query_map(params![gt, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
-                    .collect::<Result<Vec<_>, _>>()?;
-                res
-            } else {
-                let mut s = conn.prepare(
-                    "SELECT DISTINCT g.group_id, g.group_type
-                     FROM asset_groups g
-                     JOIN assets a ON a.id = g.asset_id
-                     WHERE a.deleted_at IS NULL
-                     ORDER BY g.group_id ASC
-                     LIMIT ?1",
-                )?;
-                let res = s
-                    .query_map(params![limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
-                    .collect::<Result<Vec<_>, _>>()?;
-                res
-            };
+            // 分页前排除已不足两项的组，保证偏移量与实际返回组数一致。
+            let mut groups = conn.prepare(
+                "SELECT g.group_id, g.group_type
+                 FROM asset_groups g
+                 JOIN assets a ON a.id = g.asset_id
+                 WHERE a.deleted_at IS NULL AND (?1 IS NULL OR g.group_type = ?1)
+                 GROUP BY g.group_id HAVING COUNT(*) >= 2
+                 ORDER BY g.group_id ASC
+                 LIMIT ?2 OFFSET ?3",
+            )?;
+            let group_ids = groups
+                .query_map(params![group_type_filter, limit as i64, offset as i64], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
 
             let mut result = Vec::with_capacity(group_ids.len());
             let mut member_stmt = conn.prepare(
@@ -1807,6 +1820,10 @@ fn map_asset_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaAssetDto> {
         utility_category: row.get(19)?,
         utility_reason: row.get(20)?,
         ocr_summary: row.get(21)?,
+        content_tags: match row.as_ref().column_index("content_tags") {
+            Ok(index) => serde_json::from_str(&row.get::<_, String>(index)?).unwrap_or_default(),
+            Err(_) => Vec::new(),
+        },
         thumb_url: format!("thumb://localhost/{id}"),
     })
 }

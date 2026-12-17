@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { useLibraryStore } from "@/stores/library";
-import type { CategoryKey, MediaAssetDto } from "@/types/media";
+import type { AssetPageDto, CategoryKey, ContentTag, MediaAssetDto } from "@/types/media";
 
 export const CATEGORY_META: Record<
   CategoryKey,
@@ -93,7 +93,6 @@ export const useCleanupStore = defineStore("cleanup", () => {
       subtitle?: string;
     }
   ) {
-    const library = useLibraryStore();
     currentCategory.value = category;
     currentSourceRoot.value = options?.sourceRoot;
     currentAlbumLocalId.value = options?.albumLocalId;
@@ -103,24 +102,48 @@ export const useCleanupStore = defineStore("cleanup", () => {
         : undefined;
     customModalTitle.value = options?.title ?? null;
     customModalSubtitle.value = options?.subtitle ?? null;
-    selectedIds.value = new Set();
     modalOpen.value = true;
+    await resetModalPage();
+  }
+
+  let pager: ((offset: number) => Promise<AssetPageDto>) | undefined;
+  const modalTotal = ref(0);
+  const modalError = ref(false);
+  const modalHasMore = computed(() => modalItems.value.length < modalTotal.value);
+
+  async function resetModalPage() {
+    selectedIds.value = new Set();
+    modalItems.value = [];
+    modalTotal.value = 0;
+    modalLoading.value = false;
+    pager = useLibraryStore().createAssetPager(
+      currentCategory.value, currentSourceRoot.value,
+      currentAlbumLocalId.value, currentScoreRange.value
+    );
+    await loadModalPage();
+  }
+
+  async function loadModalPage() {
+    const request = pager;
+    if (!request || modalLoading.value) return;
     modalLoading.value = true;
+    modalError.value = false;
     try {
-      modalItems.value = currentScoreRange.value
-        ? await library.loadScoreRangeAssets(
-            currentScoreRange.value.min,
-            currentScoreRange.value.max
-          )
-        : options?.albumLocalId
-          ? await library.loadPhotoKitAlbumAssets(options.albumLocalId)
-          : await library.loadCategoryAssets(category, options?.sourceRoot);
+      const page = await request(modalItems.value.length);
+      if (request !== pager) return;
+      modalItems.value.push(...page.items);
+      modalTotal.value = currentCategory.value === "random" || !page.items.length
+        ? modalItems.value.length : page.totalCount;
+    } catch {
+      if (request === pager) modalError.value = true;
     } finally {
-      modalLoading.value = false;
+      if (request === pager) modalLoading.value = false;
     }
   }
 
   function closeModal() {
+    pager = undefined;
+    modalItems.value = [];
     modalOpen.value = false;
     selectedIds.value = new Set();
     customModalTitle.value = null;
@@ -184,30 +207,48 @@ export const useCleanupStore = defineStore("cleanup", () => {
     const library = useLibraryStore();
     const targets = selectedItems.value;
     if (targets.length === 0) return;
+    const previous = pager;
     await library.slimLivePhotos(targets);
-    modalItems.value = currentScoreRange.value
-      ? await library.loadScoreRangeAssets(
-          currentScoreRange.value.min,
-          currentScoreRange.value.max
-        )
-      : currentAlbumLocalId.value
-        ? await library.loadPhotoKitAlbumAssets(currentAlbumLocalId.value)
-        : await library.loadCategoryAssets(
-            currentCategory.value,
-            currentSourceRoot.value
-          );
-    selectedIds.value = new Set();
+    if (previous === pager) await resetModalPage();
   }
 
-  async function refreshSwipeDeck(category?: CategoryKey) {
-    const library = useLibraryStore();
-    if (category) {
-      swipeFilterCategory.value = category;
-    }
-    const list = await library.loadCategoryAssets(swipeFilterCategory.value);
-    swipeDeck.value = list.slice(0, 100);
+  const swipeTags = ref<ContentTag[]>([]);
+  const swipeLoading = ref(false);
+  const swipeHasMore = ref(false);
+  let swipeRequest = 0;
+
+  async function refreshSwipeDeck(category = swipeFilterCategory.value, tags = swipeTags.value) {
+    swipeFilterCategory.value = category;
+    swipeTags.value = category === "videos" ? [] : [...tags];
+    swipeDeck.value = [];
     swipeIndex.value = 0;
-    swipeMarkedIds.value = [];
+    swipeHasMore.value = false;
+    await loadSwipePage();
+  }
+
+  async function loadSwipePage() {
+    const library = useLibraryStore();
+    const request = ++swipeRequest;
+    const category = swipeFilterCategory.value;
+    const offset = swipeDeck.value.length;
+    swipeLoading.value = true;
+    try {
+      const page = await library.createAssetPager(category, undefined, undefined, undefined, [...swipeTags.value])(offset);
+      if (request !== swipeRequest) return;
+      swipeDeck.value.push(...page.items);
+      swipeHasMore.value = category !== "random" && page.items.length > 0 &&
+        swipeDeck.value.length < page.totalCount;
+    } catch (err) {
+      if (request === swipeRequest) library.showToast(`读取分类失败：${String(err)}`);
+    } finally {
+      if (request === swipeRequest) swipeLoading.value = false;
+    }
+  }
+
+  function toggleSwipeTag(tag?: ContentTag) {
+    const tags = swipeTags.value;
+    return refreshSwipeDeck(swipeFilterCategory.value, !tag ? [] :
+      tags.includes(tag) ? tags.filter((t) => t !== tag) : [...tags, tag]);
   }
 
   function swipePrev() {
@@ -263,8 +304,9 @@ export const useCleanupStore = defineStore("cleanup", () => {
   function swipeClearMarked() {
     if (swipeMarkedIds.value.length === 0) return;
     const library = useLibraryStore();
-    swipeMarkedIds.value = [];
-    library.showToast("已清空所有待删标记");
+    const visible = new Set(markedSwipeAssets.value.map((item) => item.id));
+    swipeMarkedIds.value = swipeMarkedIds.value.filter((id) => !visible.has(id));
+    library.showToast("已清空当前列表的待删标记");
   }
 
   async function swipeDeleteCurrentDirect(): Promise<boolean> {
@@ -310,6 +352,10 @@ export const useCleanupStore = defineStore("cleanup", () => {
     currentSourceRoot,
     modalItems,
     modalLoading,
+    modalError,
+    modalTotal,
+    modalHasMore,
+    loadModalPage,
     selectedIds,
     selectedItems,
     unselectedItems,
@@ -317,6 +363,11 @@ export const useCleanupStore = defineStore("cleanup", () => {
     selectedCloudBytes,
     selectedTotalBytes,
     swipeFilterCategory,
+    swipeTags,
+    swipeLoading,
+    swipeHasMore,
+    loadSwipePage,
+    toggleSwipeTag,
     swipeDeck,
     swipeIndex,
     swipeMarkedIds,

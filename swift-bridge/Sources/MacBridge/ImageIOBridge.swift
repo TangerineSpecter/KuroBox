@@ -10,6 +10,8 @@ private struct MediaMetadataDTO: Encodable {
     let duration: Double
     let takenAt: Int64
     let hasCameraExif: Bool
+    var make: String?
+    var model: String?
 }
 
 private func parseExifDateString(_ raw: String) -> Int64? {
@@ -139,7 +141,9 @@ public func mac_read_media_metadata(
         height: height,
         duration: 0.0,
         takenAt: takenAt,
-        hasCameraExif: hasCameraExif
+        hasCameraExif: hasCameraExif,
+        make: tiffDict?[kCGImagePropertyTIFFMake] as? String,
+        model: tiffDict?[kCGImagePropertyTIFFModel] as? String
     )
     guard let json = encodeJSON(dto), let cStr = allocateCString(json) else { return -3 }
     outJsonPtr.pointee = cStr

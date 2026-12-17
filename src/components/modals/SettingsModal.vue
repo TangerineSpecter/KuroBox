@@ -182,7 +182,7 @@ async function handleOpenGitHub() {
                 启用 Apple Silicon Vision AI 分析
               </div>
               <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
-                扫描时调用 NPU 复合推理（768d 特征向量、美学分、isUtility 与二维码 OCR）
+                扫描时识别画面、截图文字与二维码，并进行美学评分。开启后重新扫描可补齐「划一划」分类。
               </div>
             </div>
             <button

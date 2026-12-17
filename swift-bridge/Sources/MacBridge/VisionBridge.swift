@@ -14,6 +14,7 @@ public func mac_analyze_image_vision(
     _ imageBytes: UnsafePointer<UInt8>?,
     _ imageLen: Int,
     _ runOcr: Bool,
+    _ tagsOnly: Bool,
     _ outResult: UnsafeMutablePointer<VisionAnalysisResult>?
 ) -> Int32 {
     guard let imageBytes, imageLen > 0, let outResult else {
@@ -31,6 +32,18 @@ public func mac_analyze_image_vision(
         status_code: 0
     )
 
+    return autoreleasepool {
+        analyzeImage(imageBytes, imageLen, runOcr, tagsOnly, outResult)
+    }
+}
+
+private func analyzeImage(
+    _ imageBytes: UnsafePointer<UInt8>,
+    _ imageLen: Int,
+    _ runOcr: Bool,
+    _ tagsOnly: Bool,
+    _ outResult: UnsafeMutablePointer<VisionAnalysisResult>
+) -> Int32 {
     let data = Data(bytes: imageBytes, count: imageLen)
     let handler = VNImageRequestHandler(data: data, options: [:])
 
@@ -38,10 +51,11 @@ public func mac_analyze_image_vision(
     let classifyRequest = VNClassifyImageRequest()
     let barcodeRequest = VNDetectBarcodesRequest()
 
-    var requests: [VNRequest] = [featureRequest, classifyRequest, barcodeRequest]
+    var requests: [VNRequest] = [classifyRequest]
+    if !tagsOnly { requests += [featureRequest, barcodeRequest] }
     var aestheticsRequestAny: Any?
 
-    if #available(macOS 15.0, *) {
+    if #available(macOS 15.0, *), !tagsOnly {
         let aestheticsRequest = VNCalculateImageAestheticsScoresRequest()
         aestheticsRequestAny = aestheticsRequest
         requests.append(aestheticsRequest)
@@ -50,7 +64,7 @@ public func mac_analyze_image_vision(
     var ocrRequest: VNRecognizeTextRequest?
     if runOcr {
         let textReq = VNRecognizeTextRequest()
-        textReq.recognitionLevel = .fast
+        textReq.recognitionLevel = .accurate
         textReq.usesLanguageCorrection = false
         textReq.recognitionLanguages = ["zh-Hans", "en-US"]
         ocrRequest = textReq

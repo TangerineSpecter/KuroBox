@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import ScrollLoader from "@/components/ScrollLoader.vue";
 import SimilarGroupCard from "@/components/gallery/SimilarGroupCard.vue";
 import UtilityCleanupView from "@/components/gallery/UtilityCleanupView.vue";
 import VirtualGallery from "@/components/gallery/VirtualGallery.vue";
@@ -67,6 +68,14 @@ const filteredGroups = computed(() => {
 const visibleGroups = computed(() =>
   filteredGroups.value.slice(0, visibleGroupLimit.value)
 );
+
+function showMoreGroups() {
+  if (visibleGroups.value.length < filteredGroups.value.length) {
+    visibleGroupLimit.value += PAGE_STEP;
+  } else {
+    void library.loadMoreGroups();
+  }
+}
 
 const exactNonRecommendedTargets = computed(() => {
   const list: MediaAssetDto[] = [];
@@ -143,7 +152,7 @@ async function handleCleanGallerySelected() {
           "
           @click="activeTab = 'groups'"
         >
-          重复与相似组 ({{ library.assetGroups.length }})
+          重复与相似组 ({{ library.moreGroups ? library.overview.similarGroupsCount : library.assetGroups.length }})
         </button>
         <button
           type="button"
@@ -177,7 +186,7 @@ async function handleCleanGallerySelected() {
         class="cursor-pointer rounded-full bg-[var(--accent-red)] px-4 py-1.5 text-[12.5px] font-bold text-[#FAF6EE] hover:bg-[var(--accent-red-dark)]"
         @click="handleCleanAllExact"
       >
-        一键清理全部完全重复 {{ exactNonRecommendedTargets.length }} 张（释放
+        清理{{ library.moreGroups ? "已加载的" : "全部" }}完全重复 {{ exactNonRecommendedTargets.length }} 张（释放
         {{ formatBytes(exactReclaimableBytes) }}）
       </button>
 
@@ -216,7 +225,7 @@ async function handleCleanGallerySelected() {
       </div>
 
       <div
-        v-if="filteredGroups.length === 0"
+        v-if="filteredGroups.length === 0 && !library.moreGroups"
         class="flex flex-col items-center justify-center gap-2 rounded-[18px] border border-[var(--card-border)] bg-[var(--card-light)] py-14 text-[var(--ink-muted)]"
       >
         <div class="text-[32px]">🐾</div>
@@ -231,18 +240,16 @@ async function handleCleanGallerySelected() {
         @clean="handleCleanGroup"
       />
 
-      <div
-        v-if="visibleGroups.length < filteredGroups.length"
-        class="flex justify-center pt-1"
-      >
-        <button
-          type="button"
-          class="cursor-pointer rounded-full border border-[var(--card-border)] bg-[var(--card-light)] px-5 py-1.5 text-[12px] font-bold text-[var(--ink-primary)] hover:bg-[#F7F2E6]"
-          @click="visibleGroupLimit += PAGE_STEP"
-        >
-          展开更多分组（剩余 {{ filteredGroups.length - visibleGroups.length }} 组）
-        </button>
-      </div>
+      <button
+        v-if="library.groupsError && visibleGroups.length === filteredGroups.length"
+        class="py-2 text-[13px] text-[var(--accent-red)]"
+        @click="library.loadMoreGroups"
+      >分组加载失败，点击重试</button>
+      <ScrollLoader
+        v-else-if="!library.groupsLoading && (visibleGroups.length < filteredGroups.length || library.moreGroups)"
+        :key="groupFilter + ':' + visibleGroups.length + ':' + library.assetGroups.length"
+        @load="showMoreGroups"
+      />
     </div>
 
     <!-- Tab 2: 废片分类审查 -->
@@ -293,20 +300,17 @@ async function handleCleanGallerySelected() {
         :items="library.galleryAssets"
         :selected-ids="gallerySelectedIds"
         @toggle="toggleGalleryAsset"
-      />
-
-      <div
-        v-if="library.galleryAssets.length < library.galleryTotalCount"
-        class="flex justify-center pt-1"
       >
         <button
-          type="button"
-          class="cursor-pointer rounded-full border border-[var(--card-border)] bg-[var(--card-light)] px-5 py-1.5 text-[12px] font-bold text-[var(--ink-primary)] hover:bg-[#F7F2E6]"
-          @click="library.loadGalleryPage(undefined, true)"
-        >
-          加载更多（剩余 {{ library.galleryTotalCount - library.galleryAssets.length }} 项）
-        </button>
-      </div>
+          v-if="library.galleryError"
+          class="w-full py-2 text-[13px] text-[var(--accent-red)]"
+          @click="library.loadGalleryPage(undefined, library.galleryAssets.length > 0)"
+        >画廊加载失败，点击重试</button>
+        <ScrollLoader
+          v-else-if="!library.galleryLoading && library.galleryAssets.length < library.galleryTotalCount"
+          @load="library.loadGalleryPage(undefined, true)"
+        />
+      </VirtualGallery>
     </div>
   </div>
 </template>

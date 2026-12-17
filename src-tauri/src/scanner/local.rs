@@ -153,7 +153,12 @@ impl MediaSource for LocalDirectorySource {
                     fallback_ts
                 };
 
-                let mut subtypes: u32 = 0;
+                let mut subtypes: u32 = if is_video { 0 } else {
+                    crate::engine::tags::device_type(
+                        native_meta.make.as_deref().unwrap_or_default(),
+                        native_meta.model.as_deref().unwrap_or_default(),
+                    )
+                };
                 if is_raw {
                     subtypes |= SUBTYPE_RAW;
                 }

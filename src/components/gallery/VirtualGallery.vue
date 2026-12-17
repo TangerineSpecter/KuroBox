@@ -181,5 +181,6 @@ function openGalleryLightbox(item: MediaAssetDto) {
         </div>
       </div>
     </div>
+    <slot />
   </div>
 </template>

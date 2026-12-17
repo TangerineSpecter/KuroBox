@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ScrollLoader from "@/components/ScrollLoader.vue";
 import { computed } from "vue";
 import { CATEGORY_META, useCleanupStore } from "@/stores/cleanup";
 import { useLibraryStore } from "@/stores/library";
@@ -89,12 +90,12 @@ function openItemLightbox(index: number) {
         </div>
 
         <div class="flex-1 overflow-y-auto px-5 py-4">
-          <div v-if="cleanup.modalLoading" class="py-10 text-center text-[13px] text-[var(--ink-muted)]">
+          <div v-if="cleanup.modalLoading && !cleanup.modalItems.length" class="py-10 text-center text-[13px] text-[var(--ink-muted)]">
             正在加载真实媒体清单…
           </div>
 
           <div
-            v-else-if="cleanup.modalItems.length === 0"
+            v-else-if="!cleanup.modalError && cleanup.modalItems.length === 0"
             class="py-10 text-center text-[13.5px] text-[var(--ink-muted)]"
           >
             <div class="mb-2 text-[28px]">🐾</div>
@@ -121,6 +122,7 @@ function openItemLightbox(index: number) {
                 @click.stop="openItemLightbox(idx)"
               >
                 <img
+                  loading="lazy"
                   :src="item.thumbUrl"
                   :alt="item.filename"
                   class="h-full w-full object-cover"
@@ -199,12 +201,25 @@ function openItemLightbox(index: number) {
               </button>
             </div>
           </div>
+          <button
+            v-if="cleanup.modalError"
+            class="w-full py-3 text-[13px] text-[var(--accent-red)]"
+            @click="cleanup.loadModalPage"
+          >加载失败，点击重试</button>
+          <ScrollLoader
+            v-else-if="cleanup.modalHasMore"
+            :key="cleanup.modalItems.length"
+            @load="cleanup.loadModalPage"
+          />
         </div>
 
         <div
           v-if="cleanup.modalItems.length > 0"
           class="flex flex-col gap-2 border-t border-[var(--divider-light)] bg-[var(--card-light)] px-5 py-3.5"
         >
+          <div v-if="cleanup.modalHasMore" class="text-[12px] text-[var(--ink-muted)]">
+            已加载 {{ cleanup.modalItems.length }} / {{ cleanup.modalTotal }} 项 · 全选和保留仅作用于已加载项
+          </div>
           <div
             v-if="cleanup.selectedCloudBytes > 0"
             class="rounded-[10px] bg-[#EEF3F7] px-3 py-1.5 text-[11.5px] text-[var(--accent-blue)]"
@@ -221,7 +236,7 @@ function openItemLightbox(index: number) {
                   {{ formatBytes(cleanup.selectedTotalBytes) }}
                 </strong>
               </template>
-              <template v-else>共 {{ cleanup.modalItems.length }} 项 · 已选 0 项</template>
+              <template v-else><span v-if="!cleanup.modalHasMore">共 {{ cleanup.modalTotal }} 项 · </span>已选 0 项</template>
             </span>
 
             <div class="flex flex-wrap items-center gap-2">

@@ -139,6 +139,12 @@ function demoAsset(
     utilityCategory: null,
     utilityReason: null,
     ocrSummary: null,
+    contentTags: mediaType === "video" ? [] :
+      scene === "cat" ? ["cat", "phone"] :
+      scene === "mountain" || scene === "sunset" ? ["scenery", "camera"] :
+      scene === "coffee" ? ["food"] : scene === "park" ? ["dog"] :
+      title.includes("订单") ? ["shopping"] : title.includes("账单") ? ["payment"] :
+      scene === "shot" ? ["document"] : [],
     thumbUrl: buildDemoSceneSvgDataUri(scene, title),
     demoScene: scene,
     demoTitle: title,

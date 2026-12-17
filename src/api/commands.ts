@@ -51,11 +51,13 @@ export async function fetchAssetsPage(
 
 export async function fetchAssetGroups(
   groupType?: string | null,
-  limit = 80
+  limit = 80,
+  offset = 0
 ): Promise<AssetGroupDto[]> {
   if (!isTauriRuntime()) return [];
   return tauriInvoke<AssetGroupDto[]>("get_asset_groups", {
     groupType: groupType ?? null,
+    offset,
     limit
   });
 }

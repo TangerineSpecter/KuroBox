@@ -34,6 +34,7 @@ import { useCleanupStore } from "@/stores/cleanup";
 import { useSettingsStore } from "@/stores/settings";
 import type {
   AssetGroupDto,
+  AssetPageDto,
   AssetQueryFilter,
   CategoryKey,
   CleanupLogDto,
@@ -203,6 +204,38 @@ export const useLibraryStore = defineStore("library", () => {
     await refreshFromBackend(true);
   }
 
+  const groupsLoading = ref(false);
+  const groupsError = ref(false);
+  const moreGroups = computed(() =>
+    !isDemoMode.value && assetGroups.value.length < overview.value.similarGroupsCount
+  );
+
+  async function loadMoreGroups() {
+    if (!moreGroups.value || groupsLoading.value) return;
+    const current = assetGroups.value;
+    groupsLoading.value = true;
+    groupsError.value = false;
+    try {
+      const groups = await fetchAssetGroups(null, 80, current.length);
+      if (current !== assetGroups.value) return;
+      const seen = new Set(current.map((g) => g.groupId));
+      const next = groups.filter((g) => !seen.has(g.groupId));
+      if (!next.length) {
+        groupsError.value = true;
+        return;
+      }
+      current.push(...next);
+    } catch {
+      if (current === assetGroups.value) groupsError.value = true;
+    } finally {
+      groupsLoading.value = false;
+    }
+  }
+
+  let galleryRequest = 0;
+  const galleryLoading = ref(false);
+  const galleryError = ref(false);
+
   async function loadGalleryPage(
     patch?: Partial<AssetQueryFilter>,
     append = false
@@ -232,16 +265,30 @@ export const useLibraryStore = defineStore("library", () => {
       return;
     }
 
-    const offset = append ? galleryAssets.value.length : 0;
-    const page = await fetchAssetsPage({
-      ...galleryFilter.value,
-      offset,
-      largeVideoThresholdMb: settingsStore.settings.largeVideoThresholdMb
-    });
-    galleryAssets.value = append
-      ? [...galleryAssets.value, ...page.items]
-      : page.items;
-    galleryTotalCount.value = page.totalCount;
+    if (append && galleryLoading.value) return;
+    const request = ++galleryRequest;
+    galleryLoading.value = true;
+    galleryError.value = false;
+    try {
+      const page = await fetchAssetsPage({
+        ...galleryFilter.value,
+        offset: append ? galleryAssets.value.length : 0,
+        largeVideoThresholdMb: settingsStore.settings.largeVideoThresholdMb
+      });
+      if (request !== galleryRequest) return;
+      if (append) galleryAssets.value.push(...page.items);
+      else galleryAssets.value = page.items;
+      galleryTotalCount.value = page.items.length ? page.totalCount : galleryAssets.value.length;
+    } catch {
+      if (request !== galleryRequest) return;
+      if (!append) {
+        galleryAssets.value = [];
+        galleryTotalCount.value = 0;
+      }
+      galleryError.value = true;
+    } finally {
+      if (request === galleryRequest) galleryLoading.value = false;
+    }
   }
 
   async function refreshFromBackend(silent = false) {
@@ -282,12 +329,16 @@ export const useLibraryStore = defineStore("library", () => {
             false
           )
         ]);
+        groupsError.value = false;
         assetGroups.value = groups;
         utilityAssets.value = utils;
         await loadGalleryPage({ offset: 0 }, false);
       } else {
         assetGroups.value = [];
         utilityAssets.value = [];
+        galleryRequest++;
+        galleryLoading.value = false;
+        galleryError.value = false;
         galleryAssets.value = [];
         galleryTotalCount.value = 0;
       }
@@ -446,69 +497,56 @@ export const useLibraryStore = defineStore("library", () => {
     showToast("正在取消当前扫描任务…");
   }
 
-  async function loadCategoryAssets(
+  function createAssetPager(
     category: CategoryKey,
-    sourceRoot?: string
-  ): Promise<MediaAssetDto[]> {
-    if (isDemoMode.value || !isTauriRuntime()) {
-      const list = demoCategories.value[category] || demoCategories.value.all;
-      return sourceRoot ? list.filter((i) => i.sourceRoot === sourceRoot) : list;
-    }
-    const settingsStore = useSettingsStore();
-    if (sourceRoot) {
-      const page = await fetchAssetsPage({
+    sourceRoot?: string,
+    albumLocalId?: string,
+    score?: { min: number; max: number },
+    contentTags?: AssetQueryFilter["contentTags"]
+  ): (offset: number) => Promise<AssetPageDto> {
+    const limit = category === "random" ? 10 : 200;
+    const settings = useSettingsStore().settings;
+    const demo = isDemoMode.value || !isTauriRuntime();
+    // 系统相册接口一次枚举整个相册，复用本次打开时的结果。
+    let cached: MediaAssetDto[] | undefined;
+    return async (offset) => {
+      if (demo || albumLocalId) {
+        if (!cached) {
+          if (!demo && albumLocalId) {
+            const album = photoKitAlbums.value.find((a) => a.localId === albumLocalId);
+            cached = await fetchPhotoKitAlbumAssets(albumLocalId, album?.assetCount || overview.value.totalCount);
+          } else if (score) {
+            cached = demoCategories.value.all.filter((item) => {
+              const value = item.overallScore ?? 68;
+              return item.mediaType === "image" && value >= score.min &&
+                (score.max >= 100 ? value <= score.max : value < score.max);
+            }).sort((a, b) => (b.overallScore ?? 0) - (a.overallScore ?? 0));
+          } else {
+            const list = demoCategories.value[category] || demoCategories.value.all;
+            cached = list.filter((item) =>
+              (!sourceRoot || item.sourceRoot === sourceRoot) &&
+              (category !== "unreviewed" || !item.reviewed) &&
+              (!contentTags?.length || item.contentTags?.some((tag) => contentTags.includes(tag)))
+            );
+          }
+        }
+        return { items: cached.slice(offset, offset + limit), totalCount: cached.length };
+      }
+      return fetchAssetsPage({
+        category: sourceRoot || score ? undefined : category,
+        contentTags,
         sourceRoot,
-        limit: 200,
-        offset: 0,
-        sortBy: "date_desc",
-        largeVideoThresholdMb: settingsStore.settings.largeVideoThresholdMb
+        mediaType: score ? "image" : undefined,
+        scoreMin: score?.min,
+        scoreMax: score?.max,
+        sortBy: score ? "score_desc" : category === "random" ? "random"
+          : category === "videos" || category === "largevideos" ? "size_desc" : "date_desc",
+        onlyUnreviewed: category === "random" && settings.scanUnreviewedOnly,
+        largeVideoThresholdMb: settings.largeVideoThresholdMb,
+        limit,
+        offset
       });
-      return page.items;
-    }
-    return fetchCategoryAssets(
-      category,
-      category === "random" ? 10 : 200,
-      0,
-      settingsStore.settings.largeVideoThresholdMb,
-      settingsStore.settings.scanUnreviewedOnly
-    );
-  }
-
-  async function loadPhotoKitAlbumAssets(
-    albumLocalId: string
-  ): Promise<MediaAssetDto[]> {
-    if (isDemoMode.value || !isTauriRuntime()) {
-      return demoCategories.value.all;
-    }
-    return fetchPhotoKitAlbumAssets(albumLocalId, 500);
-  }
-
-  async function loadScoreRangeAssets(
-    scoreMin: number,
-    scoreMax: number
-  ): Promise<MediaAssetDto[]> {
-    if (isDemoMode.value || !isTauriRuntime()) {
-      return [...demoCategories.value.all]
-        .filter((i) => {
-          if (i.mediaType !== "image") return false;
-          const s = i.overallScore ?? 68;
-          return scoreMax >= 100
-            ? s >= scoreMin && s <= scoreMax
-            : s >= scoreMin && s < scoreMax;
-        })
-        .sort((a, b) => (b.overallScore ?? 0) - (a.overallScore ?? 0));
-    }
-    const settingsStore = useSettingsStore();
-    const page = await fetchAssetsPage({
-      mediaType: "image",
-      scoreMin,
-      scoreMax,
-      sortBy: "score_desc",
-      limit: 300,
-      offset: 0,
-      largeVideoThresholdMb: settingsStore.settings.largeVideoThresholdMb
-    });
-    return page.items;
+    };
   }
 
   async function markAssetsReviewed(assetIds: number[], reviewed: boolean) {
@@ -742,6 +780,12 @@ export const useLibraryStore = defineStore("library", () => {
     setActiveView,
     toggleSortBy,
     initLibrary,
+    galleryLoading,
+    galleryError,
+    groupsLoading,
+    groupsError,
+    moreGroups,
+    loadMoreGroups,
     loadGalleryPage,
     refreshFromBackend,
     pickAndScanLocalDirectory,
@@ -752,9 +796,7 @@ export const useLibraryStore = defineStore("library", () => {
     reclusterWithCurrentSettings,
     resetLibraryIndex,
     cancelActiveScan,
-    loadCategoryAssets,
-    loadPhotoKitAlbumAssets,
-    loadScoreRangeAssets,
+    createAssetPager,
     markAssetsReviewed,
     startVisionScoring,
     slimLivePhotos,

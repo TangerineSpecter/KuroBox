@@ -118,6 +118,11 @@ pub fn run_all_stages(
             .par_iter()
             .map(|&asset| {
                 let cache_file = state.thumb_cache_path(asset.id);
+                if asset.scan_stage < 2 && asset.phash.is_none() {
+                    // 同路径替换文件后，旧缓存不能用于新照片的内容分类。
+                    let _ = std::fs::remove_file(&cache_file);
+                    let _ = std::fs::remove_file(state.thumb_hd_cache_path(asset.id));
+                }
                 let Some(jpeg_bytes) = generate_and_cache_thumbnail(
                     &asset.source_type,
                     &asset.external_id,
@@ -231,13 +236,23 @@ pub fn run_all_stages(
     }
 
     // 3B. 开启 Vision AI 时执行 NPU 复合推理（FeaturePrint + 美学 + isUtility + 分类 + 二维码 + 按需 OCR）
-    let need_vision: Vec<&AssetScanRow> = refreshed_assets
-        .iter()
-        .filter(|a| a.media_type == "image" && a.scan_stage < 3)
-        .collect();
-
-    if enable_vision_ai && !need_vision.is_empty() {
-        let vision_total = need_vision.len().min(600);
+    if enable_vision_ai {
+        let missing = state.db.missing_classifications()?;
+        // 保留原有的每轮 600 项复合分析预算，其余图片只补标签和 OCR。
+        let mut full_budget = 600;
+        let need_vision: Vec<_> = refreshed_assets
+            .iter()
+            .filter(|a| a.media_type == "image")
+            .filter_map(|a| {
+                if a.scan_stage < 3 && full_budget > 0 {
+                    full_budget -= 1;
+                    Some((a, false))
+                } else {
+                    missing.contains(&a.id).then_some((a, true))
+                }
+            })
+            .collect();
+        let vision_total = need_vision.len();
         emit_stage(
             app,
             state,
@@ -247,14 +262,22 @@ pub fn run_all_stages(
             vision_total,
         );
 
-        for (idx, asset) in need_vision.iter().take(vision_total).enumerate() {
+        for (idx, (asset, tags_only)) in need_vision.into_iter().enumerate() {
             if cancelled(state) {
                 return Ok(());
             }
             let cache_file = state.thumb_cache_path(asset.id);
-            if let Ok(bytes) = std::fs::read(&cache_file) {
+            if let Some(bytes) = generate_and_cache_thumbnail(
+                &asset.source_type, &asset.external_id, &asset.media_type, &cache_file,
+            ) {
                 let is_screenshot = (asset.media_subtypes & SUBTYPE_SCREENSHOT) != 0;
-                if let Ok(vision) = swift_bridge::analyze_image_vision(&bytes, is_screenshot) {
+                let small = (1..600).contains(&asset.width.max(asset.height));
+                let analysis = swift_bridge::analyze_image_vision(&bytes, is_screenshot || small, tags_only);
+                if tags_only {
+                    if let Ok(vision) = &analysis {
+                        state.db.save_classification(asset.id, vision)?;
+                    }
+                } else if let Ok(vision) = analysis {
                     let labels_json = serde_json::to_string(&vision.labels).ok();
                     let util_class = classify_utility(&UtilitySignals {
                         media_type: &asset.media_type,
@@ -268,7 +291,7 @@ pub fn run_all_stages(
                         has_face: asset.has_face,
                         blur_score: asset.blur_score,
                         exposure_score: asset.exposure_score,
-                        ocr_summary: vision.ocr_text.as_deref(),
+                        ocr_summary: if is_screenshot { vision.ocr_text.as_deref() } else { None },
                     });
 
                     let (is_util, util_cat, mut util_reason) = match util_class {
@@ -363,6 +386,7 @@ pub fn run_all_stages(
     );
 
     let (groups_count, dup_count) = run_clustering_and_scoring(state, similarity_level)?;
+    state.db.refresh_content_tags(|| cancelled(state))?;
     state.update_progress(|p| {
         p.similar_groups_found = groups_count;
         p.duplicates_found = dup_count;
@@ -956,6 +980,10 @@ mod tests {
         }
 
         let groups = state.db.query_asset_groups(None, 50).expect("query groups");
+        assert_eq!(overview.similar_groups_count, groups.len() as i64);
+        let second = state.db.query_asset_groups_page(None, 1, 1).expect("second group");
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].group_id, groups[1].group_id);
         assert!(groups.iter().any(|g| g.group_type == "exact"));
         assert!(groups.iter().any(|g| g.group_type == "raw_pair"));
         assert!(groups

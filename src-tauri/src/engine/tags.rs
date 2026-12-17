@@ -1,0 +1,247 @@
+use crate::db::repository::{SUBTYPE_CAMERA, SUBTYPE_PHONE, SUBTYPE_RAW, SUBTYPE_SCREENSHOT};
+use crate::db::Database;
+use crate::ffi::swift_bridge::VisionLabel;
+use std::collections::BTreeSet;
+
+pub fn device_type(make: &str, model: &str) -> u32 {
+    let make = make.trim().to_ascii_lowercase();
+    let model = model.trim().to_ascii_lowercase();
+    if ["iphone", "pixel ", "sm-", "galaxy ", "xperia "]
+        .iter()
+        .any(|p| model.starts_with(p))
+        || matches!(make.as_str(), "xiaomi" | "oppo" | "vivo" | "oneplus")
+    {
+        SUBTYPE_PHONE
+    } else if [
+        "eos ",
+        "canon eos",
+        "nikon ",
+        "ilce-",
+        "dsc-",
+        "lumix ",
+        "pentax ",
+    ]
+    .iter()
+    .any(|p| model.starts_with(p))
+        || matches!(
+            make.as_str(),
+            "canon" | "nikon corporation" | "fujifilm" | "leica camera ag" | "olympus corporation"
+        )
+    {
+        SUBTYPE_CAMERA
+    } else {
+        0
+    }
+}
+
+fn classify(
+    bits: u32,
+    face: bool,
+    labels: &[VisionLabel],
+    text: &str,
+    small: bool,
+) -> BTreeSet<&'static str> {
+    let mut tags = BTreeSet::new();
+    if bits & SUBTYPE_PHONE != 0 {
+        tags.insert("phone");
+    }
+    if bits & SUBTYPE_CAMERA != 0 {
+        tags.insert("camera");
+    }
+    if bits & SUBTYPE_RAW != 0 {
+        tags.insert("raw");
+    }
+    if face {
+        tags.insert("people");
+    }
+    for label in labels.iter().filter(|l| l.confidence >= 0.25) {
+        let tag = match label.identifier.as_str() {
+            "cat" | "adult_cat" | "kitten" => "cat",
+            "dog" | "bulldog" | "husky" | "sheepdog" => "dog",
+            "people" => "people",
+            "mountain" | "beach" | "lake" | "forest" | "ocean" | "sky" | "blue_sky"
+            | "night_sky" | "sunset_sunrise" | "waterfall" | "river" => "scenery",
+            "food" | "dessert" | "seafood" | "coffee" | "frozen_dessert" => "food",
+            "building" | "skyscraper" => "building",
+            "videogame" => "game",
+            "illustrations" => "illustration",
+            "document" | "receipt" => "document",
+            _ => continue,
+        };
+        tags.insert(tag);
+    }
+    let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
+    if has(&[
+        "加入购物车",
+        "立即购买",
+        "订单编号",
+        "淘宝",
+        "京东",
+        "拼多多",
+        "商品详情",
+    ]) {
+        tags.insert("shopping");
+    }
+    if has(&["游戏设置", "开始游戏", "战斗胜利", "排位赛", "游戏结束"]) {
+        tags.insert("game");
+    }
+    if has(&["微信聊天", "按住说话", "发送消息", "聊天记录"]) {
+        tags.insert("chat");
+    }
+    if has(&["付款成功", "支付成功", "转账成功", "收款金额"]) {
+        tags.insert("payment");
+    }
+    if small
+        && bits & (SUBTYPE_CAMERA | SUBTYPE_PHONE | SUBTYPE_RAW | SUBTYPE_SCREENSHOT) == 0
+        && (tags.contains("illustration") || !text.trim().is_empty())
+    {
+        tags.insert("meme");
+    }
+    tags
+}
+
+impl Database {
+    pub fn save_classification(
+        &self,
+        id: i64,
+        vision: &crate::ffi::swift_bridge::VisionAnalysis,
+    ) -> Result<(), String> {
+        let labels = serde_json::to_string(&vision.labels).map_err(|e| e.to_string())?;
+        self.with_conn(|conn| {
+            conn.execute("INSERT INTO asset_analysis(asset_id,top_labels,ocr_summary) VALUES (?1,?2,?3)
+                ON CONFLICT(asset_id) DO UPDATE SET top_labels=excluded.top_labels, ocr_summary=excluded.ocr_summary",
+                (id,labels,&vision.ocr_text))?;
+            Ok(())
+        })
+    }
+
+    pub fn missing_classifications(&self) -> Result<std::collections::HashSet<i64>, String> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT a.id FROM assets a LEFT JOIN asset_analysis an ON an.asset_id=a.id
+                WHERE a.deleted_at IS NULL AND a.media_type='image' AND an.top_labels IS NULL",
+            )?;
+            let ids = stmt.query_map([], |row| row.get(0))?.collect();
+            ids
+        })
+    }
+
+    // 复用已有识别结果，分批更新变化的标签，避免长时间持有数据库锁。
+    pub fn refresh_content_tags(&self, cancelled: impl Fn() -> bool) -> Result<(), String> {
+        let mut cursor = 0i64;
+        while !cancelled() {
+            let next = self.with_conn(|conn| {
+                let tx = conn.transaction()?;
+                let mut last = None;
+                {
+                    let mut stmt = tx.prepare("SELECT a.id, a.media_subtypes, COALESCE(an.has_face, 0),
+                        COALESCE(an.top_labels, '[]'), COALESCE(an.ocr_summary, ''),
+                        MAX(a.width, a.height) BETWEEN 1 AND 599,
+                        (SELECT group_concat(tag, ',') FROM (SELECT tag FROM asset_tags WHERE asset_id=a.id ORDER BY tag))
+                        FROM assets a LEFT JOIN asset_analysis an ON an.asset_id=a.id
+                        WHERE a.deleted_at IS NULL AND a.media_type='image' AND a.id>?1 ORDER BY a.id LIMIT 256")?;
+                    let mut rows = stmt.query([cursor])?;
+                    let mut insert = tx.prepare("INSERT INTO asset_tags(asset_id, tag) VALUES (?1, ?2)")?;
+                    while let Some(row) = rows.next()? {
+                        let id: i64 = row.get(0)?;
+                        last = Some(id);
+                        let labels: Vec<VisionLabel> = serde_json::from_str(&row.get::<_, String>(3)?).unwrap_or_default();
+                        let tags = classify(row.get(1)?, row.get(2)?, &labels, &row.get::<_, String>(4)?, row.get(5)?);
+                        if tags.iter().copied().collect::<Vec<_>>().join(",") == row.get::<_, Option<String>>(6)?.unwrap_or_default() {
+                            continue;
+                        }
+                        tx.execute("DELETE FROM asset_tags WHERE asset_id=?1", [id])?;
+                        for tag in tags { insert.execute((id, tag))?; }
+                    }
+                }
+                tx.commit()?;
+                Ok(last)
+            })?;
+            match next {
+                Some(id) => cursor = id,
+                None => break,
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::repository::AssetQueryFilter;
+    use std::path::Path;
+
+    #[test]
+    fn device_and_content_signals_stay_independent() {
+        assert_eq!(device_type("Apple", "iPhone 15 Pro"), SUBTYPE_PHONE);
+        assert_eq!(device_type("Canon", "EOS 5D Mark IV"), SUBTYPE_CAMERA);
+        assert_eq!(device_type("Sony", "ILCE-7M4"), SUBTYPE_CAMERA);
+        assert_eq!(device_type("", ""), 0);
+        let labels = [VisionLabel {
+            identifier: "illustrations".into(),
+            confidence: 0.85,
+        }];
+        assert!(classify(0, false, &labels, "", true).contains("meme"));
+        assert!(!classify(0, false, &[], "", true).contains("meme"));
+        let tags = classify(
+            SUBTYPE_SCREENSHOT,
+            false,
+            &labels,
+            "订单编号 支付成功",
+            true,
+        );
+        assert_eq!(
+            tags,
+            BTreeSet::from(["illustration", "shopping", "payment"])
+        );
+        assert_eq!(
+            classify(SUBTYPE_RAW | SUBTYPE_PHONE, false, &[], "", false),
+            BTreeSet::from(["phone", "raw"])
+        );
+    }
+
+    #[test]
+    fn filter_before_paging_union_and_refresh() {
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        db.with_conn(|c| {
+            c.execute_batch(
+                r#"
+          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<605)
+          INSERT INTO assets(id,external_id,source_type,filename,file_size,mtime,scan_stage)
+          SELECT i, i, 'local','sample.jpg',1,i,3 FROM n;
+          INSERT INTO asset_analysis(asset_id,top_labels,ocr_summary) VALUES
+          (1,'[{"identifier":"cat","confidence":0.96}]','开始游戏'),
+          (2,'[{"identifier":"videogame","confidence":0.82}]',NULL),
+          (3,'[{"identifier":"kitten","confidence":0.9}]',NULL);
+          UPDATE assets SET reviewed=1 WHERE id=3;
+        "#,
+            )
+        })
+        .unwrap();
+        assert_eq!(db.missing_classifications().unwrap().len(), 602);
+        db.refresh_content_tags(|| false).unwrap();
+        let mut filter = AssetQueryFilter {
+            content_tags: Some(vec!["cat".into(), "game".into()]),
+            category: Some("unreviewed".into()),
+            limit: Some(1),
+            offset: Some(1),
+            ..Default::default()
+        };
+        let page = db.query_assets_page(&filter).unwrap();
+        assert_eq!(page.total_count, 2);
+        assert_eq!(page.items[0].id, 1);
+        assert_eq!(page.items[0].content_tags, ["cat", "game"]);
+        db.with_conn(|c| {
+            c.execute_batch(
+                "UPDATE asset_analysis SET top_labels='[]',ocr_summary=NULL WHERE asset_id=1",
+            )
+        })
+        .unwrap();
+        db.refresh_content_tags(|| false).unwrap();
+        filter.offset = None;
+        assert_eq!(db.query_assets_page(&filter).unwrap().total_count, 1);
+        filter.content_tags = Some(vec![]);
+        assert_eq!(db.query_assets_page(&filter).unwrap().total_count, 604);
+    }
+}

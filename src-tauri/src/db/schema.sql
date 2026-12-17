@@ -95,3 +95,19 @@ CREATE INDEX IF NOT EXISTS idx_assets_phash ON assets(phash);
 CREATE INDEX IF NOT EXISTS idx_assets_source_root ON assets(source_root);
 CREATE INDEX IF NOT EXISTS idx_groups_type ON asset_groups(group_type);
 CREATE INDEX IF NOT EXISTS idx_analysis_overall_score ON asset_analysis(overall_score);
+
+-- 内容标签独立于清理建议，一张照片可有多个标签。
+CREATE TABLE IF NOT EXISTS asset_tags (
+    asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    tag TEXT NOT NULL,
+    PRIMARY KEY (asset_id, tag)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_tags_lookup ON asset_tags(tag, asset_id);
+
+CREATE TRIGGER IF NOT EXISTS invalidate_replaced_photo
+AFTER UPDATE OF file_size, mtime ON assets
+WHEN OLD.file_size <> NEW.file_size OR OLD.mtime <> NEW.mtime
+BEGIN
+    DELETE FROM asset_tags WHERE asset_id = NEW.id;
+    DELETE FROM asset_analysis WHERE asset_id = NEW.id;
+END;
