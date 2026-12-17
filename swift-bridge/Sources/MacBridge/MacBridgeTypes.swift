@@ -46,7 +46,7 @@ public func mac_bridge_version(
     }
 
     let caps = BridgeCapabilities(
-        bridgeVersion: "0.0.1",
+        bridgeVersion: "1.0.0",
         osVersion: osVersion,
         supportsAestheticsV15: supportsAesthetics,
         supportsFoundationModels: kuroboxFoundationModelsAvailable(),

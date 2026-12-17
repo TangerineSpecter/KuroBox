@@ -2032,7 +2032,7 @@ dependencies = [
 
 [[package]]
 name = "kurobox"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "blake3",
  "chrono",

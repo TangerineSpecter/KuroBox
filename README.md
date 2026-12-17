@@ -1,6 +1,6 @@
 # 黑猫相册 · KuroBox（macOS 桌面端）
 
-![Version](https://img.shields.io/badge/version-v0.0.1-A95140?style=flat-square)
+![Version](https://img.shields.io/badge/version-v1.0.0-A95140?style=flat-square)
 ![Platform](https://img.shields.io/badge/macOS-15%2B%20%7C%20Apple%20Silicon-1C1B17?style=flat-square&logo=apple&logoColor=F7F3E9)
 ![Tauri](https://img.shields.io/badge/Tauri-2.0-3C5D7A?style=flat-square&logo=tauri&logoColor=white)
 ![Vue](https://img.shields.io/badge/Vue-3%20%2B%20TypeScript-4B7A5E?style=flat-square&logo=vuedotjs&logoColor=white)

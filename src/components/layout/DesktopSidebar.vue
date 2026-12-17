@@ -56,7 +56,7 @@ function openQuickCategory(cat: CategoryKey) {
             黑猫相册
           </span>
           <span class="brand-version-plate serif-num" :title="`当前版本 v${appVersion}`">
-            v{{ appVersion }}
+            <span class="brand-version-prefix">v</span><span>{{ appVersion }}</span>
           </span>
         </div>
         <div class="mt-0.5 text-[11px] text-[var(--ink-muted)]">KuroBox · Studio</div>
@@ -267,19 +267,62 @@ function openQuickCategory(cat: CategoryKey) {
 }
 
 .brand-version-plate {
+  position: relative;
   display: inline-flex;
-  align-items: center;
-  padding: 1.5px 6px;
-  border-radius: 6px;
+  align-items: baseline;
+  gap: 0.5px;
+  padding: 2.5px 9px;
+  border-radius: 5px;
   font-size: 10px;
-  line-height: 1.2;
-  letter-spacing: 0.02em;
-  color: #6B5120;
-  background: linear-gradient(180deg, #FDF9EE 0%, #EEE3C6 100%);
-  border: 1px solid #D5C296;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: 0.04em;
+  color: #EBD499;
+  background: linear-gradient(180deg, #2B2822 0%, #1B1A16 100%);
+  border: 1px solid rgba(206, 179, 114, 0.72);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.78),
-    0 1px 2px rgba(45, 38, 26, 0.08);
+    inset 0 1px 0 rgba(246, 227, 176, 0.22),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.45),
+    0 1px 2px rgba(28, 27, 23, 0.16);
+  transform: translateY(0.5px);
+  white-space: nowrap;
   flex-shrink: 0;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.brand-version-plate::before,
+.brand-version-plate::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 2.2px;
+  height: 2.2px;
+  border-radius: 999px;
+  transform: translateY(-50%);
+  background: radial-gradient(circle at 35% 35%, #F7E7B8 0%, #B79348 100%);
+  box-shadow: 0 0.5px 0 rgba(0, 0, 0, 0.65);
+}
+
+.brand-version-plate::before {
+  left: 3.5px;
+}
+
+.brand-version-plate::after {
+  right: 3.5px;
+}
+
+.brand-version-plate:hover {
+  border-color: #DFC27A;
+  box-shadow:
+    inset 0 1px 0 rgba(246, 227, 176, 0.3),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.45),
+    0 2px 5px rgba(28, 27, 23, 0.22);
+}
+
+.brand-version-prefix {
+  font-size: 9px;
+  font-weight: 600;
+  opacity: 0.76;
+  margin-right: 0.5px;
 }
 </style>

@@ -498,7 +498,7 @@ mod tests {
     #[test]
     fn swift_bridge_ffi_roundtrip_works() {
         let caps = get_bridge_capabilities().expect("mac_bridge_version should succeed");
-        assert_eq!(caps.bridge_version, "0.0.1");
+        assert_eq!(caps.bridge_version, "1.0.0");
         assert!(!caps.os_version.is_empty());
         assert!(caps.supports_aesthetics_v15);
 
