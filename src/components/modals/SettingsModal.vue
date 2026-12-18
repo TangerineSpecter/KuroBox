@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import { invokeRevealInFinder } from "@/api/commands";
 import { isTauriRuntime, openExternalUrl } from "@/api/tauri";
 import AppLogoIcon from "@/components/common/AppLogoIcon.vue";
 import {
@@ -50,9 +51,56 @@ const currentIconSummary = computed(() => {
   return `${currentIconOption.value.shortName} · ${currentBackdropOption.value.name}`;
 });
 
+const semanticPercent = computed(() => {
+  const { count, total } = settingsStore.semantic;
+  if (!total || total <= 0) return 0;
+  return Math.min(100, Math.round((count / total) * 100));
+});
+
+const semanticScanPercent = computed(() => {
+  const { processed, total } = library.scanProgress;
+  if (!total || total <= 0) return 0;
+  return Math.min(100, Math.round((processed / total) * 100));
+});
+
+const displayThumbCacheDir = computed(() => {
+  const dir = settingsStore.capabilities?.thumbCacheDir ?? "";
+  return dir.replace(/^\/Users\/[^/]+(?=\/|$)/, "~");
+});
+
 function swatchBackground(opt: AppIconBackdropOption): string {
   const stops = opt.stops.map((s) => `${s.color} ${s.offset}`).join(", ");
   return `linear-gradient(135deg, ${stops})`;
+}
+
+async function handleToggleSemantic() {
+  if (settingsStore.semanticBusy || library.scanProgress.isRunning) return;
+  if (settingsStore.semantic.enabled) {
+    await settingsStore.manageSemantic("disable");
+  } else {
+    await settingsStore.manageSemantic("enable");
+  }
+}
+
+async function handleCopyCacheDir() {
+  const dir = settingsStore.capabilities?.thumbCacheDir;
+  if (!dir) return;
+  try {
+    await navigator.clipboard.writeText(dir);
+    library.showToast("已复制缓存目录路径");
+  } catch (err) {
+    library.showToast(`复制失败：${String(err)}`);
+  }
+}
+
+async function handleRevealCacheDir() {
+  const dir = settingsStore.capabilities?.thumbCacheDir;
+  if (!dir) return;
+  try {
+    await invokeRevealInFinder(dir);
+  } catch (err) {
+    library.showToast(`无法打开访达：${String(err)}`);
+  }
 }
 
 async function handleSelectAppIcon(opt: AppIconOption) {
@@ -354,47 +402,181 @@ async function openLink(url: string) {
             ></button>
           </div>
 
-          <section v-if="inTauri" class="rounded-2xl border border-[var(--card-border)] bg-[var(--card-light)] p-3.5 text-xs">
-            <div class="flex items-center justify-between gap-2">
-              <strong class="text-[13.5px]">增强内容分类</strong>
-              <span class="text-[var(--ink-secondary)]">{{ settingsStore.semantic.enabled ? "已开启" : "未开启" }}</span>
-            </div>
-            <p class="mt-1 leading-5 text-[var(--ink-muted)]">
-              在这台 Mac 上识别 46 类内容，帮你找到相似照片。<br />
-              {{ settingsStore.semantic.installed ? "已分析 " + settingsStore.semantic.count + " / " + settingsStore.semantic.total + " 张" : "首次使用需下载约 82 MB 的分类包" }}
-            </p>
-            <div v-if="settingsStore.semanticBusy" class="mt-2 flex items-center gap-2" role="status">
-              <span>{{ library.scanProgress.isRunning ? library.scanProgress.stageLabel : "准备中" }}</span>
-              <progress v-if="library.scanProgress.total" class="min-w-0 flex-1" :max="library.scanProgress.total" :value="library.scanProgress.processed" />
-              <button type="button" class="cursor-pointer" @click="library.cancelActiveScan()">取消</button>
-            </div>
-            <div v-else-if="confirmRemove" class="mt-2 flex items-center gap-3">
-              <span>移除分类包并清除增强分类结果？原图会保留。</span>
-              <button type="button" class="cursor-pointer" @click="confirmRemove = false">取消</button>
-              <button type="button" class="cursor-pointer text-[var(--accent-red)]" @click="confirmRemove = false; settingsStore.manageSemantic('remove')">确认移除</button>
-            </div>
-            <div v-else class="mt-2 flex flex-wrap items-center gap-3">
-              <button type="button" class="cursor-pointer rounded-full bg-[var(--card-dark)] px-3 py-1.5 font-bold text-[var(--ink-on-dark)] disabled:opacity-50"
-                :disabled="library.scanProgress.isRunning" @click="settingsStore.manageSemantic('enable')">
-                {{ !settingsStore.semantic.installed ? "下载并开启" : settingsStore.semantic.enabled ? "补全分类" : "开启并分类" }}
-              </button>
-              <button v-if="!settingsStore.semantic.installed || settingsStore.semanticError" type="button" class="cursor-pointer" :disabled="library.scanProgress.isRunning" title="解压离线包后，选择解压得到的文件夹" @click="settingsStore.manageSemantic('import')">离线导入</button>
+          <section v-if="inTauri" class="rounded-[14px] border border-[var(--card-border)] bg-[var(--card-light)] px-3.5 py-3">
+            <!-- 标题与开关 -->
+            <div class="flex items-start justify-between gap-3">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <strong class="text-[13.5px] font-bold text-[var(--ink-primary)]">增强内容分类</strong>
+                  <span
+                    class="inline-flex items-center rounded-full border px-2 py-0.5 text-[10.5px] font-semibold"
+                    :class="
+                      settingsStore.semantic.enabled
+                        ? 'border-[#CFE0C0] bg-[#EEF3E8] text-[#476633]'
+                        : settingsStore.semantic.installed
+                          ? 'border-[#DFD5C2] bg-[#F2ECE0] text-[var(--ink-secondary)]'
+                          : 'border-[var(--card-border)] bg-[#F4EFE2] text-[var(--ink-muted)]'
+                    "
+                  >
+                    {{ settingsStore.semantic.enabled ? "已开启" : settingsStore.semantic.installed ? "已暂停" : "未安装" }}
+                  </span>
+                </div>
+                <p class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
+                  本地识别 46 类画面内容，辅助查找相似与主题照片
+                </p>
+              </div>
               <button
-                v-if="!settingsStore.semantic.installed || settingsStore.semanticError"
+                v-if="settingsStore.semantic.installed"
                 type="button"
-                class="inline-flex cursor-pointer items-center gap-1 text-[var(--accent-blue)] hover:underline"
-                title="下载离线包，解压后即可导入"
-                @click="openLink(SIGLIP_DOWNLOAD_URL)"
-              >
-                下载离线包
-                <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M2 10 10 2M3.5 2H10v6.5"/>
-                </svg>
-              </button>
-              <button v-if="settingsStore.semantic.enabled" type="button" class="cursor-pointer" :disabled="library.scanProgress.isRunning" @click="settingsStore.manageSemantic('disable')">暂停自动分类</button>
-              <button v-if="settingsStore.semantic.installed || settingsStore.semantic.count" type="button" class="ml-auto cursor-pointer text-[var(--accent-red)]" :disabled="library.scanProgress.isRunning" @click="confirmRemove = true">移除分类包</button>
+                class="toggle-switch mt-0.5"
+                :class="{
+                  on: settingsStore.semantic.enabled,
+                  'opacity-50 cursor-not-allowed': settingsStore.semanticBusy || library.scanProgress.isRunning
+                }"
+                :aria-pressed="settingsStore.semantic.enabled"
+                :disabled="settingsStore.semanticBusy || library.scanProgress.isRunning"
+                aria-label="开启或暂停增强内容分类"
+                @click="handleToggleSemantic"
+              ></button>
             </div>
-            <p v-if="settingsStore.semanticError" role="alert" class="mt-2 text-[var(--accent-red)]">{{ settingsStore.semanticError }}</p>
+
+            <!-- 内嵌状态与进度槽 -->
+            <div class="mt-2.5 rounded-[10px] border border-[var(--divider-light)] bg-[#F7F2E7] px-3 py-2">
+              <template v-if="settingsStore.semanticBusy">
+                <div class="flex items-center justify-between gap-2 text-[11.5px]" role="status">
+                  <span class="font-semibold text-[var(--ink-primary)]">
+                    {{ library.scanProgress.isRunning ? library.scanProgress.stageLabel : "准备中…" }}
+                  </span>
+                  <div class="flex items-center gap-2">
+                    <span v-if="library.scanProgress.total > 0" class="serif-num text-[11px] font-bold text-[var(--ink-secondary)]">
+                      {{
+                        library.scanProgress.stageLabel === "正在下载分类包"
+                          ? `${formatBytes(library.scanProgress.processed)} / ${formatBytes(library.scanProgress.total)}`
+                          : `${library.scanProgress.processed.toLocaleString()} / ${library.scanProgress.total.toLocaleString()}`
+                      }}
+                      ({{ semanticScanPercent }}%)
+                    </span>
+                    <button
+                      type="button"
+                      class="cursor-pointer rounded-[7px] border border-[var(--card-border)] bg-[var(--card-light)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ink-secondary)] hover:bg-[#EFE8D8]"
+                      @click="library.cancelActiveScan()"
+                    >
+                      取消
+                    </button>
+                  </div>
+                </div>
+                <div class="mt-1.5 h-[6px] overflow-hidden rounded-full bg-[#E5DEC9]">
+                  <div
+                    class="h-full rounded-full bg-[var(--accent-gold-bar)] transition-all duration-300"
+                    :class="{ 'animate-pulse': library.scanProgress.total === 0 }"
+                    :style="{ width: `${library.scanProgress.total > 0 ? semanticScanPercent : 35}%` }"
+                  ></div>
+                </div>
+              </template>
+
+              <template v-else-if="settingsStore.semantic.installed">
+                <div class="flex items-center justify-between gap-2 text-[11.5px]">
+                  <span class="text-[var(--ink-secondary)]">已分析照片</span>
+                  <span class="flex items-center gap-1.5">
+                    <strong class="serif-num text-[var(--ink-primary)]">
+                      {{ settingsStore.semantic.count.toLocaleString() }} / {{ settingsStore.semantic.total.toLocaleString() }} 张
+                    </strong>
+                    <span class="serif-num text-[11px] text-[var(--ink-muted)]">{{ semanticPercent }}%</span>
+                  </span>
+                </div>
+                <div class="mt-1.5 h-[5px] overflow-hidden rounded-full bg-[#E5DEC9]">
+                  <div
+                    class="h-full rounded-full bg-[var(--accent-gold-bar)] transition-all duration-300"
+                    :style="{ width: `${semanticPercent}%` }"
+                  ></div>
+                </div>
+              </template>
+
+              <p v-else class="text-[11.5px] text-[var(--ink-secondary)]">
+                首次开启需下载约 82 MB 离线分类包，全程在本地 Mac 运行。
+              </p>
+            </div>
+
+            <!-- 操作栏 -->
+            <template v-if="!settingsStore.semanticBusy">
+              <div
+                v-if="confirmRemove"
+                class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#E5C8BE] bg-[#FAF0EC] px-3 py-2 text-[11.5px]"
+              >
+                <span class="font-medium text-[var(--accent-red)]">
+                  移除分类包并清除增强分类结果？（原图保留）
+                </span>
+                <div class="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded-[8px] border border-[var(--card-border)] bg-[var(--card-light)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-secondary)] hover:bg-[#EFE8D8]"
+                    @click="confirmRemove = false"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded-[8px] bg-[var(--accent-red)] px-2.5 py-1 text-[11px] font-bold text-[#FAF6EE] hover:bg-[var(--accent-red-dark)]"
+                    @click="confirmRemove = false; settingsStore.manageSemantic('remove')"
+                  >
+                    确认移除
+                  </button>
+                </div>
+              </div>
+
+              <div v-else class="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded-[9px] bg-[var(--card-dark)] px-3 py-1.5 text-[11.5px] font-bold text-[var(--ink-on-dark)] transition hover:opacity-90 disabled:opacity-50"
+                    :disabled="library.scanProgress.isRunning"
+                    @click="settingsStore.manageSemantic('enable')"
+                  >
+                    {{ !settingsStore.semantic.installed ? "下载并开启" : settingsStore.semantic.enabled ? "补全分类" : "开启并分类" }}
+                  </button>
+                  <button
+                    v-if="!settingsStore.semantic.installed || settingsStore.semanticError"
+                    type="button"
+                    class="cursor-pointer rounded-[9px] border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1.5 text-[11.5px] font-semibold text-[var(--ink-primary)] transition hover:bg-[#EFE8D8] disabled:opacity-50"
+                    :disabled="library.scanProgress.isRunning"
+                    title="解压离线包后，选择解压得到的文件夹"
+                    @click="settingsStore.manageSemantic('import')"
+                  >
+                    离线导入
+                  </button>
+                  <button
+                    v-if="!settingsStore.semantic.installed || settingsStore.semanticError"
+                    type="button"
+                    class="inline-flex cursor-pointer items-center gap-1 rounded-[9px] border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1.5 text-[11.5px] font-semibold text-[var(--accent-blue)] transition hover:bg-[#EFE8D8]"
+                    title="下载离线包，解压后即可导入"
+                    @click="openLink(SIGLIP_DOWNLOAD_URL)"
+                  >
+                    <span>下载离线包</span>
+                    <svg aria-hidden="true" width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M2 10 10 2M3.5 2H10v6.5" />
+                    </svg>
+                  </button>
+                </div>
+
+                <button
+                  v-if="settingsStore.semantic.installed || settingsStore.semantic.count"
+                  type="button"
+                  class="cursor-pointer rounded-[9px] border border-[#E5C8BE] bg-[#FAF0EC]/75 px-2.5 py-1.5 text-[11.5px] font-semibold text-[var(--accent-red)] transition hover:bg-[#FAF0EC] disabled:opacity-50"
+                  :disabled="library.scanProgress.isRunning"
+                  @click="confirmRemove = true"
+                >
+                  移除分类包
+                </button>
+              </div>
+            </template>
+
+            <p
+              v-if="settingsStore.semanticError"
+              role="alert"
+              class="mt-2 rounded-[9px] border border-[#E5C8BE] bg-[#FAF0EC] px-2.5 py-1.5 text-[11.5px] text-[var(--accent-red)]"
+            >
+              {{ settingsStore.semanticError }}
+            </p>
           </section>
 
           <div class="setting-row">
@@ -414,28 +596,72 @@ async function openLink(url: string) {
           </div>
 
           <!-- 缩略图缓存管理 -->
-          <div v-if="inTauri" class="setting-row">
-            <div>
-              <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">缩略图缓存</div>
-              <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
-                已缓存 {{ settingsStore.thumbCacheStats.fileCount }} 张 ·
-                {{ formatBytes(settingsStore.thumbCacheStats.totalBytes) }}
+          <section v-if="inTauri" class="rounded-[14px] border border-[var(--card-border)] bg-[var(--card-light)] px-3.5 py-3">
+            <div class="flex items-center justify-between gap-3">
+              <div class="min-w-0">
+                <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">缩略图缓存</div>
+                <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
+                  已缓存
+                  <strong class="serif-num font-bold text-[var(--ink-primary)]">
+                    {{ settingsStore.thumbCacheStats.fileCount.toLocaleString() }}
+                  </strong>
+                  张 · 占用
+                  <strong class="serif-num font-bold text-[var(--accent-red)]">
+                    {{ formatBytes(settingsStore.thumbCacheStats.totalBytes) }}
+                  </strong>
+                </div>
               </div>
-              <div
-                v-if="settingsStore.capabilities?.thumbCacheDir"
-                class="mt-1 cursor-text select-text break-all text-[11.5px] text-[var(--ink-secondary)]"
+              <button
+                type="button"
+                class="shrink-0 whitespace-nowrap cursor-pointer rounded-[9px] border border-[var(--card-border)] bg-[#FAF6EC] px-3 py-1.5 text-[11.5px] font-semibold text-[var(--ink-primary)] transition hover:border-[#D9B8AE] hover:bg-[#FAF0EC] hover:text-[var(--accent-red)] disabled:cursor-not-allowed disabled:opacity-45"
+                :disabled="settingsStore.thumbCacheStats.fileCount === 0 && settingsStore.thumbCacheStats.totalBytes === 0"
+                @click="handleClearCache"
               >
-                缓存目录：<span class="select-all">{{ settingsStore.capabilities.thumbCacheDir }}</span>
+                清空缓存
+              </button>
+            </div>
+
+            <div
+              v-if="settingsStore.capabilities?.thumbCacheDir"
+              class="mt-2.5 flex items-center justify-between gap-2 rounded-[10px] border border-[var(--divider-light)] bg-[#F7F2E7] px-2.5 py-1.5"
+            >
+              <div class="flex min-w-0 flex-1 items-center gap-1.5" :title="settingsStore.capabilities.thumbCacheDir">
+                <svg
+                  class="shrink-0 text-[var(--ink-muted)]"
+                  width="13"
+                  height="13"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                </svg>
+                <span class="truncate font-mono text-[11px] text-[var(--ink-secondary)] select-all">
+                  {{ displayThumbCacheDir }}
+                </span>
+              </div>
+              <div class="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  class="cursor-pointer rounded-[6px] px-2 py-0.5 text-[11px] font-semibold text-[var(--ink-secondary)] transition hover:bg-[#EAE2D1] hover:text-[var(--ink-primary)]"
+                  @click="handleCopyCacheDir"
+                >
+                  复制
+                </button>
+                <button
+                  type="button"
+                  class="cursor-pointer rounded-[6px] px-2 py-0.5 text-[11px] font-semibold text-[var(--ink-secondary)] transition hover:bg-[#EAE2D1] hover:text-[var(--ink-primary)]"
+                  @click="handleRevealCacheDir"
+                >
+                  打开目录
+                </button>
               </div>
             </div>
-            <button
-              type="button"
-              class="shrink-0 whitespace-nowrap cursor-pointer rounded-full border border-[var(--card-border)] bg-[#FAF6EC] px-3 py-1 text-[11.5px] font-semibold text-[var(--ink-primary)] hover:bg-[#EFE8D8]"
-              @click="handleClearCache"
-            >
-              清空缓存
-            </button>
-          </div>
+          </section>
 
           <!-- 最近安全清理历史 -->
           <div
