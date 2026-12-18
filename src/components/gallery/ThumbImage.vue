@@ -74,6 +74,7 @@ watch(
       <div
         v-if="status === 'loading'"
         class="thumb-shimmer pointer-events-none absolute inset-0 flex items-center justify-center"
+        :class="{ 'thumb-shimmer--compact': compact }"
       >
         <KuroCatLoader class="relative z-[1]" size="sm" :compact="compact" :label="label" />
       </div>
@@ -106,6 +107,11 @@ watch(
   );
   transform: translate3d(-100%, 0, 0);
   animation: thumbShimmerSweep 1.7s ease-in-out infinite;
+}
+
+.thumb-shimmer--compact::after {
+  display: none;
+  animation: none;
 }
 
 .thumb-overlay-fade-leave-active {

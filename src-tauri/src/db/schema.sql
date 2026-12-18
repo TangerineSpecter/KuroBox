@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS asset_analysis (
     feature_vec     BLOB,                   -- Vision FeaturePrint 768 维特征向量（f32 LE 字节流）
     top_labels      TEXT,                   -- JSON 数组，如 ["food", "indoor"]
     ocr_summary     TEXT,                   -- 截断后的 OCR 关键文本
-    utility_category TEXT,                  -- 'expired_voucher' | 'qrcode' | 'document' | 'blurry' | 'meme' | 'short_video'
+    utility_category TEXT,                  -- 'expired_voucher' | 'qrcode' | 'document' | 'blurry' | 'long_or_web' | 'old_screenshot' | 'meme' | 'short_video'
     utility_reason  TEXT                    -- 命中废片规则或端侧大模型说明
 );
 

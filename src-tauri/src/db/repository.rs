@@ -1590,6 +1590,10 @@ impl Database {
         large_video_threshold_mb: i64,
         only_unreviewed: bool,
     ) -> Result<Vec<MediaAssetDto>, String> {
+        if category == "utility" && offset == 0 {
+            let per_bucket = (limit / 2).clamp(60, 120);
+            return self.query_balanced_utility_assets(per_bucket);
+        }
         let filter = AssetQueryFilter {
             category: Some(category.to_string()),
             only_unreviewed: Some(category == "random" && only_unreviewed),
@@ -1604,6 +1608,47 @@ impl Database {
             ..Default::default()
         };
         Ok(self.query_assets_page(&filter)?.items)
+    }
+
+    /// 按废片分类均衡抽样（每个分类各自取最新的 N 条），避免单一高数量分类挤占其他分类卡片。
+    fn query_balanced_utility_assets(&self, per_bucket_limit: usize) -> Result<Vec<MediaAssetDto>, String> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "WITH ranked AS (
+                     SELECT a.id, a.source_type, COALESCE(a.source_root, '') AS source_root,
+                            a.external_id, a.filename, a.format_ext, a.media_type,
+                            a.is_cloud_only, a.file_size, a.duration,
+                            COALESCE(a.taken_at, a.mtime) AS sort_ts,
+                            a.width, a.height, a.media_subtypes, a.scan_stage, a.reviewed,
+                            an.aesthetic_score, an.blur_score, COALESCE(an.is_utility, 0) AS is_utility,
+                            an.utility_category, an.utility_reason, an.ocr_summary,
+                            an.overall_score,
+                            ROW_NUMBER() OVER (
+                                PARTITION BY COALESCE(an.utility_category, 'document')
+                                ORDER BY COALESCE(a.taken_at, a.mtime) DESC, a.id DESC
+                            ) AS bucket_rank
+                     FROM assets a
+                     JOIN asset_analysis an ON an.asset_id = a.id
+                     WHERE a.deleted_at IS NULL
+                       AND COALESCE(an.is_utility, 0) = 1
+                 )
+                 SELECT id, source_type, source_root, external_id, filename, format_ext,
+                        media_type, is_cloud_only, file_size, duration,
+                        sort_ts, width, height,
+                        media_subtypes, scan_stage, reviewed,
+                        aesthetic_score, blur_score, is_utility,
+                        utility_category, utility_reason, ocr_summary,
+                        overall_score,
+                        (SELECT json_group_array(tag) FROM asset_tags WHERE asset_id = ranked.id) AS content_tags
+                 FROM ranked
+                 WHERE bucket_rank <= ?1
+                 ORDER BY sort_ts DESC, id DESC",
+            )?;
+            let rows = stmt
+                .query_map(params![per_bucket_limit as i64], map_asset_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
     }
 
     pub fn query_assets_page(&self, filter: &AssetQueryFilter) -> Result<AssetPageDto, String> {
