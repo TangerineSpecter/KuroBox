@@ -208,6 +208,8 @@ pub fn run_all_stages(
         }
         if let Some(u) = classify_utility(&UtilitySignals {
             media_type: &asset.media_type,
+            filename: &asset.filename,
+            format_ext: &asset.format_ext,
             duration: asset.duration,
             width: asset.width,
             height: asset.height,
@@ -286,6 +288,8 @@ pub fn run_all_stages(
                     let labels_json = if enhanced { None } else { serde_json::to_string(&vision.labels).ok() };
                     let util_class = classify_utility(&UtilitySignals {
                         media_type: &asset.media_type,
+                        filename: &asset.filename,
+                        format_ext: &asset.format_ext,
                         duration: asset.duration,
                         width: asset.width,
                         height: asset.height,
@@ -296,7 +300,7 @@ pub fn run_all_stages(
                         has_face: asset.has_face,
                         blur_score: asset.blur_score,
                         exposure_score: asset.exposure_score,
-                        ocr_summary: if is_screenshot { vision.ocr_text.as_deref() } else { None },
+                        ocr_summary: vision.ocr_text.as_deref(),
                     });
 
                     let (is_util, util_cat, mut util_reason) = match util_class {
@@ -928,10 +932,10 @@ mod tests {
             .save(photos_dir.join("Burst_02.png"))
             .expect("save burst_02");
 
-        // 3. 严重纯黑/极低清晰度废片 -> utility (blurry)
-        let dark_img = image::RgbaImage::from_pixel(800, 600, image::Rgba([2, 2, 2, 255]));
+        // 3. 严重纯黑/极低清晰度实拍废片 -> utility (blurry)
+        let dark_img = image::RgbImage::from_pixel(800, 600, image::Rgb([2, 2, 2]));
         dark_img
-            .save(photos_dir.join("Pocket_Dark.png"))
+            .save(photos_dir.join("Pocket_Dark.jpg"))
             .expect("save dark_img");
 
         // 4. 低清小图 -> utility (meme)

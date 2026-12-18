@@ -13,9 +13,34 @@ const VOUCHER_KEYWORDS: &[&str] = &[
     "入场码",
 ];
 
+const NON_CAMERA_IMAGE_EXTS: &[&str] = &["png", "gif", "webp", "bmp", "svg", "ico", "avif"];
+
+fn is_non_camera_image_format(format_ext: &str, filename: &str) -> bool {
+    let trimmed_ext = format_ext.trim().trim_start_matches('.');
+    let normalized = if !trimmed_ext.is_empty() {
+        trimmed_ext.to_ascii_lowercase()
+    } else {
+        std::path::Path::new(filename)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+    NON_CAMERA_IMAGE_EXTS.contains(&normalized.as_str())
+}
+
+fn has_meaningful_ocr_text(ocr_summary: Option<&str>) -> bool {
+    let Some(text) = ocr_summary else {
+        return false;
+    };
+    text.chars().filter(|c| !c.is_whitespace()).count() >= 6
+}
+
 #[derive(Debug, Clone)]
 pub struct UtilitySignals<'a> {
     pub media_type: &'a str,
+    pub filename: &'a str,
+    pub format_ext: &'a str,
     pub duration: f64,
     pub width: i32,
     pub height: i32,
@@ -80,19 +105,25 @@ pub fn classify_utility(sig: &UtilitySignals<'_>) -> Option<UtilityClassificatio
         });
     }
 
-    // 4. 口袋误拍与严重模糊/过曝欠曝废片
-    if let (Some(blur), Some(exp)) = (sig.blur_score, sig.exposure_score) {
-        if blur < 14.0 || exp < 20.0 {
-            return Some(UtilityClassification {
-                is_utility: true,
-                category: "blurry".into(),
-                reason: if blur < 14.0 {
-                    format!("严重失焦或运动模糊（清晰度 {:.0}）", blur)
-                } else {
-                    "画面严重过曝/纯黑疑似口袋误拍".into()
-                },
-                default_checked: true,
-            });
+    // 4. 口袋误拍与严重模糊/过曝欠曝废片（仅针对实拍照片，排除系统截图、非相机格式及明显文字截图）
+    let is_camera_photo_candidate = sig.media_type == "image"
+        && (sig.media_subtypes & SUBTYPE_SCREENSHOT) == 0
+        && !is_non_camera_image_format(sig.format_ext, sig.filename)
+        && !has_meaningful_ocr_text(sig.ocr_summary);
+    if is_camera_photo_candidate {
+        if let (Some(blur), Some(exp)) = (sig.blur_score, sig.exposure_score) {
+            if blur < 14.0 || exp < 20.0 {
+                return Some(UtilityClassification {
+                    is_utility: true,
+                    category: "blurry".into(),
+                    reason: if blur < 14.0 {
+                        format!("严重失焦或运动模糊（清晰度 {:.0}）", blur)
+                    } else {
+                        "画面严重过曝/纯黑疑似口袋误拍".into()
+                    },
+                    default_checked: true,
+                });
+            }
         }
     }
 
@@ -129,6 +160,8 @@ mod tests {
         let old_ts = Utc::now().timestamp() - 45 * 86400;
         let voucher = classify_utility(&UtilitySignals {
             media_type: "image",
+            filename: "IMG_1001.PNG",
+            format_ext: "png",
             duration: 0.0,
             width: 1179,
             height: 2556,
@@ -148,6 +181,8 @@ mod tests {
 
         let doc = classify_utility(&UtilitySignals {
             media_type: "image",
+            filename: "IMG_1002.JPG",
+            format_ext: "jpg",
             duration: 0.0,
             width: 3000,
             height: 4000,
@@ -164,6 +199,95 @@ mod tests {
 
         assert_eq!(doc.category, "document");
         assert!(!doc.default_checked);
+    }
+
+    #[test]
+    fn non_camera_screenshots_gifs_and_ocr_images_are_excluded_from_blurry() {
+        let now_ts = Utc::now().timestamp();
+
+        // 1. 白底大尺寸 PNG 截图：不应归为 blurry，也不落入 meme
+        let white_png_shot = classify_utility(&UtilitySignals {
+            media_type: "image",
+            filename: "IMG_8083.PNG",
+            format_ext: "png",
+            duration: 0.0,
+            width: 1179,
+            height: 2556,
+            taken_at: now_ts,
+            media_subtypes: SUBTYPE_SCREENSHOT,
+            is_vision_utility: false,
+            has_barcode: false,
+            has_face: false,
+            blur_score: Some(68.0),
+            exposure_score: Some(5.0),
+            ocr_summary: None,
+        });
+        assert!(white_png_shot.is_none());
+
+        // 2. 白底小尺寸 GIF 表情包：不应落入默认待删 blurry，应自然分流至 meme（默认不勾选）
+        let white_gif_meme = classify_utility(&UtilitySignals {
+            media_type: "image",
+            filename: "IMG_8137.GIF",
+            format_ext: "gif",
+            duration: 0.0,
+            width: 480,
+            height: 480,
+            taken_at: now_ts,
+            media_subtypes: 0,
+            is_vision_utility: false,
+            has_barcode: false,
+            has_face: false,
+            blur_score: Some(42.0),
+            exposure_score: Some(2.0),
+            ocr_summary: None,
+        })
+        .expect("small gif should fall back to meme");
+        assert_eq!(white_gif_meme.category, "meme");
+        assert!(!white_gif_meme.default_checked);
+
+        // 3. 含明显 OCR 文字的白底 JPG：不应误判为 blurry
+        let ocr_jpg = classify_utility(&UtilitySignals {
+            media_type: "image",
+            filename: "IMG_8088.JPG",
+            format_ext: "jpg",
+            duration: 0.0,
+            width: 1200,
+            height: 1800,
+            taken_at: now_ts,
+            media_subtypes: 0,
+            is_vision_utility: false,
+            has_barcode: false,
+            has_face: false,
+            blur_score: Some(55.0),
+            exposure_score: Some(8.0),
+            ocr_summary: Some("本周工作汇报总结文档"),
+        });
+        assert!(ocr_jpg.is_none());
+    }
+
+    #[test]
+    fn dark_camera_jpg_without_ocr_is_classified_as_blurry() {
+        let now_ts = Utc::now().timestamp();
+        let dark_photo = classify_utility(&UtilitySignals {
+            media_type: "image",
+            filename: "IMG_9001.JPG",
+            format_ext: "jpg",
+            duration: 0.0,
+            width: 4032,
+            height: 3024,
+            taken_at: now_ts,
+            media_subtypes: 0,
+            is_vision_utility: false,
+            has_barcode: false,
+            has_face: false,
+            blur_score: Some(4.0),
+            exposure_score: Some(0.0),
+            ocr_summary: None,
+        })
+        .expect("dark camera photo should classify as blurry");
+
+        assert_eq!(dark_photo.category, "blurry");
+        assert!(dark_photo.default_checked);
     }
 }
 

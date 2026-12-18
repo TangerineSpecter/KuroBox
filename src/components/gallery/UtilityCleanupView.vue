@@ -44,7 +44,7 @@ const BUCKET_META: Array<Omit<UtilityCardGroup, "items">> = [
   {
     key: "blurry",
     title: "口袋误拍与严重模糊",
-    desc: "拉普拉斯清晰度极低或严重过曝/死黑",
+    desc: "仅检测实拍照片：严重失焦、模糊或过曝/死黑（已排除截图与动图）",
     defaultChecked: true,
     badgeColor: "#785C24"
   },
@@ -113,6 +113,14 @@ function toggle(id: number) {
   selectedIds.value = next;
 }
 
+function groupSelectedCount(group: UtilityCardGroup): number {
+  let count = 0;
+  for (const item of group.items) {
+    if (selectedIds.value.has(item.id)) count += 1;
+  }
+  return count;
+}
+
 function openUtilityLightbox(group: UtilityCardGroup, index: number) {
   lightbox.open({
     title: group.title,
@@ -157,7 +165,7 @@ function openUtilityLightbox(group: UtilityCardGroup, index: number) {
       <div class="text-[12px]">开启偏好设置中的「Vision 智能美学与废片分析」可发现更多过期截图与二维码</div>
     </div>
 
-    <div v-else class="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
+    <div v-else class="grid grid-cols-1 items-start gap-3.5 lg:grid-cols-2">
       <section
         v-for="group in groupedCards"
         :key="group.key"
@@ -187,7 +195,7 @@ function openUtilityLightbox(group: UtilityCardGroup, index: number) {
           </span>
         </div>
 
-        <div class="flex flex-col gap-2">
+        <div class="flex max-h-[396px] flex-col gap-2 overflow-y-auto pr-1">
           <div
             v-for="(item, idx) in group.items"
             :key="item.id"
@@ -256,6 +264,14 @@ function openUtilityLightbox(group: UtilityCardGroup, index: number) {
               {{ selectedIds.has(item.id) ? "待删" : "保留" }}
             </span>
           </div>
+        </div>
+
+        <div
+          v-if="group.items.length > 5"
+          class="flex items-center justify-between border-t border-[var(--card-border)]/70 pt-2 text-[11px] text-[var(--ink-muted)]"
+        >
+          <span>共 {{ group.items.length }} 项 · 已选 {{ groupSelectedCount(group) }} 项</span>
+          <span>列表内可上下滚动查看全部</span>
         </div>
       </section>
     </div>

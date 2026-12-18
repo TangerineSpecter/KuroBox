@@ -302,6 +302,7 @@ pub struct AssetScanRow {
     pub source_root: String,
     pub external_id: String,
     pub filename: String,
+    pub format_ext: String,
     pub media_type: String,
     pub is_cloud_only: bool,
     pub file_size: i64,
@@ -597,7 +598,8 @@ impl Database {
                         an.aesthetic_score, an.blur_score, an.exposure_score,
                         COALESCE(an.has_face, 0), an.face_quality,
                         COALESCE(an.has_closed_eye, 0), COALESCE(an.has_smile, 0),
-                        COALESCE(an.is_utility, 0), an.overall_score
+                        COALESCE(an.is_utility, 0), an.overall_score,
+                        COALESCE(a.format_ext, '')
                  FROM assets a
                  LEFT JOIN asset_analysis an ON an.asset_id = a.id
                  WHERE a.deleted_at IS NULL
@@ -622,7 +624,8 @@ impl Database {
                         an.aesthetic_score, an.blur_score, an.exposure_score,
                         COALESCE(an.has_face, 0), an.face_quality,
                         COALESCE(an.has_closed_eye, 0), COALESCE(an.has_smile, 0),
-                        COALESCE(an.is_utility, 0), an.overall_score
+                        COALESCE(an.is_utility, 0), an.overall_score,
+                        COALESCE(a.format_ext, '')
                  FROM assets a
                  LEFT JOIN asset_analysis an ON an.asset_id = a.id
                  WHERE a.deleted_at IS NULL
@@ -1980,6 +1983,7 @@ fn map_scan_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AssetScanRow> {
         source_root: row.get(2)?,
         external_id: row.get(3)?,
         filename: row.get(4)?,
+        format_ext: row.get(25)?,
         media_type: row.get(5)?,
         is_cloud_only: row.get::<_, i32>(6)? != 0,
         file_size: row.get(7)?,
