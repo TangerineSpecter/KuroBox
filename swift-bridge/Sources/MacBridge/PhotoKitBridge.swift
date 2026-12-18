@@ -254,8 +254,8 @@ private func requestPhotoKitImageJPEG(
 ) -> (data: Data?, inCloudMissing: Bool, isDegraded: Bool, maxSide: Int) {
     let options = PHImageRequestOptions()
     options.deliveryMode = deliveryMode
-    // 第一阶段优先使用 .fast 零流量命中本地清晰代理；第二阶段高清拉取使用 .exact 以确保拿到目标分辨率
-    options.resizeMode = (allowNetwork && targetPixels >= 768) ? .exact : .fast
+    // 始终使用 .fast 确保只拉取 iCloud 轻量级预览衍生图，避免 .exact 在部分系统版本下触发系统相册下载整张原图
+    options.resizeMode = .fast
     // 红线控制：阶段 1 allowNetwork=false 严格 0 流量；阶段 2 仅按 384px~1024px 预览尺寸兜底，绝不请求 PHImageManagerMaximumSize
     options.isNetworkAccessAllowed = allowNetwork
 
