@@ -94,6 +94,6 @@ export function buildDemoSceneSvgDataUri(scene: string, title: string): string {
   };
   const body = scenes[scene] || scenes.sunset;
   const safeTitle = title.replace(/[<>&"]/g, "");
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 244">${body}<rect x="12" y="206" width="${Math.max(88, safeTitle.length * 14 + 24)}" height="24" rx="12" fill="rgba(24,22,18,0.58)"/><text x="24" y="222" fill="#FAF6EE" font-size="11.5" font-family="sans-serif" font-weight="600">${safeTitle}</text></svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="380" height="244" viewBox="0 0 380 244">${body}<rect x="12" y="206" width="${Math.max(88, safeTitle.length * 14 + 24)}" height="24" rx="12" fill="rgba(24,22,18,0.58)"/><text x="24" y="222" fill="#FAF6EE" font-size="11.5" font-family="sans-serif" font-weight="600">${safeTitle}</text></svg>`;
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }

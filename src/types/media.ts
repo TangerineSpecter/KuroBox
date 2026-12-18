@@ -5,7 +5,8 @@ export type DesktopViewKey =
   | "analytics"
   | "smartclean"
   | "albums"
-  | "swipe";
+  | "swipe"
+  | "graph";
 
 export type CategoryKey =
   | "random"
@@ -42,6 +43,40 @@ export interface SemanticStatus {
   installed: boolean;
   count: number;
   total: number;
+}
+
+export type SemanticGraphMode = "overview" | "topic" | "photo";
+
+export interface GraphNodeDto {
+  id: string;
+  kind: "concept" | "photo";
+  label: string;
+  tagKey: string | null;
+  assetId: number | null;
+  count: number;
+  totalBytes: number;
+  hop: number;
+  coverThumbUrl: string | null;
+  asset: MediaAssetDto | null;
+}
+
+export interface GraphEdgeDto {
+  source: string;
+  target: string;
+  kind: "concept_concept" | "concept_photo" | "photo_photo";
+  weight: number;
+  coCount: number;
+}
+
+export interface SemanticGraphDto {
+  mode: SemanticGraphMode;
+  focusId: string;
+  focusLabel: string;
+  vectorizedCount: number;
+  totalImages: number;
+  activeConcepts: number;
+  nodes: GraphNodeDto[];
+  edges: GraphEdgeDto[];
 }
 
 export interface MediaAssetDto {
@@ -264,12 +299,30 @@ export interface PhotoKitAlbumDto {
   assetCount: number;
 }
 
+export type AppIconKey =
+  | "polaroid-mist"
+  | "polaroid-ivory"
+  | "polaroid-gold"
+  | "viewfinder-paper";
+
+export type AppIconBackdropKey =
+  | "apricot"
+  | "cerulean"
+  | "rose"
+  | "celadon"
+  | "buttercream"
+  | "lavender"
+  | "porcelain"
+  | "sunset";
+
 export interface AppSettings {
   scanUnreviewedOnly: boolean;
   largeVideoThresholdMb: number;
   safeDeleteToTrash: boolean;
   similarityLevel: SimilarityLevel;
   enableVisionAi: boolean;
+  appIcon: AppIconKey;
+  appIconBackdrop: AppIconBackdropKey;
 }
 
 export interface BridgeCapabilities {

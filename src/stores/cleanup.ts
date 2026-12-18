@@ -31,6 +31,7 @@ export const useCleanupStore = defineStore("cleanup", () => {
   const currentSourceRoot = ref<string | undefined>(undefined);
   const currentAlbumLocalId = ref<string | undefined>(undefined);
   const currentScoreRange = ref<{ min: number; max: number } | undefined>(undefined);
+  const currentContentTags = ref<ContentTag[] | undefined>(undefined);
   const modalItems = ref<MediaAssetDto[]>([]);
   const modalLoading = ref(false);
   const selectedIds = ref<Set<number>>(new Set());
@@ -98,6 +99,7 @@ export const useCleanupStore = defineStore("cleanup", () => {
       albumLocalId?: string;
       scoreMin?: number;
       scoreMax?: number;
+      contentTags?: ContentTag[];
       title?: string;
       subtitle?: string;
     }
@@ -109,6 +111,7 @@ export const useCleanupStore = defineStore("cleanup", () => {
       options?.scoreMin !== undefined && options?.scoreMax !== undefined
         ? { min: options.scoreMin, max: options.scoreMax }
         : undefined;
+    currentContentTags.value = options?.contentTags?.length ? [...options.contentTags] : undefined;
     customModalTitle.value = options?.title ?? null;
     customModalSubtitle.value = options?.subtitle ?? null;
     modalOpen.value = true;
@@ -128,7 +131,8 @@ export const useCleanupStore = defineStore("cleanup", () => {
     modalLoading.value = false;
     pager = useLibraryStore().createAssetPager(
       currentCategory.value, currentSourceRoot.value,
-      currentAlbumLocalId.value, currentScoreRange.value
+      currentAlbumLocalId.value, currentScoreRange.value,
+      currentContentTags.value
     );
     await loadModalPage();
   }
@@ -168,6 +172,7 @@ export const useCleanupStore = defineStore("cleanup", () => {
     currentSourceRoot.value = undefined;
     currentAlbumLocalId.value = undefined;
     currentScoreRange.value = undefined;
+    currentContentTags.value = undefined;
   }
 
   function markLoaded(choice: "keep" | "trash" | "skip") {

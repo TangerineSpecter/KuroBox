@@ -1,6 +1,13 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
 import { isTauriRuntime, pickLocalDirectory, tauriInvoke } from "@/api/tauri";
+import {
+  DEFAULT_APP_ICON,
+  DEFAULT_APP_ICON_BACKDROP,
+  normalizeAppIcon,
+  normalizeAppIconBackdrop,
+  syncDocumentFavicon
+} from "@/components/common/appIcons";
 import type { SemanticStatus } from "@/types/media";
 import {
   fetchAppSettings,
@@ -17,12 +24,17 @@ import type {
   ThumbCacheStatsDto
 } from "@/types/media";
 
+const WEB_ICON_STORAGE_KEY = "kurobox_app_icon";
+const WEB_BACKDROP_STORAGE_KEY = "kurobox_app_icon_backdrop";
+
 const DEFAULT_SETTINGS: AppSettings = {
   scanUnreviewedOnly: true,
   largeVideoThresholdMb: 300,
   safeDeleteToTrash: true,
   similarityLevel: "standard",
-  enableVisionAi: false
+  enableVisionAi: false,
+  appIcon: DEFAULT_APP_ICON,
+  appIconBackdrop: DEFAULT_APP_ICON_BACKDROP
 };
 
 export const useSettingsStore = defineStore("settings", () => {
@@ -77,17 +89,50 @@ export const useSettingsStore = defineStore("settings", () => {
     try {
       const saved = await fetchAppSettings();
       if (saved) {
-        settings.value = { ...DEFAULT_SETTINGS, ...saved };
+        settings.value = {
+          ...DEFAULT_SETTINGS,
+          ...saved,
+          appIcon: normalizeAppIcon(saved.appIcon),
+          appIconBackdrop: normalizeAppIconBackdrop(saved.appIconBackdrop)
+        };
+      } else if (!isTauriRuntime()) {
+        const storedIcon = localStorage.getItem(WEB_ICON_STORAGE_KEY);
+        if (storedIcon) {
+          settings.value.appIcon = normalizeAppIcon(storedIcon);
+        }
+        const storedBackdrop = localStorage.getItem(WEB_BACKDROP_STORAGE_KEY);
+        if (storedBackdrop) {
+          settings.value.appIconBackdrop = normalizeAppIconBackdrop(storedBackdrop);
+        }
       }
+      syncDocumentFavicon(settings.value.appIcon, settings.value.appIconBackdrop);
       await refreshCapabilities();
     } catch {
-      // 保持默认配置
+      syncDocumentFavicon(settings.value.appIcon, settings.value.appIconBackdrop);
     }
   }
 
   async function updateSettings(patch: Partial<AppSettings>) {
     const prevThreshold = settings.value.largeVideoThresholdMb;
-    settings.value = { ...settings.value, ...patch };
+    const nextPatch: Partial<AppSettings> = { ...patch };
+    if (nextPatch.appIcon !== undefined) {
+      nextPatch.appIcon = normalizeAppIcon(nextPatch.appIcon);
+    }
+    if (nextPatch.appIconBackdrop !== undefined) {
+      nextPatch.appIconBackdrop = normalizeAppIconBackdrop(nextPatch.appIconBackdrop);
+    }
+    settings.value = { ...settings.value, ...nextPatch };
+    if (nextPatch.appIcon !== undefined || nextPatch.appIconBackdrop !== undefined) {
+      syncDocumentFavicon(settings.value.appIcon, settings.value.appIconBackdrop);
+      if (!isTauriRuntime()) {
+        try {
+          localStorage.setItem(WEB_ICON_STORAGE_KEY, settings.value.appIcon);
+          localStorage.setItem(WEB_BACKDROP_STORAGE_KEY, settings.value.appIconBackdrop);
+        } catch {
+          // 忽略存储受限异常
+        }
+      }
+    }
     try {
       await persistAppSettings(settings.value);
       if (

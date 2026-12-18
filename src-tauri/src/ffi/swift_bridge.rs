@@ -183,6 +183,8 @@ extern "C" {
         out_summary_ptr: *mut *mut c_char,
     ) -> i32;
 
+    fn mac_set_app_icon_svg(bytes: *const u8, len: usize) -> i32;
+
     fn mac_free_bytes(ptr: *mut u8, len: usize);
     fn mac_free_c_string(ptr: *mut c_char);
     fn mac_free_vision_result(result: *mut VisionAnalysisResultRaw);
@@ -651,4 +653,22 @@ pub fn delete_photokit_album(id: &str, title: &str, ids: Option<&[String]>) -> R
 #[cfg(not(target_os = "macos"))]
 pub fn delete_photokit_album(_: &str, _: &str, _: Option<&[String]>) -> Result<(), String> {
     Err("仅 macOS 支持删除系统相册".into())
+}
+
+#[cfg(target_os = "macos")]
+pub fn set_app_icon_svg(svg_bytes: &[u8]) -> Result<(), String> {
+    if svg_bytes.is_empty() {
+        return Err("empty svg bytes".into());
+    }
+    let rc = unsafe { mac_set_app_icon_svg(svg_bytes.as_ptr(), svg_bytes.len()) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(format!("mac_set_app_icon_svg failed with code {rc}"))
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_app_icon_svg(_svg_bytes: &[u8]) -> Result<(), String> {
+    Ok(())
 }

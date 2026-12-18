@@ -1,6 +1,13 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { isTauriRuntime, openExternalUrl } from "@/api/tauri";
+import AppLogoIcon from "@/components/common/AppLogoIcon.vue";
+import {
+  APP_ICON_BACKDROP_OPTIONS,
+  APP_ICON_OPTIONS,
+  type AppIconBackdropOption,
+  type AppIconOption
+} from "@/components/common/appIcons";
 import { useUpdaterStore } from "@/stores/updater";
 import { useCleanupStore } from "@/stores/cleanup";
 import { useLibraryStore } from "@/stores/library";
@@ -25,6 +32,44 @@ const similarityOptions: Array<{ key: SimilarityLevel; label: string }> = [
   { key: "standard", label: "标准" },
   { key: "loose", label: "宽松" }
 ];
+
+const currentIconOption = computed(
+  () => APP_ICON_OPTIONS.find((opt) => opt.key === settingsStore.settings.appIcon) ?? APP_ICON_OPTIONS[0]
+);
+
+const currentBackdropOption = computed(
+  () =>
+    APP_ICON_BACKDROP_OPTIONS.find((opt) => opt.key === settingsStore.settings.appIconBackdrop) ??
+    APP_ICON_BACKDROP_OPTIONS[0]
+);
+
+const currentIconSummary = computed(() => {
+  if (settingsStore.settings.appIcon === "viewfinder-paper") {
+    return currentIconOption.value.name;
+  }
+  return `${currentIconOption.value.shortName} · ${currentBackdropOption.value.name}`;
+});
+
+function swatchBackground(opt: AppIconBackdropOption): string {
+  const stops = opt.stops.map((s) => `${s.color} ${s.offset}`).join(", ");
+  return `linear-gradient(135deg, ${stops})`;
+}
+
+async function handleSelectAppIcon(opt: AppIconOption) {
+  if (settingsStore.settings.appIcon === opt.key) return;
+  await settingsStore.updateSettings({ appIcon: opt.key });
+  library.showToast(`已切换为「${opt.name}」图标`);
+}
+
+async function handleSelectBackdrop(opt: AppIconBackdropOption) {
+  const isViewfinder = settingsStore.settings.appIcon === "viewfinder-paper";
+  if (settingsStore.settings.appIconBackdrop === opt.key && !isViewfinder) return;
+  await settingsStore.updateSettings({
+    appIconBackdrop: opt.key,
+    ...(isViewfinder ? { appIcon: "polaroid-mist" } : {})
+  });
+  library.showToast(`已切换外框底色为「${opt.name}」`);
+}
 
 function cycleThreshold() {
   const cur = settingsStore.settings.largeVideoThresholdMb;
@@ -121,6 +166,99 @@ async function openLink(url: string) {
             </button>
             <button class="toggle-switch" :class="{ on: updates.automatic }" :aria-pressed="updates.automatic"
               aria-label="自动检查更新" @click="updates.toggle"></button>
+          </section>
+          <!-- 图标设置 -->
+          <section class="rounded-[14px] border border-[var(--card-border)] bg-[var(--card-light)] px-3.5 py-3">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">图标设置</div>
+                <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
+                  切换侧边栏与程序坞（Dock）应用图标，选择后立即生效
+                </div>
+              </div>
+              <span class="shrink-0 rounded-full border border-[var(--card-border)] bg-[#F4EFE2] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--ink-secondary)]">
+                {{ currentIconSummary }}
+              </span>
+            </div>
+
+            <div class="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <button
+                v-for="opt in APP_ICON_OPTIONS"
+                :key="opt.key"
+                type="button"
+                :aria-pressed="settingsStore.settings.appIcon === opt.key"
+                class="group relative flex cursor-pointer flex-col items-center gap-1.5 rounded-[12px] border px-2 py-2.5 text-center transition"
+                :class="
+                  settingsStore.settings.appIcon === opt.key
+                    ? 'border-[var(--accent-red)] bg-[#FAF2EC] shadow-[0_2px_8px_rgba(169,81,64,0.12)]'
+                    : 'border-[var(--card-border)] bg-[#FAF6EC] hover:border-[#CBBFA8] hover:bg-[#F5EFE0]'
+                "
+                @click="handleSelectAppIcon(opt)"
+              >
+                <span
+                  v-if="settingsStore.settings.appIcon === opt.key"
+                  class="absolute top-1.5 right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--accent-red)] text-[#FAF6EE]"
+                  aria-hidden="true"
+                >
+                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M20 6L9 17l-5-5" />
+                  </svg>
+                </span>
+                <AppLogoIcon
+                  :icon="opt.key"
+                  :backdrop="settingsStore.settings.appIconBackdrop"
+                  :size="48"
+                  class="drop-shadow-[0_3px_8px_rgba(45,38,26,0.14)] transition-transform duration-150 group-hover:scale-105"
+                />
+                <div class="text-[12px] font-bold leading-tight text-[var(--ink-primary)]">
+                  {{ opt.shortName }}
+                </div>
+              </button>
+            </div>
+
+            <div class="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--divider-light)] pt-2.5">
+              <div class="flex items-center gap-2 text-[12px]">
+                <span class="font-bold text-[var(--ink-primary)]">外框底色</span>
+                <span class="text-[11.5px] text-[var(--ink-muted)]">{{ currentBackdropOption.name }}</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="外框底色">
+                <button
+                  v-for="color in APP_ICON_BACKDROP_OPTIONS"
+                  :key="color.key"
+                  type="button"
+                  role="radio"
+                  :aria-checked="settingsStore.settings.appIconBackdrop === color.key"
+                  :aria-label="color.name"
+                  :title="color.name"
+                  class="relative flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-[8px] border transition hover:scale-105"
+                  :class="
+                    settingsStore.settings.appIconBackdrop === color.key
+                      ? 'ring-2 ring-[var(--ink-primary)] ring-offset-2 ring-offset-[var(--card-light)]'
+                      : 'opacity-90 hover:opacity-100'
+                  "
+                  :style="{
+                    background: swatchBackground(color),
+                    borderColor: color.border || 'rgba(28, 27, 23, 0.14)'
+                  }"
+                  @click="handleSelectBackdrop(color)"
+                >
+                  <svg
+                    v-if="settingsStore.settings.appIconBackdrop === color.key"
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    :stroke="color.lightCheck ? '#FFFFFF' : '#1E1D19'"
+                    stroke-width="3.2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M20 6L9 17l-5-5" />
+                  </svg>
+                </button>
+              </div>
+            </div>
           </section>
           <div class="setting-row">
             <div>

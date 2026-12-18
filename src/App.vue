@@ -16,6 +16,7 @@ import { useSettingsStore } from "@/stores/settings";
 import { formatBytes } from "@/utils/format";
 import AlbumsView from "@/views/AlbumsView.vue";
 import AnalyticsView from "@/views/AnalyticsView.vue";
+import SemanticGraphView from "@/views/SemanticGraphView.vue";
 import SmartCleanView from "@/views/SmartCleanView.vue";
 import SwipeView from "@/views/SwipeView.vue";
 import WorkspaceView from "@/views/WorkspaceView.vue";
@@ -54,6 +55,18 @@ const headerMeta = computed(() => {
         title: "划一划",
         sub: ""
       };
+    case "graph": {
+      const vecCount = library.isDemoMode
+        ? library.galleryAssets.filter((a) => a.mediaType === "image").length
+        : settingsStore.semantic.count;
+      return {
+        title: "照片星图",
+        sub:
+          vecCount > 0
+            ? `已收录 ${vecCount.toLocaleString()} 张照片，按画面内容串联主题与相似回忆`
+            : "按画面内容自动串联相似照片与拍摄主题"
+      };
+    }
     default:
       return {
         title: "整理工作台",
@@ -117,8 +130,14 @@ onBeforeUnmount(() => {
       <DesktopSidebar />
 
       <main
-        class="flex min-w-0 flex-1 flex-col overflow-y-auto"
-        :class="library.activeView === 'swipe' ? 'gap-2 px-4 py-3' : 'gap-3.5 px-6 pt-4 pb-5'"
+        class="flex min-w-0 flex-1 flex-col"
+        :class="
+          library.activeView === 'graph'
+            ? 'overflow-hidden gap-2.5 px-5 pt-3.5 pb-4'
+            : library.activeView === 'swipe'
+              ? 'overflow-y-auto gap-2 px-4 py-3'
+              : 'overflow-y-auto gap-3.5 px-6 pt-4 pb-5'
+        "
       >
         <header class="flex items-center justify-between gap-3">
           <div>
@@ -163,6 +182,7 @@ onBeforeUnmount(() => {
         <SmartCleanView v-else-if="library.activeView === 'smartclean'" />
         <AlbumsView v-else-if="library.activeView === 'albums'" />
         <SwipeView v-else-if="library.activeView === 'swipe'" />
+        <SemanticGraphView v-else-if="library.activeView === 'graph'" />
       </main>
     </div>
 

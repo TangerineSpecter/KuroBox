@@ -94,7 +94,66 @@ pub fn sync(state: &AppState, app: Option<&AppHandle>) -> Result<(), String> {
     state.db.set_setting(KEY, MODEL)
 }
 
-pub fn neighbors(state: &AppState, id: i64) -> Result<Vec<i64>, String> {
+pub fn open_view(state: &AppState) -> Result<Option<Index>, String> {
+    let has_vectors: bool = state.db.with_conn(|c| {
+        c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM semantic_vectors WHERE model=?1)",
+            [MODEL],
+            |r| r.get(0),
+        )
+    })?;
+    if !has_vectors {
+        return Ok(None);
+    }
+    let path = state.model_dir.join(NAME);
+    if !path.is_file() {
+        sync(state, None)?;
+    }
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let index = new_index()?;
+    index
+        .view(&path.to_string_lossy())
+        .map_err(|e| e.to_string())?;
+    Ok(Some(index))
+}
+
+pub fn search_in_view(
+    index: &Index,
+    id: i64,
+    limit: usize,
+    max_distance: f32,
+) -> Result<Vec<(i64, f32)>, String> {
+    let mut query = vec![0f32; DIM];
+    if index
+        .get(id as u64, &mut query)
+        .map_err(|e| e.to_string())?
+        == 0
+    {
+        return Ok(Vec::new());
+    }
+    let result = index
+        .search(&query, limit.saturating_add(1).max(2))
+        .map_err(|e| e.to_string())?;
+    let mut hits: Vec<(i64, f32)> = result
+        .keys
+        .into_iter()
+        .zip(result.distances)
+        .filter(|(k, d)| *k != id as u64 && *d <= max_distance)
+        .map(|(k, d)| (k as i64, (1.0 - d).clamp(0.0, 1.0)))
+        .collect();
+    hits.sort_by(|a, b| b.1.total_cmp(&a.1));
+    hits.truncate(limit);
+    Ok(hits)
+}
+
+pub fn neighbors_with_scores(
+    state: &AppState,
+    id: i64,
+    limit: usize,
+    max_distance: f32,
+) -> Result<Vec<(i64, f32)>, String> {
     let exists: bool = state.db.with_conn(|c| {
         c.query_row(
             "SELECT EXISTS(SELECT 1 FROM semantic_vectors WHERE asset_id=?1 AND model=?2)",
@@ -105,14 +164,9 @@ pub fn neighbors(state: &AppState, id: i64) -> Result<Vec<i64>, String> {
     if !exists {
         return Err("这张照片尚未完成增强分类".into());
     }
-    let index = new_index()?;
-    let path = state.model_dir.join(NAME);
-    if !path.is_file() {
+    let Some(index) = open_view(state)? else {
         return Err("请先在偏好设置中完成增强分类".into());
-    }
-    index
-        .view(&path.to_string_lossy())
-        .map_err(|e| e.to_string())?;
+    };
     let mut query = vec![0f32; DIM];
     if index
         .get(id as u64, &mut query)
@@ -121,12 +175,24 @@ pub fn neighbors(state: &AppState, id: i64) -> Result<Vec<i64>, String> {
     {
         return Err("这张照片尚未建立语义索引".into());
     }
-    let result = index.search(&query, 25).map_err(|e| e.to_string())?;
-    Ok(result
+    let result = index
+        .search(&query, limit.saturating_add(1).max(2))
+        .map_err(|e| e.to_string())?;
+    let mut hits: Vec<(i64, f32)> = result
         .keys
         .into_iter()
         .zip(result.distances)
-        .filter(|(k, d)| *k != id as u64 && *d <= 0.25)
-        .map(|(k, _)| k as i64)
+        .filter(|(k, d)| *k != id as u64 && *d <= max_distance)
+        .map(|(k, d)| (k as i64, (1.0 - d).clamp(0.0, 1.0)))
+        .collect();
+    hits.sort_by(|a, b| b.1.total_cmp(&a.1));
+    hits.truncate(limit);
+    Ok(hits)
+}
+
+pub fn neighbors(state: &AppState, id: i64) -> Result<Vec<i64>, String> {
+    Ok(neighbors_with_scores(state, id, 24, 0.25)?
+        .into_iter()
+        .map(|(k, _)| k)
         .collect())
 }

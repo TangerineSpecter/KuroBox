@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import AppLogoIcon from "@/components/common/AppLogoIcon.vue";
 import { useCleanupStore } from "@/stores/cleanup";
 import { useLibraryStore } from "@/stores/library";
 import { useSettingsStore } from "@/stores/settings";
@@ -15,6 +16,15 @@ const appVersion = __APP_VERSION__;
 const totalAlbumsBadge = computed(
   () => 6 + library.scanSources.length + library.photoKitAlbums.length
 );
+
+const semanticVectorBadge = computed(() => {
+  const count = library.isDemoMode
+    ? library.galleryAssets.filter((a) => a.mediaType === "image").length
+    : settingsStore.semantic.count;
+  if (!count) return "";
+  if (count >= 10000) return `${(count / 10000).toFixed(1)}万`;
+  return String(count);
+});
 
 function selectView(view: DesktopViewKey) {
   library.setActiveView(view);
@@ -32,23 +42,13 @@ function openQuickCategory(cat: CategoryKey) {
   >
     <!-- 品牌标识 -->
     <div class="flex items-center gap-2.5 px-1.5">
-      <div
-        class="flex h-[38px] w-[38px] shrink-0 items-center justify-center overflow-hidden rounded-[11px] border-[1.5px] border-[#D8CEB8] bg-[var(--card-light)] shadow-[0_3px_10px_rgba(45,38,26,0.1)]"
-        aria-hidden="true"
-      >
-        <svg width="36" height="36" viewBox="0 0 36 36" fill="none">
-          <rect x="9.5" y="6.5" width="20" height="22" rx="4.5" transform="rotate(9 19.5 17.5)" fill="#A95140" />
-          <rect x="6.5" y="7" width="21" height="22.5" rx="4.5" transform="rotate(-4 17 18)" fill="#1C1B17" />
-          <path
-            d="M11.2 15.8 L12.2 10.6 C12.4 9.7 13.5 9.5 14.1 10.2 L16.2 12.6 C17.2 12.4 18.4 12.4 19.4 12.6 L21.5 10.2 C22.1 9.5 23.2 9.7 23.4 10.6 L24.4 15.8 C25 19.5 22.8 22.8 17.8 22.8 C12.8 22.8 10.6 19.5 11.2 15.8 Z"
-            fill="#FCF9F2"
-          />
-          <circle cx="15.3" cy="17.2" r="1.9" fill="#1C1B17" />
-          <circle cx="15.3" cy="17.2" r="1.05" fill="#C6EE2A" />
-          <circle cx="20.3" cy="17.2" r="1.9" fill="#1C1B17" />
-          <circle cx="20.3" cy="17.2" r="1.05" fill="#C6EE2A" />
-          <circle cx="17.8" cy="26.2" r="1.2" fill="#D6B86C" />
-        </svg>
+      <div class="flex h-[38px] w-[38px] shrink-0 items-center justify-center" aria-hidden="true">
+        <AppLogoIcon
+          :icon="settingsStore.settings.appIcon"
+          :backdrop="settingsStore.settings.appIconBackdrop"
+          :size="38"
+          class="drop-shadow-[0_3px_8px_rgba(45,38,26,0.14)]"
+        />
       </div>
       <div class="min-w-0 flex-1">
         <div class="flex items-center gap-1.5">
@@ -145,6 +145,24 @@ function openQuickCategory(cat: CategoryKey) {
           <span>划一划</span>
         </span>
         <span class="desk-badge">{{ cleanup.swipeDeck.length }}</span>
+      </button>
+
+      <button
+        type="button"
+        class="desk-nav-btn"
+        :class="{ active: library.activeView === 'graph' }"
+        @click="selectView('graph')"
+      >
+        <span class="flex items-center gap-2.5">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="6.5" cy="7" r="2.5" />
+            <circle cx="17.5" cy="7.5" r="2.5" />
+            <circle cx="12" cy="17.5" r="2.5" />
+            <path d="M8.8 7.8l6.2-.2M7.6 9.3l3.3 6.1M16.3 9.7l-3.2 5.7" />
+          </svg>
+          <span>照片星图</span>
+        </span>
+        <span v-if="semanticVectorBadge" class="desk-badge">{{ semanticVectorBadge }}</span>
       </button>
     </div>
 

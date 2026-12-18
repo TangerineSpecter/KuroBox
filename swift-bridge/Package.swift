@@ -25,6 +25,7 @@ let package = Package(
             path: "Sources/MacBridge",
             linkerSettings: [
                 .linkedFramework("Foundation"),
+                .linkedFramework("AppKit"),
                 .linkedFramework("CoreGraphics"),
                 .linkedFramework("ImageIO"),
                 .linkedFramework("CoreImage"),

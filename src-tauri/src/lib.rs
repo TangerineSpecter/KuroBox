@@ -52,6 +52,16 @@ pub fn run() {
             let (db_path, thumb_cache_dir) = resolve_data_dirs(app);
             let db = Database::open(&db_path)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+            let saved_settings = db
+                .get_setting("app_settings_v1")
+                .ok()
+                .flatten()
+                .and_then(|json| serde_json::from_str::<commands::settings::AppSettingsDto>(&json).ok())
+                .unwrap_or_default();
+            commands::settings::apply_app_icon(
+                &saved_settings.app_icon,
+                &saved_settings.app_icon_backdrop,
+            );
             let mut state = AppState::new(db, thumb_cache_dir);
             state.model_dir = db_path.with_file_name("siglip2");
             app.manage(state);
@@ -63,6 +73,10 @@ pub fn run() {
             engine::semantic::semantic_status,
             engine::semantic::manage_semantic,
             engine::semantic::semantic_neighbors,
+            engine::semantic::graph::semantic_graph_overview,
+            engine::semantic::graph::semantic_graph_topic,
+            engine::semantic::graph::semantic_graph_photo,
+            engine::semantic::graph::semantic_graph_random_seed,
             commands::scan::start_local_scan,
             commands::scan::start_photokit_scan,
             commands::scan::rescan_all_sources,

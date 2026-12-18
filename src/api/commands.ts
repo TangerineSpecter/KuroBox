@@ -12,9 +12,15 @@ import type {
   PhotoKitAlbumDto,
   ScanProgress,
   ScanSourceDto,
+  SemanticGraphDto,
   SystemCapabilities,
   ThumbCacheStatsDto
 } from "@/types/media";
+import {
+  buildDemoOverviewGraph,
+  buildDemoPhotoGraph,
+  buildDemoTopicGraph
+} from "@/api/mockGraph";
 
 export async function fetchLibraryOverview(
   largeVideoThresholdMb = 300
@@ -243,5 +249,97 @@ export function deletePhotoKitAlbum(album: PhotoKitAlbumDto, assetIds: string[] 
     albumLocalId: album.localId,
     title: album.title,
     assetIds
+  });
+}
+
+export async function fetchSemanticGraphOverview(options?: {
+  samplePerConcept?: number;
+  maxPhotos?: number;
+  onlyUnreviewed?: boolean;
+  demoAssets?: MediaAssetDto[];
+}): Promise<SemanticGraphDto> {
+  if (!isTauriRuntime()) {
+    return buildDemoOverviewGraph(
+      options?.demoAssets ?? [],
+      options?.samplePerConcept ?? 2,
+      options?.maxPhotos ?? 48,
+      options?.onlyUnreviewed ?? false
+    );
+  }
+  return tauriInvoke<SemanticGraphDto>("semantic_graph_overview", {
+    samplePerConcept: options?.samplePerConcept,
+    maxPhotos: options?.maxPhotos,
+    onlyUnreviewed: options?.onlyUnreviewed
+  });
+}
+
+export async function fetchSemanticGraphTopic(
+  tag: string,
+  options?: {
+    limit?: number;
+    minSimilarity?: number;
+    onlyUnreviewed?: boolean;
+    demoAssets?: MediaAssetDto[];
+  }
+): Promise<SemanticGraphDto> {
+  if (!isTauriRuntime()) {
+    return buildDemoTopicGraph(
+      options?.demoAssets ?? [],
+      tag,
+      options?.limit ?? 60,
+      options?.minSimilarity ?? 0.76,
+      options?.onlyUnreviewed ?? false
+    );
+  }
+  return tauriInvoke<SemanticGraphDto>("semantic_graph_topic", {
+    tag,
+    limit: options?.limit,
+    minSimilarity: options?.minSimilarity,
+    onlyUnreviewed: options?.onlyUnreviewed
+  });
+}
+
+export async function fetchSemanticGraphPhoto(
+  assetId: number,
+  options?: {
+    depth?: number;
+    limit?: number;
+    minSimilarity?: number;
+    includeConcepts?: boolean;
+    demoAssets?: MediaAssetDto[];
+  }
+): Promise<SemanticGraphDto> {
+  if (!isTauriRuntime()) {
+    return buildDemoPhotoGraph(
+      options?.demoAssets ?? [],
+      assetId,
+      options?.depth ?? 2,
+      options?.limit ?? 56,
+      options?.minSimilarity ?? 0.72,
+      options?.includeConcepts ?? true
+    );
+  }
+  return tauriInvoke<SemanticGraphDto>("semantic_graph_photo", {
+    assetId,
+    depth: options?.depth,
+    limit: options?.limit,
+    minSimilarity: options?.minSimilarity,
+    includeConcepts: options?.includeConcepts
+  });
+}
+
+export async function fetchSemanticRandomSeed(options?: {
+  onlyUnreviewed?: boolean;
+  demoAssets?: MediaAssetDto[];
+}): Promise<number | null> {
+  if (!isTauriRuntime()) {
+    const candidates = (options?.demoAssets ?? []).filter(
+      (a) => a.mediaType === "image" && (!options?.onlyUnreviewed || !a.reviewed)
+    );
+    if (!candidates.length) return null;
+    return candidates[Math.floor(Math.random() * candidates.length)].id;
+  }
+  return tauriInvoke<number | null>("semantic_graph_random_seed", {
+    onlyUnreviewed: options?.onlyUnreviewed
   });
 }

@@ -1,5 +1,6 @@
 mod index;
 pub use index::clear as clear_index;
+pub mod graph;
 mod model;
 
 use crate::{
