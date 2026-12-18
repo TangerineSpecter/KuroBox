@@ -481,9 +481,9 @@ export const useLibraryStore = defineStore("library", () => {
         settingsStore.settings.similarityLevel
       );
       await refreshFromBackend(true);
-      showToast(`已按新档位重新聚类 · 共 ${groupsCount} 组相似/重复`);
+      showToast(`重新分组完成 · 共 ${groupsCount} 组相似或重复照片`);
     } catch (err) {
-      showToast(`重新聚类失败：${String(err)}`);
+      showToast(`重新分组失败：${String(err)}`);
     }
   }
 
@@ -497,9 +497,9 @@ export const useLibraryStore = defineStore("library", () => {
       await refreshFromBackend(true);
       const cleanup = useCleanupStore();
       await cleanup.refreshSwipeDeck();
-      showToast("已清空本地索引与缩略图缓存（磁盘原文件未受任何影响）");
+      showToast("已清空扫描记录和缩略图缓存，原文件已保留");
     } catch (err) {
-      showToast(`重置索引失败：${String(err)}`);
+      showToast(`清空扫描记录失败：${String(err)}`);
     }
   }
 
@@ -514,13 +514,12 @@ export const useLibraryStore = defineStore("library", () => {
     albumLocalId?: string,
     score?: { min: number; max: number },
     contentTags?: AssetQueryFilter["contentTags"]
-  ): (offset: number) => Promise<AssetPageDto> {
-    const limit = category === "random" ? 10 : 200;
+  ): (offset: number, limit?: number) => Promise<AssetPageDto> {
     const settings = useSettingsStore().settings;
     const demo = isDemoMode.value || !isTauriRuntime();
     // 系统相册接口一次枚举整个相册，复用本次打开时的结果。
     let cached: MediaAssetDto[] | undefined;
-    return async (offset) => {
+    return async (offset, limit = category === "random" ? 10 : 200) => {
       if (demo || albumLocalId) {
         if (!cached) {
           if (!demo && albumLocalId) {

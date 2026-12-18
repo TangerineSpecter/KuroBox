@@ -84,6 +84,8 @@ pub fn run() {
             commands::library::reveal_in_finder,
             commands::library::get_cleanup_logs,
             commands::library::get_photokit_albums,
+            commands::library::preview_album_deletion,
+            commands::library::delete_photokit_album,
             commands::library::get_photokit_album_assets,
             commands::settings::get_app_settings,
             commands::settings::save_app_settings,

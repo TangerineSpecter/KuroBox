@@ -233,3 +233,15 @@ export async function invokeResetLibraryIndex(): Promise<void> {
   if (!isTauriRuntime()) return;
   await tauriInvoke<void>("reset_library_index");
 }
+
+export function previewAlbumDeletion(albumLocalId: string) {
+  return tauriInvoke<string[]>("preview_album_deletion", { albumLocalId });
+}
+
+export function deletePhotoKitAlbum(album: PhotoKitAlbumDto, assetIds: string[] | null) {
+  return tauriInvoke<string | null>("delete_photokit_album", {
+    albumLocalId: album.localId,
+    title: album.title,
+    assetIds
+  });
+}

@@ -48,7 +48,7 @@ export const useSettingsStore = defineStore("settings", () => {
     semanticBusy.value = true;
     semanticError.value = "";
     try {
-      const directory = action === "import" ? await pickLocalDirectory("选择包含 SigLIPImage.mlpackage 的文件夹") : null;
+      const directory = action === "import" ? await pickLocalDirectory("请选择解压得到的分类包文件夹") : null;
       if (action === "import" && !directory) return;
       await tauriInvoke("manage_semantic", { action, directory });
     } catch (error) {

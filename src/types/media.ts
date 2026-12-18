@@ -257,6 +257,8 @@ export interface ThumbCacheStatsDto {
 }
 
 export interface PhotoKitAlbumDto {
+  coverUrls: string[];
+  canDelete: boolean;
   localId: string;
   title: string;
   assetCount: number;

@@ -1,8 +1,12 @@
-use super::{progress, DIM, MODEL};
+use super::{progress, DIM};
 use crate::state::AppState;
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path, process::Command, sync::atomic::Ordering, time::Duration};
 use tauri::AppHandle;
+
+const ARCHIVE_URL: &str = "https://github.com/TangerineSpecter/KuroBox/releases/download/siglip2-int8-v1/SigLIP2-offline.zip";
+const ARCHIVE_SIZE: u64 = 81_975_340;
+const ARCHIVE_SHA: &str = "7d1bcdd18b72689856a8c49f0aeac4e681089423b334a9ebf3d27dec8c42af2b";
 
 const FILES: &[(&str, u64, &str)] = &[
     (
@@ -43,9 +47,7 @@ pub fn import(state: &AppState, directory: &Path) -> Result<(), String> {
         let from = source.join(file);
         if !fs::metadata(&from).is_ok_and(|m| m.is_file() && m.len() == size) || !verify(&from, sha)
         {
-            return Err(
-                "请选中包含匹配版本 SigLIPImage.mlpackage 的文件夹，模型文件必须完整".into(),
-            );
+            return Err("找不到完整的分类包，请选择解压得到的文件夹".into());
         }
     }
     for &(file, _, sha) in FILES {
@@ -66,8 +68,6 @@ pub fn import(state: &AppState, directory: &Path) -> Result<(), String> {
 
 pub fn prepare(state: &AppState, app: Option<&AppHandle>, download: bool) -> Result<(), String> {
     let target = state.model_dir.join("SigLIPImage.mlpackage");
-    let total = FILES.iter().map(|f| f.1).sum::<u64>();
-    let mut done = 0;
     if download {
         fs::create_dir_all(&state.model_dir).map_err(|e| e.to_string())?;
         fs::write(
@@ -81,74 +81,131 @@ pub fn prepare(state: &AppState, app: Option<&AppHandle>, download: bool) -> Res
         )
         .map_err(|e| e.to_string())?;
     }
-    for &(file, size, sha) in FILES {
+    if FILES
+        .iter()
+        .all(|(file, _, sha)| verify(&target.join(file), sha))
+        || state.scan_cancel.load(Ordering::Relaxed)
+    {
+        return Ok(());
+    }
+    if !download {
+        return Err("分类包缺失或损坏，请在偏好设置中重新下载".into());
+    }
+    if !cfg!(target_os = "macos") {
+        return Err("仅支持 macOS".into());
+    }
+    let temp = tempfile::tempdir_in(&state.model_dir).map_err(|e| e.to_string())?;
+    let part = temp.path().join("download.zip");
+    let mut child = Command::new("/usr/bin/curl")
+        .args([
+            "-q",
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--connect-timeout",
+            "20",
+            "--max-time",
+            "600",
+            "--retry",
+            "2",
+            "--retry-all-errors",
+            "--max-filesize",
+            &ARCHIVE_SIZE.to_string(),
+            "-o",
+        ])
+        .arg(&part)
+        .arg(ARCHIVE_URL)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let status = loop {
         if state.scan_cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
             return Ok(());
         }
-        let path = target.join(file);
-        if verify(&path, sha) {
-            done += size;
-            continue;
+        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
+            break s;
         }
-        if !download {
-            return Err("模型缺失或损坏，请在偏好设置中重新下载".into());
-        }
-        if !cfg!(target_os = "macos") {
-            return Err("仅支持 macOS".into());
-        }
-        fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-        let part = path.with_extension("part");
-        let url=format!("https://huggingface.co/Crjstobal/siglip2-base-patch16-256-coreml/resolve/{MODEL}/SigLIPImage.mlpackage/{file}");
-        let mut child = Command::new("/usr/bin/curl")
-            .args([
-                "-q",
-                "-fsSL",
-                "--proto",
-                "=https",
-                "--proto-redir",
-                "=https",
-                "--connect-timeout",
-                "20",
-                "--max-time",
-                "600",
-                "--retry",
-                "2",
-                "--retry-all-errors",
-                "--max-filesize",
-                &size.to_string(),
-                "-o",
-            ])
-            .arg(&part)
-            .arg(url)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        let status = loop {
-            if state.scan_cancel.load(Ordering::Relaxed) {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = fs::remove_file(&part);
-                return Ok(());
-            }
-            if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
-                break s;
-            }
-            progress(
-                state,
-                app,
-                "下载 SigLIP 2",
-                (done + fs::metadata(&part).map(|m| m.len()).unwrap_or(0)) as usize,
-                total as usize,
-            );
-            std::thread::sleep(Duration::from_millis(250));
-        };
-        if !status.success() || !verify(&part, sha) {
-            let _ = fs::remove_file(&part);
-            return Err("SigLIP 2 下载或校验失败，请检查网络后重试".into());
-        }
-        fs::rename(part, path).map_err(|e| e.to_string())?;
-        done += size;
+        progress(
+            state,
+            app,
+            "正在下载分类包",
+            fs::metadata(&part).map(|m| m.len()).unwrap_or(0) as usize,
+            ARCHIVE_SIZE as usize,
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    if !status.success() {
+        return Err("分类包下载失败，请检查网络后重试或使用离线导入".into());
     }
-    Ok(())
+    progress(state, app, "正在检查分类包", 0, 0);
+    install_archive(state, app, &part, temp.path())
+}
+
+fn install_archive(
+    state: &AppState,
+    app: Option<&AppHandle>,
+    archive: &Path,
+    directory: &Path,
+) -> Result<(), String> {
+    if !verify(archive, ARCHIVE_SHA) {
+        return Err("分类包不完整或版本不匹配，请重新下载".into());
+    }
+    if state.scan_cancel.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    progress(state, app, "正在解压分类包", 0, 0);
+    let status = Command::new("/usr/bin/unzip")
+        .args(["-qq", "-n"])
+        .arg(archive)
+        .arg("-d")
+        .arg(directory)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err("分类包解压失败，请检查剩余磁盘空间后重试".into());
+    }
+    if state.scan_cancel.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    import(state, &directory.join("SigLIP2"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+
+    #[test]
+    fn rejects_invalid_archive_before_extraction() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(
+            Database::open(Path::new(":memory:")).unwrap(),
+            dir.path().join("thumb"),
+        );
+        let archive = dir.path().join("download.zip");
+        fs::write(&archive, b"invalid").unwrap();
+        assert!(install_archive(&state, None, &archive, dir.path())
+            .unwrap_err()
+            .contains("版本不匹配"));
+        assert!(!state.model_dir.exists());
+    }
+
+    #[test]
+    #[ignore = "requires the release ZIP in .kurobox"]
+    fn imports_release_and_reuses_files_offline() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(
+            Database::open(Path::new(":memory:")).unwrap(),
+            dir.path().join("thumb"),
+        );
+        let archive = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.kurobox/SigLIP2-offline.zip");
+        install_archive(&state, None, &archive, dir.path()).unwrap();
+        prepare(&state, None, false).unwrap();
+        prepare(&state, None, true).unwrap();
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -176,7 +233,7 @@ mod native {
             .map_err(|e| e.to_string())?;
             let p = unsafe { kuro_siglip_open(path.as_ptr()) };
             if p.is_null() {
-                return Err("Core ML 无法加载 SigLIP 2，请检查系统兼容性或重新安装模型".into());
+                return Err("无法打开分类包，请重新下载或检查系统是否兼容".into());
             }
             Ok(Self(p))
         }

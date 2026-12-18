@@ -97,12 +97,12 @@ pub fn analyze(state: &AppState, app: Option<&AppHandle>, install: bool) -> Resu
     }
     let mut encoder = None;
     if install {
-        progress(state, app, "校验 SigLIP 2", 0, 0);
+        progress(state, app, "正在检查分类包", 0, 0);
         model::prepare(state, app, true)?;
         if cancelled() {
             return Ok(());
         }
-        progress(state, app, "加载 SigLIP 2", 0, total);
+        progress(state, app, "正在准备分类", 0, total);
         encoder = Some(model::Encoder::open(&state.model_dir)?);
         state.db.set_setting(ENABLED, "1")?;
     }
@@ -137,7 +137,7 @@ pub fn analyze(state: &AppState, app: Option<&AppHandle>, install: bool) -> Resu
             cursor = id;
             processed += 1;
             if processed == 1 || processed % 8 == 0 || processed == total {
-                progress(state, app, "SigLIP 2 · 内容分类", processed, total);
+                progress(state, app, "正在为照片分类", processed, total);
             }
             let blob = if let Some(bytes) = old {
                 bytes
@@ -180,7 +180,7 @@ pub fn analyze(state: &AppState, app: Option<&AppHandle>, install: bool) -> Resu
     index::sync(state, app)?;
     if failed > 0 && install {
         return Err(format!(
-            "已保存成功结果，{failed} 张图片无法读取或编码，可稍后重试"
+            "已保存成功结果，{failed} 张图片无法读取或分析，可稍后重试"
         ));
     }
     Ok(())
@@ -240,7 +240,7 @@ pub async fn manage_semantic(
     let handle = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || match action.as_str() {
         "import" => {
-            let path = directory.ok_or("请选择模型文件夹")?;
+            let path = directory.ok_or("请选择分类包文件夹")?;
             model::import(&worker, std::path::Path::new(&path))?;
             analyze(&worker, Some(&handle), true)
         }
@@ -257,7 +257,7 @@ pub async fn manage_semantic(
             }
             Ok(())
         }
-        _ => Err("未知模型操作".into()),
+        _ => Err("无法识别的分类操作".into()),
     })
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
@@ -267,7 +267,7 @@ pub async fn manage_semantic(
         p.stage_label = if state.scan_cancel.load(Ordering::Relaxed) {
             "已取消增强分类"
         } else if result.is_ok() {
-            "模型操作完成"
+            "分类设置已更新"
         } else {
             "增强分类中断"
         }

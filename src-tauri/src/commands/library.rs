@@ -297,8 +297,25 @@ pub fn get_cleanup_logs(
 }
 
 #[tauri::command]
-pub fn get_photokit_albums() -> Result<Vec<PhotoKitAlbumDto>, String> {
-    swift_bridge::enumerate_photokit_albums()
+pub fn get_photokit_albums(state: State<'_, AppState>) -> Result<Vec<PhotoKitAlbumDto>, String> {
+    let mut albums = swift_bridge::enumerate_photokit_albums()?;
+    // 共用一次批量查询，封面不可用时仍返回相册列表。
+    let ids: Vec<_> = albums.iter().flat_map(|a| a.cover_ids.iter().cloned()).collect();
+    match state.db.query_assets_by_external_ids("photokit", &ids, ids.len()) {
+        Ok(assets) => {
+            let urls: std::collections::HashMap<_, _> = assets
+                .into_iter()
+                .map(|asset| (asset.external_id, asset.thumb_url))
+                .collect();
+            for album in &mut albums {
+                album.cover_urls = album.cover_ids.iter()
+                    .filter_map(|id| urls.get(id).cloned())
+                    .collect();
+            }
+        }
+        Err(err) => tracing::warn!(%err, "相册封面读取失败"),
+    }
+    Ok(albums)
 }
 
 #[tauri::command]
@@ -311,4 +328,33 @@ pub fn get_photokit_album_assets(
     state
         .db
         .query_assets_by_external_ids("photokit", &asset_ids, limit.unwrap_or(500))
+}
+
+#[tauri::command(async)]
+pub fn preview_album_deletion(album_local_id: String) -> Result<Vec<String>, String> {
+    swift_bridge::enumerate_photokit_album_asset_ids(&album_local_id)
+}
+
+#[tauri::command(async)]
+pub fn delete_photokit_album(
+    state: State<'_, AppState>,
+    album_local_id: String,
+    title: String,
+    asset_ids: Option<Vec<String>>,
+) -> Result<Option<String>, String> {
+    let _task = state.begin_task()?;
+    let ids = asset_ids.as_deref().unwrap_or_default();
+    let indexed = state.db.query_assets_by_external_ids("photokit", ids, ids.len())?;
+    swift_bridge::delete_photokit_album(&album_local_id, &title, asset_ids.as_deref())?;
+
+    if !indexed.is_empty() {
+        let entries: Vec<_> = indexed.into_iter()
+            .map(|a| (a.id, a.external_id, a.source_type, a.file_size, a.is_cloud_only))
+            .collect();
+        if let Err(err) = state.db.mark_assets_deleted(&entries, "album") {
+            tracing::error!(%err, "相册删除后更新索引失败");
+            return Ok(Some("系统已删除相册及内容，本地索引更新失败，请重新扫描".into()));
+        }
+    }
+    Ok(None)
 }

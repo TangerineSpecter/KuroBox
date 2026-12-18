@@ -16,7 +16,7 @@ const updates = useUpdaterStore();
 const inTauri = isTauriRuntime();
 const reclusterBusy = ref(false);
 const confirmRemove = ref(false);
-const SIGLIP_DOWNLOAD_URL = "https://huggingface.co/Crjstobal/siglip2-base-patch16-256-coreml/tree/29d54f0126e84c6dd21cd20126fdd0e5e6c226dc/SigLIPImage.mlpackage";
+const SIGLIP_DOWNLOAD_URL = "https://github.com/TangerineSpecter/KuroBox/releases/download/siglip2-int8-v1/SigLIP2-offline.zip";
 const GITHUB_REPO_URL = "https://github.com/TangerineSpecter/KuroBox";
 
 const thresholds = [100, 300, 500, 1024];
@@ -53,7 +53,7 @@ async function handleRequestPhotoKit() {
 
 async function handleClearCache() {
   await settingsStore.clearThumbCache();
-  library.showToast("已清空本地缩略图磁盘缓存");
+  library.showToast("已清空缩略图缓存");
 }
 
 async function handleResetIndex() {
@@ -91,7 +91,7 @@ async function openLink(url: string) {
               黑猫相册 · 偏好设置
             </div>
             <div class="mt-0.5 text-[12px] text-[var(--ink-muted)]">
-              整理策略、相似度档位、缓存管理与 macOS 原生引擎诊断
+              设置照片整理方式，管理存储空间和相册权限
             </div>
           </div>
           <button
@@ -111,7 +111,7 @@ async function openLink(url: string) {
           <section v-if="inTauri" class="setting-row">
             <div class="text-xs">
               <strong class="text-[13.5px]">黑猫相册 v{{ updates.current }}</strong>
-              <p class="mt-1 text-[var(--ink-muted)]">自动检查更新 · 启动后及每 6 小时访问 GitHub</p>
+              <p class="mt-1 text-[var(--ink-muted)]">启动时自动检查更新，之后每 6 小时检查一次</p>
               <p v-if="updates.message" role="status" class="mt-1 break-all">{{ updates.message }}</p>
               <button v-if="updates.message" class="cursor-pointer underline" @click="updates.openRelease">查看发布页</button>
             </div>
@@ -124,9 +124,9 @@ async function openLink(url: string) {
           </section>
           <div class="setting-row">
             <div>
-              <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">仅扫描未整理照片</div>
+              <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">随机整理时跳过已保留的照片</div>
               <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
-                随机整理时自动跳过已标记保留的项目
+                关闭后，标记为保留的照片也会再次出现
               </div>
             </div>
             <button
@@ -144,9 +144,9 @@ async function openLink(url: string) {
 
           <div class="setting-row">
             <div>
-              <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">大视频提醒阈值</div>
+              <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">大视频筛选标准</div>
               <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
-                点击切换单项归入「大视频」的体积标准（实时刷新统计）
+                点击右侧数字，设置「大视频」的最小文件大小。
               </div>
             </div>
             <button
@@ -160,9 +160,9 @@ async function openLink(url: string) {
 
           <div class="setting-row">
             <div>
-              <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">相似照片判定档位</div>
+              <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">相似照片分组</div>
               <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
-                控制 dHash 汉明距离与 FeaturePrint 余弦阈值
+                越严格，分到同一组的照片就越相像。
               </div>
             </div>
             <div class="flex shrink-0 items-center gap-1.5">
@@ -189,7 +189,7 @@ async function openLink(url: string) {
                 class="shrink-0 whitespace-nowrap cursor-pointer rounded-full border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1 text-[11px] font-bold text-[var(--ink-primary)] hover:bg-[#EFE8D8]"
                 @click="handleRecluster"
               >
-                {{ reclusterBusy ? "计算中" : "重算聚类" }}
+                {{ reclusterBusy ? "计算中" : "重新分组" }}
               </button>
             </div>
           </div>
@@ -197,10 +197,10 @@ async function openLink(url: string) {
           <div class="setting-row">
             <div>
               <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">
-                启用 Apple Silicon Vision AI 分析
+                智能分析照片
               </div>
               <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
-                扫描时识别画面、截图文字与二维码，并进行美学评分。开启后重新扫描可补齐「划一划」分类。
+                扫描时识别画面内容、截图文字和二维码，并为照片打分。重新扫描可补全「划一划」里的分类。
               </div>
             </div>
             <button
@@ -218,12 +218,12 @@ async function openLink(url: string) {
 
           <section v-if="inTauri" class="rounded-2xl border border-[var(--card-border)] bg-[var(--card-light)] p-3.5 text-xs">
             <div class="flex items-center justify-between gap-2">
-              <strong class="text-[13.5px]">增强内容分类 · SigLIP 2</strong>
+              <strong class="text-[13.5px]">增强内容分类</strong>
               <span class="text-[var(--ink-secondary)]">{{ settingsStore.semantic.enabled ? "已开启" : "未开启" }}</span>
             </div>
             <p class="mt-1 leading-5 text-[var(--ink-muted)]">
-              本地识别 46 类内容，支持找相似 ·
-              {{ settingsStore.semantic.installed ? "已编码 " + settingsStore.semantic.count + " / " + settingsStore.semantic.total + " 张" : "约 89 MiB" }}
+              在这台 Mac 上识别 46 类内容，帮你找到相似照片。<br />
+              {{ settingsStore.semantic.installed ? "已分析 " + settingsStore.semantic.count + " / " + settingsStore.semantic.total + " 张" : "首次使用需下载约 82 MB 的分类包" }}
             </p>
             <div v-if="settingsStore.semanticBusy" class="mt-2 flex items-center gap-2" role="status">
               <span>{{ library.scanProgress.isRunning ? library.scanProgress.stageLabel : "准备中" }}</span>
@@ -231,39 +231,39 @@ async function openLink(url: string) {
               <button type="button" class="cursor-pointer" @click="library.cancelActiveScan()">取消</button>
             </div>
             <div v-else-if="confirmRemove" class="mt-2 flex items-center gap-3">
-              <span>移除模型、向量和增强标签？原图会保留。</span>
+              <span>移除分类包并清除增强分类结果？原图会保留。</span>
               <button type="button" class="cursor-pointer" @click="confirmRemove = false">取消</button>
               <button type="button" class="cursor-pointer text-[var(--accent-red)]" @click="confirmRemove = false; settingsStore.manageSemantic('remove')">确认移除</button>
             </div>
             <div v-else class="mt-2 flex flex-wrap items-center gap-3">
               <button type="button" class="cursor-pointer rounded-full bg-[var(--card-dark)] px-3 py-1.5 font-bold text-[var(--ink-on-dark)] disabled:opacity-50"
                 :disabled="library.scanProgress.isRunning" @click="settingsStore.manageSemantic('enable')">
-                {{ !settingsStore.semantic.installed ? "下载并开启" : settingsStore.semantic.enabled ? "校验并补齐分类" : "开启并分类" }}
+                {{ !settingsStore.semantic.installed ? "下载并开启" : settingsStore.semantic.enabled ? "补全分类" : "开启并分类" }}
               </button>
-              <button v-if="!settingsStore.semantic.installed || settingsStore.semanticError" type="button" class="cursor-pointer" :disabled="library.scanProgress.isRunning" title="选择包含 SigLIPImage.mlpackage 的文件夹" @click="settingsStore.manageSemantic('import')">离线导入</button>
+              <button v-if="!settingsStore.semantic.installed || settingsStore.semanticError" type="button" class="cursor-pointer" :disabled="library.scanProgress.isRunning" title="解压离线包后，选择解压得到的文件夹" @click="settingsStore.manageSemantic('import')">离线导入</button>
               <button
                 v-if="!settingsStore.semantic.installed || settingsStore.semanticError"
                 type="button"
                 class="inline-flex cursor-pointer items-center gap-1 text-[var(--accent-blue)] hover:underline"
-                title="在 Hugging Face 下载完整的 SigLIPImage.mlpackage 文件夹"
+                title="下载离线包，解压后即可导入"
                 @click="openLink(SIGLIP_DOWNLOAD_URL)"
               >
-                离线下载
+                下载离线包
                 <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M2 10 10 2M3.5 2H10v6.5"/>
                 </svg>
               </button>
               <button v-if="settingsStore.semantic.enabled" type="button" class="cursor-pointer" :disabled="library.scanProgress.isRunning" @click="settingsStore.manageSemantic('disable')">暂停自动分类</button>
-              <button v-if="settingsStore.semantic.installed || settingsStore.semantic.count" type="button" class="ml-auto cursor-pointer text-[var(--accent-red)]" :disabled="library.scanProgress.isRunning" @click="confirmRemove = true">移除模型</button>
+              <button v-if="settingsStore.semantic.installed || settingsStore.semantic.count" type="button" class="ml-auto cursor-pointer text-[var(--accent-red)]" :disabled="library.scanProgress.isRunning" @click="confirmRemove = true">移除分类包</button>
             </div>
             <p v-if="settingsStore.semanticError" role="alert" class="mt-2 text-[var(--accent-red)]">{{ settingsStore.semanticError }}</p>
           </section>
 
           <div class="setting-row">
             <div>
-              <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">删除移入系统废纸篓 / 最近删除</div>
+              <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">安全删除</div>
               <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
-                安全防误删红线：支持 30 天内恢复，绝不静默永久删除
+                删除的文件会移到废纸篓，系统相册中的照片会移到「最近删除」。
               </div>
             </div>
             <button
@@ -271,14 +271,14 @@ async function openLink(url: string) {
               class="toggle-switch on opacity-90"
               aria-pressed="true"
               disabled
-              title="安全删除红线默认锁定开启"
+              title="安全删除始终开启"
             ></button>
           </div>
 
           <!-- 缩略图缓存管理 -->
           <div v-if="inTauri" class="setting-row">
             <div>
-              <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">本地缩略图磁盘缓存</div>
+              <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">缩略图缓存</div>
               <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
                 已缓存 {{ settingsStore.thumbCacheStats.fileCount }} 张 ·
                 {{ formatBytes(settingsStore.thumbCacheStats.totalBytes) }}
@@ -299,7 +299,7 @@ async function openLink(url: string) {
             class="rounded-[14px] border border-[var(--card-border)] bg-[var(--card-light)] p-3"
           >
             <div class="mb-2 flex items-center justify-between text-[12px] font-bold text-[var(--ink-primary)]">
-              <span>最近清理日志（已移入废纸篓 / 最近删除）</span>
+              <span>最近清理记录</span>
               <span class="serif-num text-[var(--accent-red)]">
                 累计释放 {{ formatBytes(library.overview.freedTotalBytes) }}
               </span>
@@ -318,40 +318,20 @@ async function openLink(url: string) {
             </div>
           </div>
 
-          <!-- macOS 原生能力诊断信息 -->
-          <div
-            v-if="settingsStore.capabilities"
-            class="mt-0.5 rounded-[14px] border border-[var(--card-border)] bg-[#EFE9DA] p-3 text-[11.5px] text-[var(--ink-secondary)]"
-          >
-            <div class="mb-1.5 flex items-center justify-between">
-              <span class="font-bold text-[var(--ink-primary)]">macOS 原生引擎诊断</span>
-              <button
-                v-if="inTauri"
-                type="button"
-                class="shrink-0 whitespace-nowrap cursor-pointer rounded-full border border-[#D4C8B1] bg-[#FCF9F2] px-2.5 py-0.5 text-[10.5px] font-semibold text-[var(--ink-primary)] hover:bg-[#F4EFE2]"
-                @click="handleRequestPhotoKit"
-              >
-                请求/刷新相册权限
-              </button>
+          <div v-if="inTauri && settingsStore.capabilities" class="setting-row">
+            <div>
+              <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">系统相册访问权限</div>
+              <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
+                {{ photoKitStatusText(settingsStore.capabilities.bridge.photoKitAuthStatus) }}
+              </div>
             </div>
-            <div class="grid grid-cols-2 gap-y-1">
-              <span>系统版本：macOS {{ settingsStore.capabilities.bridge.osVersion }}</span>
-              <span>架构：{{ settingsStore.capabilities.arch }}</span>
-              <span>Swift Bridge：v{{ settingsStore.capabilities.bridge.bridgeVersion }}</span>
-              <span>
-                Vision 美学 V15：{{
-                  settingsStore.capabilities.bridge.supportsAestheticsV15 ? "已就绪" : "降级"
-                }}
-              </span>
-              <span class="col-span-2">
-                系统相册权限：{{
-                  photoKitStatusText(settingsStore.capabilities.bridge.photoKitAuthStatus)
-                }}
-              </span>
-              <span class="col-span-2 truncate">
-                缩略图缓存：{{ settingsStore.capabilities.thumbCacheDir }}
-              </span>
-            </div>
+            <button
+              type="button"
+              class="shrink-0 whitespace-nowrap cursor-pointer rounded-full border border-[var(--card-border)] bg-[#FAF6EC] px-3 py-1 text-[11.5px] font-semibold text-[var(--ink-primary)] hover:bg-[#EFE8D8]"
+              @click="handleRequestPhotoKit"
+            >
+              {{ settingsStore.capabilities.bridge.photoKitAuthStatus === 0 ? "允许访问" : "刷新权限" }}
+            </button>
           </div>
         </div>
 
@@ -364,7 +344,7 @@ async function openLink(url: string) {
               class="shrink-0 whitespace-nowrap cursor-pointer rounded-[12px] border border-[var(--card-border)] bg-transparent px-3.5 py-2 text-[13px] font-semibold text-[var(--ink-secondary)] hover:bg-[#F4EFE2]"
               @click="handleResetIndex"
             >
-              {{ inTauri ? "清空本地索引" : "恢复初始示例数据" }}
+              {{ inTauri ? "清空扫描记录" : "恢复初始示例数据" }}
             </button>
             <button
               type="button"

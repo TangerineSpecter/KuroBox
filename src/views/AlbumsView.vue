@@ -1,10 +1,14 @@
 <script setup lang="ts">
+import { ref } from "vue";
+import DeleteAlbumDialog from "@/components/modals/DeleteAlbumDialog.vue";
+import AlbumCover from "@/components/gallery/AlbumCover.vue";
 import { useCleanupStore } from "@/stores/cleanup";
 import { useLibraryStore } from "@/stores/library";
 import { useSettingsStore } from "@/stores/settings";
 import type { CategoryKey, PhotoKitAlbumDto, ScanSourceDto } from "@/types/media";
 import { formatBytes, formatDateTime } from "@/utils/format";
 
+const deleteDialog = ref<InstanceType<typeof DeleteAlbumDialog>>();
 const library = useLibraryStore();
 const cleanup = useCleanupStore();
 const settingsStore = useSettingsStore();
@@ -34,8 +38,9 @@ function openPhotoKitAlbum(alb: PhotoKitAlbumDto) {
   <div class="flex flex-col gap-5">
     <div class="grid grid-cols-3 gap-3.5">
       <button type="button" class="album-tile" @click="openAlbum('all')">
-        <div
-          class="album-thumb"
+        <AlbumCover
+          category="all"
+          :count="library.overview.totalCount"
           style="background: linear-gradient(135deg, #2D2A24, #4D473C)"
         >
           <svg width="36" height="36" viewBox="0 0 38 38" fill="none">
@@ -43,7 +48,7 @@ function openPhotoKitAlbum(alb: PhotoKitAlbumDto) {
             <circle cx="14" cy="16" r="3" fill="#C4533C" />
             <path d="M8 27 L16 19 L22 24 L26 20 L31 27 Z" fill="#D6B86C" />
           </svg>
-        </div>
+        </AlbumCover>
         <div class="text-[14px] font-bold text-[var(--ink-primary)]">最近项目</div>
         <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
           {{ library.overview.totalCount }} 项 · {{ formatBytes(library.overview.totalBytes) }}
@@ -51,15 +56,16 @@ function openPhotoKitAlbum(alb: PhotoKitAlbumDto) {
       </button>
 
       <button type="button" class="album-tile" @click="openAlbum('screenshots')">
-        <div
-          class="album-thumb"
+        <AlbumCover
+          category="screenshots"
+          :count="library.overview.screenshotsCount"
           style="background: linear-gradient(135deg, #E5D4A8, #D6B86C)"
         >
           <svg width="34" height="34" viewBox="0 0 34 34" fill="none">
             <path d="M11 6 V22 H28" stroke="#1E1D19" stroke-width="2.5" stroke-linecap="round" />
             <path d="M6 11 H23 V28" stroke="#1E1D19" stroke-width="2.5" stroke-linecap="round" />
           </svg>
-        </div>
+        </AlbumCover>
         <div class="text-[14px] font-bold text-[var(--ink-primary)]">系统截图</div>
         <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
           {{ library.overview.screenshotsCount }} 项 ·
@@ -68,15 +74,16 @@ function openPhotoKitAlbum(alb: PhotoKitAlbumDto) {
       </button>
 
       <button type="button" class="album-tile" @click="openAlbum('videos')">
-        <div
-          class="album-thumb"
+        <AlbumCover
+          category="videos"
+          :count="library.overview.videosCount"
           style="background: linear-gradient(135deg, #B65A48, #8E3F30)"
         >
           <svg width="34" height="34" viewBox="0 0 34 34" fill="none">
             <rect x="5" y="7" width="24" height="20" rx="4" fill="#FAF5E8" />
             <path d="M14 12.5 L22 17 L14 21.5 Z" fill="#A95140" />
           </svg>
-        </div>
+        </AlbumCover>
         <div class="text-[14px] font-bold text-[var(--ink-primary)]">视频合集</div>
         <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
           {{ library.overview.videosCount }} 项 · {{ formatBytes(library.overview.videosBytes) }}
@@ -84,15 +91,16 @@ function openPhotoKitAlbum(alb: PhotoKitAlbumDto) {
       </button>
 
       <button type="button" class="album-tile" @click="openAlbum('livephotos')">
-        <div
-          class="album-thumb"
+        <AlbumCover
+          category="livephotos"
+          :count="library.overview.livePhotosCount"
           style="background: linear-gradient(135deg, #4B6E8D, #2D465C)"
         >
           <svg width="34" height="34" viewBox="0 0 34 34" fill="none">
             <circle cx="17" cy="17" r="10" stroke="#FAF5E8" stroke-width="2" stroke-dasharray="3 2.5" />
             <circle cx="17" cy="17" r="4.5" fill="#E0BC64" />
           </svg>
-        </div>
+        </AlbumCover>
         <div class="text-[14px] font-bold text-[var(--ink-primary)]">Live Photos</div>
         <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
           {{ library.overview.livePhotosCount }} 项 ·
@@ -101,8 +109,9 @@ function openPhotoKitAlbum(alb: PhotoKitAlbumDto) {
       </button>
 
       <button type="button" class="album-tile" @click="openAlbum('onthisday')">
-        <div
-          class="album-thumb"
+        <AlbumCover
+          category="onthisday"
+          :count="library.overview.onThisDayCount"
           style="background: linear-gradient(135deg, #DED3BE, #CBBCA0)"
         >
           <svg width="34" height="34" viewBox="0 0 34 34" fill="none">
@@ -111,7 +120,7 @@ function openPhotoKitAlbum(alb: PhotoKitAlbumDto) {
             <circle cx="14" cy="17.5" r="2.1" fill="#C4EC27" />
             <circle cx="20" cy="17.5" r="2.1" fill="#C4EC27" />
           </svg>
-        </div>
+        </AlbumCover>
         <div class="text-[14px] font-bold text-[var(--ink-primary)]">往年今日回忆</div>
         <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
           {{ library.overview.onThisDayCount }} 项 · 历年同日拍摄
@@ -119,15 +128,16 @@ function openPhotoKitAlbum(alb: PhotoKitAlbumDto) {
       </button>
 
       <button type="button" class="album-tile" @click="library.setActiveView('smartclean')">
-        <div
-          class="album-thumb"
+        <AlbumCover
+          category="duplicates"
+          :count="library.overview.duplicatesCount"
           style="background: linear-gradient(135deg, #47423B, #25231E)"
         >
           <svg width="34" height="34" viewBox="0 0 34 34" fill="none">
             <rect x="13" y="9" width="13" height="16" rx="2.5" fill="#C4533C" />
             <rect x="8" y="7" width="13" height="16" rx="2.5" fill="#FAF5E8" />
           </svg>
-        </div>
+        </AlbumCover>
         <div class="text-[14px] font-bold text-[var(--ink-primary)]">待清理重复</div>
         <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
           {{ library.overview.duplicatesCount }} 项 ·
@@ -221,20 +231,47 @@ function openPhotoKitAlbum(alb: PhotoKitAlbumDto) {
         </span>
       </div>
       <div class="grid grid-cols-3 gap-2.5">
-        <button
+        <div
           v-for="alb in library.photoKitAlbums"
           :key="alb.localId"
-          type="button"
-          class="cursor-pointer rounded-[12px] border border-[var(--card-border)] bg-[#FAF6EC] px-3 py-2.5 text-left transition hover:bg-[#F3ECDC]"
-          @click="openPhotoKitAlbum(alb)"
+          class="flex min-w-0 items-center rounded-[12px] border border-[var(--card-border)] bg-[#FAF6EC] transition hover:bg-[#F3ECDC]"
         >
-          <div class="truncate text-[13px] font-bold text-[var(--ink-primary)]">
-            {{ alb.title }}
-          </div>
-          <div class="mt-0.5 text-[11px] text-[var(--ink-muted)]">{{ alb.assetCount }} 项</div>
-        </button>
+          <button
+            type="button"
+            :title="alb.title"
+            class="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 p-2 text-left"
+            @click="openPhotoKitAlbum(alb)"
+          >
+            <AlbumCover :cover-urls="alb.coverUrls" :count="alb.assetCount">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="3" />
+                <circle cx="9" cy="10" r="1.5" />
+                <path d="m4 18 5-5 3 3 4-5 5 6" />
+              </svg>
+            </AlbumCover>
+            <div class="min-w-0">
+              <div class="truncate text-[13px] font-bold text-[var(--ink-primary)]">
+                {{ alb.title }}
+              </div>
+              <div class="mt-0.5 text-[11px] text-[var(--ink-muted)]">{{ alb.assetCount }} 项</div>
+            </div>
+          </button>
+          <button
+            v-if="alb.canDelete"
+            type="button"
+            :aria-label="'删除相册「' + alb.title + '」'"
+            title="删除相册"
+            class="mr-1 cursor-pointer rounded-lg p-2 text-[var(--ink-muted)] hover:bg-[#FAF0EC] hover:text-[var(--accent-red)]"
+            @click="deleteDialog?.open(alb)"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+              <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7" />
+            </svg>
+          </button>
+        </div>
       </div>
     </section>
+    <DeleteAlbumDialog ref="deleteDialog" />
   </div>
 </template>
 
@@ -252,15 +289,5 @@ function openPhotoKitAlbum(alb: PhotoKitAlbumDto) {
 .album-tile:hover {
   transform: translateY(-1px);
   box-shadow: 0 6px 14px rgba(45, 38, 26, 0.07);
-}
-
-.album-thumb {
-  height: 108px;
-  border-radius: 12px;
-  margin-bottom: 9px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
 }
 </style>

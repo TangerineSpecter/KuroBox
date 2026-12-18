@@ -76,6 +76,11 @@ pub struct PhotoKitAlbumDto {
     pub local_id: String,
     pub title: String,
     pub asset_count: usize,
+    pub can_delete: bool,
+    #[serde(default, skip_serializing)]
+    pub cover_ids: Vec<String>,
+    #[serde(skip_deserializing)]
+    pub cover_urls: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -148,6 +153,7 @@ extern "C" {
         out_len: *mut usize,
     ) -> i32;
 
+    fn mac_delete_photokit_album(json: *const c_char) -> i32;
     fn mac_delete_photokit_assets(local_ids_json: *const c_char) -> i32;
 
     fn mac_analyze_image_vision(
@@ -628,3 +634,21 @@ mod tests {
     }
 }
 
+
+#[cfg(target_os = "macos")]
+pub fn delete_photokit_album(id: &str, title: &str, ids: Option<&[String]>) -> Result<(), String> {
+    let request = serde_json::json!({ "id": id, "title": title, "assetIds": ids });
+    let json = CString::new(request.to_string()).map_err(|e| e.to_string())?;
+    match unsafe { mac_delete_photokit_album(json.as_ptr()) } {
+        0 => Ok(()),
+        -11 => Err("已取消系统删除请求".into()),
+        -10 => Err("照片图库权限不足或包含不可删除的项目".into()),
+        -12 => Err("相册已变化、包含隐藏项目或不支持删除，请刷新后检查".into()),
+        _ => Err("系统未能删除相册，请在「照片」中检查".into()),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn delete_photokit_album(_: &str, _: &str, _: Option<&[String]>) -> Result<(), String> {
+    Err("仅 macOS 支持删除系统相册".into())
+}

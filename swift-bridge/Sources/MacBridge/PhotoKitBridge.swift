@@ -22,6 +22,8 @@ private struct PhotoKitAlbumDTO: Encodable {
     let localId: String
     let title: String
     let assetCount: Int
+    let canDelete: Bool
+    let coverIds: [String]
 }
 
 private func mapAuthStatus(_ status: PHAuthorizationStatus) -> Int32 {
@@ -179,14 +181,19 @@ public func mac_enumerate_photokit_albums(
 
     var albums: [PhotoKitAlbumDTO] = []
     let collections = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil)
+    let options = PHFetchOptions()
+    options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
     collections.enumerateObjects { collection, _, _ in
-        let count = PHAsset.fetchAssets(in: collection, options: nil).count
+        let assets = PHAsset.fetchAssets(in: collection, options: options)
+        let count = assets.count
         if count > 0 {
             albums.append(
                 PhotoKitAlbumDTO(
                     localId: collection.localIdentifier,
                     title: collection.localizedTitle ?? "未命名相册",
-                    assetCount: count
+                    assetCount: count,
+                    canDelete: status == .authorized && canDeleteAlbum(collection),
+                    coverIds: (0..<min(count, 4)).map { assets.object(at: $0).localIdentifier }
                 )
             )
         }
@@ -423,6 +430,57 @@ public func mac_fetch_photokit_thumbnail(
 
     // 网络失败或超时时绝不在高清分支伪装返回糊图，交由 Rust 层返回不落盘的临时降级响应
     return primary.inCloudMissing ? -20 : -3
+}
+
+private func canDeleteAlbum(_ album: PHAssetCollection) -> Bool {
+    album.assetCollectionType == .album && album.assetCollectionSubtype == .albumRegular
+        && album.canPerform(.delete)
+}
+
+private struct AlbumDeletion: Decodable {
+    let id: String
+    let title: String
+    let assetIds: [String]?
+}
+
+@_cdecl("mac_delete_photokit_album")
+public func mac_delete_photokit_album(_ json: UnsafePointer<CChar>?) -> Int32 {
+    guard let json, let request = try? JSONDecoder().decode(
+        AlbumDeletion.self, from: Data(String(cString: json).utf8)
+    ) else { return -1 }
+    guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized else { return -10 }
+    guard let album = PHAssetCollection.fetchAssetCollections(
+        withLocalIdentifiers: [request.id], options: nil
+    ).firstObject, canDeleteAlbum(album),
+        (album.localizedTitle ?? "未命名相册") == request.title else { return -12 }
+
+    // 只允许删除用户确认时的那批资产，即使数量相同也要核对身份。
+    var targets: [PHAsset] = []
+    if let ids = request.assetIds {
+        let options = PHFetchOptions()
+        options.includeHiddenAssets = true
+        let assets = PHAsset.fetchAssets(in: album, options: options)
+        var expected = Set(ids)
+        guard !ids.isEmpty, assets.count == ids.count else { return -12 }
+        for index in 0..<assets.count {
+            let asset = assets.object(at: index)
+            guard expected.remove(asset.localIdentifier) != nil else { return -12 }
+            guard asset.canPerform(.delete) else { return -10 }
+            targets.append(asset)
+        }
+    }
+    do {
+        try PHPhotoLibrary.shared().performChangesAndWait { [targets] in
+            if !targets.isEmpty {
+                PHAssetChangeRequest.deleteAssets(targets as NSArray)
+            }
+            PHAssetCollectionChangeRequest.deleteAssetCollections([album] as NSArray)
+        }
+        return 0
+    } catch {
+        let code = (error as NSError).code
+        return code == PHPhotosError.userCancelled.rawValue || code == NSUserCancelledError ? -11 : -3
+    }
 }
 
 /// 安全删除系统相册资产（直接移入系统“最近删除”保留 30 天，不触发云端原图下载）。
