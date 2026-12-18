@@ -190,10 +190,6 @@ function openQuickCategory(cat: CategoryKey) {
       <div class="px-2.5 pb-1 text-[11px] font-bold tracking-[0.04em] text-[var(--ink-muted)]">
         专项快捷清理
       </div>
-      <button type="button" class="desk-nav-btn" @click="openQuickCategory('duplicates')">
-        <span>完全重复</span>
-        <span class="desk-badge">{{ library.overview.duplicatesCount }}</span>
-      </button>
       <button type="button" class="desk-nav-btn" @click="openQuickCategory('screenshots')">
         <span>系统截图</span>
         <span class="desk-badge">{{ library.overview.screenshotsCount }}</span>
