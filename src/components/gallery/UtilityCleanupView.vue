@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import ThumbImage from "@/components/gallery/ThumbImage.vue";
 import { useLibraryStore } from "@/stores/library";
 import { useLightboxStore } from "@/stores/lightbox";
 import type { MediaAssetDto } from "@/types/media";
@@ -205,10 +206,11 @@ function openUtilityLightbox(group: UtilityCardGroup, index: number) {
               title="放大查看原比例大图（← → 切换同组废片）"
               @click.stop="openUtilityLightbox(group, idx)"
             >
-              <img
+              <ThumbImage
                 :src="item.thumbUrl"
                 :alt="item.filename"
-                class="h-full w-full object-cover"
+                img-class="object-cover"
+                compact
               />
               <span
                 class="absolute inset-0 flex items-center justify-center bg-black/40 text-white opacity-0 transition group-hover:opacity-100"

@@ -4,6 +4,7 @@ import { isTauriRuntime } from "@/api/tauri";
 import { useCleanupStore } from "@/stores/cleanup";
 import ReviewGrid from "@/components/gallery/ReviewGrid.vue";
 import AssetPreview from "@/components/gallery/AssetPreview.vue";
+import ThumbImage from "@/components/gallery/ThumbImage.vue";
 import { useLibraryStore } from "@/stores/library";
 import { useLightboxStore } from "@/stores/lightbox";
 import {
@@ -432,7 +433,7 @@ onBeforeUnmount(() => {
             v-for="item in filmstripItems"
             :key="item.entry.asset.id"
             type="button"
-            class="relative first:ml-auto last:mr-auto h-12 w-14 shrink-0 cursor-pointer overflow-hidden rounded-[8px] border-2 transition"
+            class="relative first:ml-auto last:mr-auto h-12 w-14 shrink-0 cursor-pointer overflow-hidden rounded-[8px] border-2 bg-[#23211C] transition"
             :class="
               item.index === lightbox.currentIndex
                 ? 'scale-105 border-[#E0BC64] shadow-[0_0_0_2px_rgba(224,188,100,0.35)]'
@@ -444,10 +445,11 @@ onBeforeUnmount(() => {
             :title="item.entry.asset.filename"
             @click="lightbox.jumpTo(item.index)"
           >
-            <img
+            <ThumbImage
               :src="item.entry.asset.thumbUrl"
               :alt="item.entry.asset.filename"
-              class="h-full w-full object-cover"
+              img-class="object-cover"
+              compact
             />
             <span
               v-if="cleanup.reviewActive && (cleanup.keptIds.has(item.entry.asset.id) || lightbox.isAssetSelected(item.entry.asset.id))"

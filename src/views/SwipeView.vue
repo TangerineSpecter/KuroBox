@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useCleanupStore } from "@/stores/cleanup";
 import AssetPreview from "@/components/gallery/AssetPreview.vue";
+import ThumbImage from "@/components/gallery/ThumbImage.vue";
 import { useLibraryStore } from "@/stores/library";
 import { useLightboxStore } from "@/stores/lightbox";
 import { useSettingsStore } from "@/stores/settings";
@@ -421,8 +422,8 @@ onBeforeUnmount(() => {
           >
             ×
           </button>
-          <div class="h-10 w-[52px] overflow-hidden rounded-[10px] border-2 border-[var(--accent-red)] shadow-sm">
-            <img :src="item.thumbUrl" :alt="item.filename" class="h-full w-full object-cover" />
+          <div class="h-10 w-[52px] overflow-hidden rounded-[10px] border-2 border-[var(--accent-red)] bg-[#23211C] shadow-sm">
+            <ThumbImage :src="item.thumbUrl" :alt="item.filename" img-class="object-cover" compact />
           </div>
         </div>
       </div>

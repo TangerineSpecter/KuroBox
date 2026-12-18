@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useVirtualizer } from "@tanstack/vue-virtual";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import ThumbImage from "@/components/gallery/ThumbImage.vue";
 import { useLibraryStore } from "@/stores/library";
 import { useLightboxStore } from "@/stores/lightbox";
 import type { MediaAssetDto } from "@/types/media";
@@ -117,12 +118,10 @@ function openGalleryLightbox(item: MediaAssetDto) {
           @keydown.enter="emit('toggle', item)"
         >
           <div class="relative h-[126px] w-full overflow-hidden bg-[#23211C]">
-            <img
+            <ThumbImage
               :src="item.thumbUrl"
               :alt="item.filename"
-              loading="lazy"
-              decoding="async"
-              class="h-full w-full object-cover transition duration-200 group-hover:scale-[1.03]"
+              img-class="object-cover group-hover:scale-[1.03]"
             />
 
             <span

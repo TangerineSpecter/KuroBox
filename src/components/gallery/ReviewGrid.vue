@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useVirtualizer } from "@tanstack/vue-virtual";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import ThumbImage from "@/components/gallery/ThumbImage.vue";
 import { useCleanupStore } from "@/stores/cleanup";
 import { useLightboxStore } from "@/stores/lightbox";
 import { formatBytes, formatDuration } from "@/utils/format";
@@ -57,7 +58,9 @@ watch(() => visibleRows.value.at(-1)?.index, (last) => {
           :class="row.index * columns + offset === lightbox.currentIndex ? 'border-[var(--accent-gold)]' : 'border-white/10'"
           @click="emit('inspect', row.index * columns + offset)"
         >
-          <img loading="lazy" :src="asset.thumbUrl" :alt="asset.filename" class="min-h-0 w-full flex-1 object-contain" />
+          <div class="relative min-h-0 w-full flex-1 overflow-hidden rounded-[6px] bg-[#23211C]/70">
+            <ThumbImage :src="asset.thumbUrl" :alt="asset.filename" img-class="object-contain" />
+          </div>
           <span class="flex w-full gap-2 px-1 text-xs text-[#CFC7B5]">
             <span class="flex-1 truncate text-left">{{ asset.filename }}</span>
             <span v-if="asset.duration">{{ formatDuration(asset.duration) }}</span>

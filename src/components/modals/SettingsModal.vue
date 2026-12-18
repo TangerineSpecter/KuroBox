@@ -283,6 +283,12 @@ async function openLink(url: string) {
                 已缓存 {{ settingsStore.thumbCacheStats.fileCount }} 张 ·
                 {{ formatBytes(settingsStore.thumbCacheStats.totalBytes) }}
               </div>
+              <div
+                v-if="settingsStore.capabilities?.thumbCacheDir"
+                class="mt-1 cursor-text select-text break-all text-[11.5px] text-[var(--ink-secondary)]"
+              >
+                缓存目录：<span class="select-all">{{ settingsStore.capabilities.thumbCacheDir }}</span>
+              </div>
             </div>
             <button
               type="button"

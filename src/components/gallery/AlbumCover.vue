@@ -44,7 +44,7 @@ watch(
       :key="candidates[0]"
       :src="candidates[0]"
       alt=""
-      class="absolute inset-0 h-full w-full object-cover"
+      class="absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ease-out"
       @load="ready = true"
       @error="ready = false; candidates.shift()"
     />

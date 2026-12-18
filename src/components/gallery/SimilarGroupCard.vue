@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import ThumbImage from "@/components/gallery/ThumbImage.vue";
 import { useLibraryStore } from "@/stores/library";
 import { useLightboxStore } from "@/stores/lightbox";
 import type { AssetGroupDto, MediaAssetDto } from "@/types/media";
@@ -119,11 +120,10 @@ function openMemberLightbox(index: number) {
         @click="toggleMember(member.asset.id)"
       >
         <div class="relative h-[138px] w-full overflow-hidden bg-[#23211C]">
-          <img
+          <ThumbImage
             :src="toHdThumbUrl(member.asset.thumbUrl)"
             :alt="member.asset.filename"
-            loading="lazy"
-            class="h-full w-full object-cover"
+            img-class="object-cover"
           />
 
           <span
