@@ -30,7 +30,7 @@ const branch = git("branch", "--show-current");
 if (!branch) fail("请先切换到发布分支");
 const latest = git("tag", "--list", "v*", "--sort=-version:refname").split("\n").find(t => semver.test(t.slice(1)));
 if (latest && compare(version, latest.slice(1)) <= 0) fail("版本必须高于 " + latest);
-console.log(`${current} → ${tag}，原子推送 origin/${branch} 和标签，触发 macOS Apple Silicon 构建`);
+console.log(`${current} → ${tag}，先推送 origin/${branch}，再推送标签，触发 macOS Apple Silicon 构建`);
 if (dry) {
   console.log("仅预览，未修改文件或访问远端");
   process.exit(0);
@@ -46,11 +46,36 @@ if (version !== current) {
   paths.forEach((path,i) => writeFileSync(path, updated[i]));
   git("commit", "-m", "release: 发布 KuroBox " + tag, "--", ...paths);
 }
+git("push", "origin", "HEAD:refs/heads/" + branch);
 git("tag", "-a", tag, "-m", "KuroBox " + tag);
 try {
-  git("push", "--atomic", "origin", "HEAD:refs/heads/" + branch, "refs/tags/" + tag);
+  git("push", "origin", "refs/tags/" + tag);
 } catch (error) {
-  console.error(`已保留本地提交和标签，核对远端后重试 git push --atomic origin HEAD:refs/heads/${branch} refs/tags/${tag}`);
+  console.error(`分支已推送，核对远端标签后可重试 git push origin refs/tags/${tag}`);
   throw error;
 }
-console.log("查看构建 https://github.com/TangerineSpecter/KuroBox/actions/workflows/release.yml");
+
+const sha = git("rev-parse", "HEAD");
+const workflow = "https://github.com/TangerineSpecter/KuroBox/actions/workflows/release.yml";
+const url = `https://api.github.com/repos/TangerineSpecter/KuroBox/actions/workflows/release.yml/runs?event=push&head_sha=${sha}`;
+console.log(`${tag} 已推送，正在确认 GitHub Actions 是否创建任务…`);
+for (let i = 0; i < 8; i++) {
+  await new Promise(resolve => setTimeout(resolve, 4000));
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (!res.ok) throw Error("GitHub HTTP " + res.status);
+    const { workflow_runs: runs } = await res.json();
+    const run = runs.find(r => r.head_branch === tag && r.head_sha === sha);
+    if (run) {
+      console.log(`构建任务已创建（${run.conclusion || run.status}） ${run.html_url}`);
+      process.exitCode = run.conclusion && run.conclusion !== "success" ? 1 : 0;
+      break;
+    }
+  } catch (err) {
+    console.warn("查询任务失败", err.message);
+  }
+  if (i === 7) {
+    console.error(`已推送 ${tag}，尚未确认任务。请查看 ${workflow}，若无记录，用 Run workflow 在 master 补跑 ${tag}。不要重复发版。`);
+    process.exitCode = 1;
+  }
+}

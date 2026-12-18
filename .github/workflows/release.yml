@@ -1,7 +1,17 @@
 name: macOS 发布
+run-name: macOS 发布 ${{ inputs.tag || github.ref_name }}
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 已存在的版本标签（例如 v1.0.0）
+        type: string
+        required: true
   push:
     tags: ['v*.*.*']
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 permissions:
   contents: read
@@ -12,12 +22,23 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/master'
     runs-on: macos-15
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
     timeout-minutes: 60
     steps:
+      - name: 检查标签格式
+        run: '[[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
       - uses: actions/checkout@v4
         with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
+      - name: 核对版本并记录构建提交
+        id: source
+        run: |
+          test "v$(node -p 'require("./package.json").version')" = "$RELEASE_TAG"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: pnpm/action-setup@v4
         with:
           version: 9.15.9
@@ -48,6 +69,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.build.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@v4
@@ -57,10 +79,12 @@ jobs:
       - name: 校验 ARM64 签名并生成更新清单
         env:
           TAURI_SIGNING_PUBLIC_KEY: ${{ vars.TAURI_SIGNING_PUBLIC_KEY }}
-        run: node scripts/release-manifest.mjs
+        run: |
+          test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$(git rev-parse HEAD)"
+          GITHUB_REF_NAME="$RELEASE_TAG" node scripts/release-manifest.mjs
       - name: 上传完成后公开版本
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "KuroBox $GITHUB_REF_NAME" --notes-file notes.md publish/KuroBox-aarch64.{dmg,app.tar.gz,app.tar.gz.sig} publish/latest.json
-          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+          gh release create "$RELEASE_TAG" --verify-tag --draft --title "KuroBox $RELEASE_TAG" --notes-file notes.md publish/KuroBox-aarch64.{dmg,app.tar.gz,app.tar.gz.sig} publish/latest.json
+          gh release edit "$RELEASE_TAG" --draft=false --latest
