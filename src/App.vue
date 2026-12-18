@@ -5,6 +5,7 @@ import UpdateToast from "@/components/common/UpdateToast.vue";
 import { useUpdaterStore } from "@/stores/updater";
 import DesktopSidebar from "@/components/layout/DesktopSidebar.vue";
 import DesktopTitlebar from "@/components/layout/DesktopTitlebar.vue";
+import PageHeader from "@/components/layout/PageHeader.vue";
 import CleanupModal from "@/components/modals/CleanupModal.vue";
 import PhotoLightboxModal from "@/components/modals/PhotoLightboxModal.vue";
 import ScanSourceModal from "@/components/modals/ScanSourceModal.vue";
@@ -130,56 +131,39 @@ onBeforeUnmount(() => {
       <DesktopSidebar />
 
       <main
-        class="flex min-w-0 flex-1 flex-col"
+        class="flex min-h-0 min-w-0 flex-1 flex-col"
         :class="
           library.activeView === 'graph'
             ? 'overflow-hidden gap-2.5 px-5 pt-3.5 pb-4'
-            : library.activeView === 'swipe'
-              ? 'overflow-y-auto gap-2 px-4 py-3'
-              : 'overflow-y-auto gap-3.5 px-6 pt-4 pb-5'
+            : library.activeView === 'smartclean'
+              ? 'overflow-hidden'
+              : library.activeView === 'swipe'
+                ? 'overflow-y-auto gap-2 px-4 py-3'
+                : 'overflow-y-auto gap-3.5 px-6 pt-4 pb-5'
         "
       >
-        <header class="flex items-center justify-between gap-3">
-          <div>
-            <h1 class="text-[22px] leading-[1.2] font-extrabold text-[var(--ink-primary)]">
-              {{ headerMeta.title }}
-            </h1>
-            <p v-if="headerMeta.sub" class="mt-0.5 text-[12.5px] text-[var(--ink-muted)]">
-              {{ headerMeta.sub }}
-            </p>
-          </div>
-
-          <div class="flex items-center gap-2.5">
-            <button
-              type="button"
-              class="circle-btn"
-              :class="{ spinning: refreshing || library.scanProgress.isRunning }"
-              aria-label="增量重扫照片库"
-              title="增量重扫全部已导入照片源"
-              @click="handleRefresh"
-            >
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-                <path d="M21 4v5h-5" />
-              </svg>
-            </button>
-
-            <button
-              type="button"
-              class="inline-flex cursor-pointer items-center gap-1.5 rounded-[12px] bg-[var(--accent-red)] px-3.5 py-2 text-[13px] font-bold text-[#FAF6EE] shadow-[0_3px_10px_rgba(169,81,64,0.24)] transition hover:-translate-y-[1px] hover:bg-[var(--accent-red-dark)]"
-              @click="cleanup.openCategoryModal('random')"
-            >
-              <span>随机整理 10 项</span>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M9 6l6 6-6 6" />
-              </svg>
-            </button>
-          </div>
-        </header>
+        <PageHeader
+          v-if="library.activeView !== 'smartclean'"
+          :title="headerMeta.title"
+          :sub="headerMeta.sub"
+          :spinning="refreshing || library.scanProgress.isRunning"
+          @refresh="handleRefresh"
+          @random-clean="cleanup.openCategoryModal('random')"
+        />
 
         <WorkspaceView v-if="library.activeView === 'workspace'" />
         <AnalyticsView v-else-if="library.activeView === 'analytics'" />
-        <SmartCleanView v-else-if="library.activeView === 'smartclean'" />
+        <SmartCleanView v-else-if="library.activeView === 'smartclean'">
+          <template #header>
+            <PageHeader
+              :title="headerMeta.title"
+              :sub="headerMeta.sub"
+              :spinning="refreshing || library.scanProgress.isRunning"
+              @refresh="handleRefresh"
+              @random-clean="cleanup.openCategoryModal('random')"
+            />
+          </template>
+        </SmartCleanView>
         <AlbumsView v-else-if="library.activeView === 'albums'" />
         <SwipeView v-else-if="library.activeView === 'swipe'" />
         <SemanticGraphView v-else-if="library.activeView === 'graph'" />

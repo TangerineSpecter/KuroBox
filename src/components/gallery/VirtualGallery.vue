@@ -81,7 +81,7 @@ function openGalleryLightbox(item: MediaAssetDto) {
 <template>
   <div
     ref="scrollContainerRef"
-    class="h-[440px] w-full overflow-y-auto rounded-[18px] border border-[var(--card-border)] bg-[var(--card-light)] p-3"
+    class="min-h-[320px] w-full flex-1 overflow-y-auto rounded-[18px] border border-[var(--card-border)] bg-[var(--card-light)] p-3"
   >
     <div v-if="items.length === 0" class="flex h-full flex-col items-center justify-center gap-2 text-[var(--ink-muted)]">
       <div class="text-[28px]">🐾</div>
