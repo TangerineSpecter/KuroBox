@@ -16,7 +16,7 @@ watch(() => cleanup.modalItems.length, (count, previous) => {
   const entries = cleanup.modalItems.slice(previous).map((asset) => ({
     asset,
     badgeText: asset.overallScore == null ? undefined :
-      `${asset.overallScore.toFixed(1)}分${asset.aestheticScore != null ? " · Apple Vision" : ""}`
+      `${asset.overallScore.toFixed(1)}分${asset.aestheticScore != null ? " · 智能评分" : ""}`
   }));
   if (previous) {
     lightbox.entries.push(...entries);

@@ -440,7 +440,7 @@ export const useLibraryStore = defineStore("library", () => {
 
   async function startVisionScoring(): Promise<boolean> {
     if (!isTauriRuntime()) {
-      showToast("Apple Silicon Vision 美学评分需在 macOS 原生桌面端运行");
+      showToast("照片智能美学评分需在 macOS 原生桌面端运行");
       return false;
     }
     const settingsStore = useSettingsStore();
@@ -449,7 +449,7 @@ export const useLibraryStore = defineStore("library", () => {
         0,
         settingsStore.settings.similarityLevel
       );
-      showToast("已启动 Apple Silicon Vision 美学评分（可在顶部随时取消）");
+      showToast("已启动本地照片智能评分（可在顶部随时取消）");
       return true;
     } catch (err) {
       showToast(`启动美学评分失败：${String(err)}`);

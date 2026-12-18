@@ -1252,7 +1252,7 @@ function openCat(cat: CategoryKey) {
               v-if="library.overview.insights.visionScoredCount > 0"
               class="rounded-full bg-[#EEF3F7] px-2 py-0.5 text-[10.5px] font-bold text-[var(--accent-blue)]"
             >
-              Apple Vision · {{ library.overview.insights.visionScoredCount }} 张
+              智能评分 · {{ library.overview.insights.visionScoredCount }} 张
             </span>
           </div>
           <p class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
@@ -1264,7 +1264,7 @@ function openCat(cat: CategoryKey) {
               · 点击任意分数区间柱状图按分值从高到低查看
             </template>
             <template v-else>
-              点击右侧按钮即可调用 Apple Silicon Vision 美学模型批量评分
+              点击右侧按钮即可对照片库进行本地智能美学评分
             </template>
           </p>
         </div>
@@ -1280,8 +1280,8 @@ function openCat(cat: CategoryKey) {
               ? "评分分析进行中…"
               : library.overview.insights.visionScoredCount >= library.overview.photosCount &&
                   library.overview.photosCount > 0
-                ? "Apple Vision 已全量完成"
-                : "运行 Apple Vision 评分"
+                ? "已完成全部评分"
+                : "运行智能评分"
           }}
         </button>
       </div>
