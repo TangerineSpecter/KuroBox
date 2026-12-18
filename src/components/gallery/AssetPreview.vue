@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
+import KuroCatLoader from "@/components/mascot/KuroCatLoader.vue";
 import type { MediaAssetDto } from "@/types/media";
 import { formatBytes, toHdThumbUrl } from "@/utils/format";
 
@@ -64,8 +65,8 @@ const imageClass = computed(() => props.lightbox
 
 <template>
   <div v-if="!visible" class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 text-xs text-[#CFC7B5]">
-    <span v-if="!hdFailed" class="h-5 w-5 animate-spin rounded-full border-2 border-[#E0BC64]/35 border-t-[#E0BC64]"></span>
-    {{ hdFailed ? "暂时无法显示预览" : "正在加载预览…" }}
+    <span v-if="hdFailed">暂时无法显示预览</span>
+    <KuroCatLoader v-else size="lg" label="正在加载预览…" />
   </div>
   <img
     v-if="native && !hdReady && !gifReady"

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onMounted, ref, watch } from "vue";
+import KuroCatLoader from "@/components/mascot/KuroCatLoader.vue";
 
 const props = withDefaults(
   defineProps<{
@@ -74,13 +75,7 @@ watch(
         v-if="status === 'loading'"
         class="thumb-shimmer pointer-events-none absolute inset-0 flex items-center justify-center"
       >
-        <div
-          v-if="!compact"
-          class="relative z-[1] inline-flex items-center gap-1.5 rounded-full bg-black/25 px-2.5 py-1 text-[11px] font-medium text-[#CFC7B5]/85 backdrop-blur-[2px]"
-        >
-          <span class="h-3 w-3 animate-spin rounded-full border-[1.5px] border-[#D6B86C]/30 border-t-[#D6B86C]/85"></span>
-          <span>{{ label }}</span>
-        </div>
+        <KuroCatLoader class="relative z-[1]" size="sm" :compact="compact" :label="label" />
       </div>
     </Transition>
 
