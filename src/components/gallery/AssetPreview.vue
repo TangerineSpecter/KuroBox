@@ -90,6 +90,12 @@ const imageClass = computed(() => props.lightbox
     @load="gifReady = true" @error="gifFailed = true" @click.stop="$emit('zoom')"
   />
   <div
+    v-if="native && props.lightbox && baseReady && !hdReady && !hdFailed && !gifReady"
+    class="pointer-events-none absolute bottom-3 left-1/2 z-10 -translate-x-1/2 rounded-full bg-black/65 px-3 py-1 text-[11px] whitespace-nowrap text-[#E6DEC8]"
+  >
+    正在加载高清预览…
+  </div>
+  <div
     v-if="!gifReady && (hdFailed || gifFailed || tooLarge || gifAttempt)"
     class="absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 cursor-default items-center gap-3 rounded-xl bg-black/80 px-3 py-2 text-xs whitespace-nowrap text-white"
     @pointerdown.stop @click.stop

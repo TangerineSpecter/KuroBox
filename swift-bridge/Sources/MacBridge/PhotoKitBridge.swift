@@ -254,8 +254,8 @@ private func requestPhotoKitImageJPEG(
 ) -> (data: Data?, inCloudMissing: Bool, isDegraded: Bool, maxSide: Int) {
     let options = PHImageRequestOptions()
     options.deliveryMode = deliveryMode
-    // 使用 .fast 优先零流量命中系统相册本地 SSD 已缓存的清晰预览，避免 .exact 误触发云端重新拉取
-    options.resizeMode = .fast
+    // 第一阶段优先使用 .fast 零流量命中本地清晰代理；第二阶段高清拉取使用 .exact 以确保拿到目标分辨率
+    options.resizeMode = (allowNetwork && targetPixels >= 768) ? .exact : .fast
     // 红线控制：阶段 1 allowNetwork=false 严格 0 流量；阶段 2 仅按 384px~1024px 预览尺寸兜底，绝不请求 PHImageManagerMaximumSize
     options.isNetworkAccessAllowed = allowNetwork
 
@@ -348,7 +348,7 @@ private func requestPhotoKitImageJPEG(
         semaphore.signal()
     }
 
-    if semaphore.wait(timeout: .now() + .milliseconds(4000)) == .timedOut {
+    if semaphore.wait(timeout: .now() + .milliseconds(8000)) == .timedOut {
         box.lock.lock()
         let alreadyFinished = box.finished
         box.finished = true
@@ -385,6 +385,12 @@ public func mac_fetch_photokit_thumbnail(
     }
 
     let clamped = min(max(128, Int(maxPixelSize)), 1600)
+    let assetMaxSide = max(asset.pixelWidth, asset.pixelHeight)
+    let expectedSide = assetMaxSide > 0 ? min(clamped, assetMaxSide) : clamped
+    let minAcceptable = clamped >= 768
+        ? Int(Double(expectedSide) * 0.72)
+        : Int(Double(expectedSide) * 0.68)
+
     let primary = requestPhotoKitImageJPEG(
         asset: asset,
         targetPixels: clamped,
@@ -396,40 +402,41 @@ public func mac_fetch_photokit_thumbnail(
         if primary.inCloudMissing && clamped >= 768 {
             return -20
         }
-        if clamped >= 768 && (primary.isDegraded || primary.maxSide < 300) {
-            return -20
-        }
-        if let data = primary.data {
+        if !primary.isDegraded && primary.maxSide >= minAcceptable, let data = primary.data {
             let (ptr, len) = allocateBytes(data)
             outBuf.pointee = ptr
             outLen.pointee = len
             return 0
         }
-        // 兜底尝试一次本地 fastFormat（仍保持 0 网络流量）
+        // 高清预览禁止用 fastFormat 微缩图冒充，直接交由阶段 2 向 iCloud 请求轻量化预览
+        if clamped >= 768 {
+            return -20
+        }
+        // 384px 卡片缩略图兜底尝试本地 fastFormat，仍要求达到最低可接受尺寸，避免把 160px 糊图写死到缓存
         let localFast = requestPhotoKitImageJPEG(
             asset: asset,
             targetPixels: clamped,
             deliveryMode: .fastFormat,
             allowNetwork: false
         )
-        if let data = localFast.data {
+        if !localFast.isDegraded && localFast.maxSide >= minAcceptable, let data = localFast.data {
             let (ptr, len) = allocateBytes(data)
             outBuf.pointee = ptr
             outLen.pointee = len
             return 0
         }
-        return primary.inCloudMissing ? -20 : -3
+        return -20
     }
 
-    if let data = primary.data {
+    if !primary.isDegraded && primary.maxSide >= minAcceptable, let data = primary.data {
         let (ptr, len) = allocateBytes(data)
         outBuf.pointee = ptr
         outLen.pointee = len
         return 0
     }
 
-    // 网络失败或超时时绝不在高清分支伪装返回糊图，交由 Rust 层返回不落盘的临时降级响应
-    return primary.inCloudMissing ? -20 : -3
+    // 网络失败、超时或云端仍仅返回极低清图时，绝不在高清分支伪装成功并写入持久化磁盘缓存
+    return -20
 }
 
 private func canDeleteAlbum(_ album: PHAssetCollection) -> Bool {

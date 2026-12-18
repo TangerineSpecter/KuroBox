@@ -100,7 +100,7 @@ pub fn handle_thumb_protocol<R: Runtime>(
         // 动图只响应当前预览的独立请求，绝不读写 JPEG 缓存。
         if gif {
             let bytes = match state.db.get_asset_source_info(asset_id) {
-                Ok(Some((source, id, media, _))) if media == "image" => {
+                Ok(Some((source, id, media, _, _))) if media == "image" => {
                     gif_preview(&source, &id, cloud_gif)
                 }
                 _ => None,
@@ -118,15 +118,40 @@ pub fn handle_thumb_protocol<R: Runtime>(
         };
         let max_pixel_size = if is_hd { 1024 } else { 384 };
 
-        // 1. 优先命中本地磁盘对应规格缓存
+        // 1. 优先命中本地磁盘对应规格缓存，并对疑似早期误存的极小糊图做自愈淘汰
+        let mut cached_source_info: Option<(String, String, String, bool, u32)> = None;
+        let mut stale_fallback: Option<Vec<u8>> = None;
         if let Ok(bytes) = std::fs::read(&cache_file) {
-            responder.respond(build_image_response("image/jpeg", bytes, CACHE_CONTROL_IMMUTABLE));
-            return;
+            let passes_fast_check = cached_jpeg_max_side(&bytes)
+                .is_some_and(|side| side >= min_acceptable_side(max_pixel_size, 0));
+            if passes_fast_check {
+                responder.respond(build_image_response("image/jpeg", bytes, CACHE_CONTROL_IMMUTABLE));
+                return;
+            }
+            if let Ok(Some(info)) = state.db.get_asset_source_info(asset_id) {
+                let asset_max_side = info.4;
+                if !is_thumb_undersized(&bytes, max_pixel_size, asset_max_side) {
+                    responder.respond(build_image_response("image/jpeg", bytes, CACHE_CONTROL_IMMUTABLE));
+                    return;
+                }
+                tracing::info!(
+                    asset_id,
+                    max_pixel_size,
+                    asset_max_side,
+                    "evicting undersized stale thumbnail cache"
+                );
+                let _ = std::fs::remove_file(&cache_file);
+                stale_fallback = Some(bytes);
+                cached_source_info = Some(info);
+            } else {
+                responder.respond(build_image_response("image/jpeg", bytes, CACHE_CONTROL_IMMUTABLE));
+                return;
+            }
         }
 
-        // 2. 缓存未命中：查数据库并按数据源按需生成 384px / 1024px 高质量预览
-        let Ok(Some((source_type, external_id, media_type, _is_cloud))) =
-            state.db.get_asset_source_info(asset_id)
+        // 2. 缓存未命中或已被淘汰：查数据库并按数据源按需生成 384px / 1024px 高质量预览
+        let Some((source_type, external_id, media_type, _is_cloud, asset_max_side)) =
+            cached_source_info.or_else(|| state.db.get_asset_source_info(asset_id).ok().flatten())
         else {
             responder.respond(build_error_response(StatusCode::NOT_FOUND, "asset not found"));
             return;
@@ -136,17 +161,21 @@ pub fn handle_thumb_protocol<R: Runtime>(
         if local_base && source_type == "photokit" {
             let response = match swift_bridge::fetch_photokit_thumbnail(&external_id, 384, false) {
                 Ok(bytes) => build_image_response("image/jpeg", bytes, CACHE_CONTROL_NO_STORE),
-                Err(_) => build_error_response(StatusCode::NOT_FOUND, "local preview unavailable"),
+                Err(_) => match stale_fallback {
+                    Some(bytes) => build_image_response("image/jpeg", bytes, CACHE_CONTROL_NO_STORE),
+                    None => build_error_response(StatusCode::NOT_FOUND, "local preview unavailable"),
+                },
             };
             responder.respond(response);
             return;
         }
 
-        if let Some(jpeg_bytes) = generate_and_cache_thumbnail_with_size(
+        if let Some(jpeg_bytes) = generate_and_cache_thumbnail_checked(
             &source_type,
             &external_id,
             &media_type,
             max_pixel_size,
+            asset_max_side,
             &cache_file,
         ) {
             if is_hd {
@@ -173,10 +202,13 @@ pub fn handle_thumb_protocol<R: Runtime>(
                     None
                 }
             });
-            if let Some(bytes) = temp_bytes {
+            if let Some(bytes) = temp_bytes.or(stale_fallback) {
                 responder.respond(build_image_response("image/jpeg", bytes, CACHE_CONTROL_NO_STORE));
                 return;
             }
+        } else if let Some(bytes) = stale_fallback {
+            responder.respond(build_image_response("image/jpeg", bytes, CACHE_CONTROL_NO_STORE));
+            return;
         }
 
         // 3. 视频或无法解码文件回退轻量占位图，避免 UI 破图
@@ -207,8 +239,29 @@ pub fn generate_and_cache_thumbnail_with_size(
     max_pixel_size: u32,
     cache_file: &Path,
 ) -> Option<Vec<u8>> {
+    generate_and_cache_thumbnail_checked(
+        source_type,
+        external_id,
+        media_type,
+        max_pixel_size,
+        0,
+        cache_file,
+    )
+}
+
+fn generate_and_cache_thumbnail_checked(
+    source_type: &str,
+    external_id: &str,
+    media_type: &str,
+    max_pixel_size: u32,
+    asset_max_side: u32,
+    cache_file: &Path,
+) -> Option<Vec<u8>> {
     if let Ok(existing) = std::fs::read(cache_file) {
-        return Some(existing);
+        if !is_thumb_undersized(&existing, max_pixel_size, asset_max_side) {
+            return Some(existing);
+        }
+        let _ = std::fs::remove_file(cache_file);
     }
 
     let bytes = if source_type == "photokit" {
@@ -234,11 +287,40 @@ pub fn generate_and_cache_thumbnail_with_size(
         }
     }?;
 
+    if is_thumb_undersized(&bytes, max_pixel_size, asset_max_side) {
+        return None;
+    }
+
     if let Some(parent) = cache_file.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
     let _ = std::fs::write(cache_file, &bytes);
     Some(bytes)
+}
+
+fn cached_jpeg_max_side(bytes: &[u8]) -> Option<u32> {
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let (w, h) = reader.into_dimensions().ok()?;
+    Some(w.max(h))
+}
+
+fn min_acceptable_side(max_pixel_size: u32, asset_max_side: u32) -> u32 {
+    let expected = if asset_max_side > 0 {
+        max_pixel_size.min(asset_max_side)
+    } else {
+        max_pixel_size
+    };
+    let ratio = if max_pixel_size >= 768 { 70 } else { 68 };
+    (expected * ratio) / 100
+}
+
+fn is_thumb_undersized(bytes: &[u8], max_pixel_size: u32, asset_max_side: u32) -> bool {
+    let Some(actual_max_side) = cached_jpeg_max_side(bytes) else {
+        return false;
+    };
+    actual_max_side < min_acceptable_side(max_pixel_size, asset_max_side)
 }
 
 fn fallback_rust_decode_thumbnail(path: &Path, max_pixel_size: u32) -> Option<Vec<u8>> {
@@ -335,5 +417,25 @@ mod tests {
         std::fs::write(&path, b"not a gif").unwrap();
         assert!(read_local_gif(&path).is_none());
         std::fs::remove_file(path).unwrap();
+    }
+
+    fn make_test_jpeg(width: u32, height: u32) -> Vec<u8> {
+        let img = image::RgbImage::from_pixel(width, height, image::Rgb([120, 140, 160]));
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut cursor, image::ImageFormat::Jpeg).unwrap();
+        cursor.into_inner()
+    }
+
+    #[test]
+    fn undersized_thumbnail_detection_catches_stale_micro_thumbs() {
+        let tiny_180 = make_test_jpeg(180, 120);
+        let small_360 = make_test_jpeg(360, 240);
+        let crisp_1024 = make_test_jpeg(1024, 682);
+        let genuine_small_200 = make_test_jpeg(200, 200);
+
+        assert!(is_thumb_undersized(&tiny_180, 384, 1616));
+        assert!(is_thumb_undersized(&small_360, 1024, 3207));
+        assert!(!is_thumb_undersized(&crisp_1024, 1024, 3207));
+        assert!(!is_thumb_undersized(&genuine_small_200, 1024, 200));
     }
 }

@@ -877,10 +877,10 @@ impl Database {
     pub fn get_asset_source_info(
         &self,
         asset_id: i64,
-    ) -> Result<Option<(String, String, String, bool)>, String> {
+    ) -> Result<Option<(String, String, String, bool, u32)>, String> {
         self.with_conn(|conn| {
             conn.query_row(
-                "SELECT source_type, external_id, media_type, is_cloud_only
+                "SELECT source_type, external_id, media_type, is_cloud_only, MAX(width, height)
                  FROM assets WHERE id = ?1 AND deleted_at IS NULL",
                 params![asset_id],
                 |r| {
@@ -889,6 +889,7 @@ impl Database {
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
                         r.get::<_, i32>(3)? != 0,
+                        r.get::<_, i64>(4)?.max(0) as u32,
                     ))
                 },
             )
