@@ -7,7 +7,12 @@ echo ""
 OS_NAME="$(uname -s)"
 ARCH_NAME="$(uname -m)"
 if [[ "$OS_NAME" != "Darwin" ]]; then
-  echo "[错误] 当前系统为 $OS_NAME，本项目仅面向 macOS 桌面端。"
+  echo "[错误] 当前系统为 ${OS_NAME}，本项目仅面向 macOS 桌面端。"
+  exit 1
+fi
+
+if [[ "$ARCH_NAME" != arm64 ]]; then
+  echo "[错误] KuroBox 仅支持 Apple Silicon，请使用原生 ARM64 终端。"
   exit 1
 fi
 

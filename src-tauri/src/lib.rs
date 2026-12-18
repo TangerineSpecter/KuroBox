@@ -6,6 +6,7 @@ pub mod pipeline;
 pub mod protocol;
 pub mod scanner;
 pub mod state;
+mod updates;
 
 use crate::db::Database;
 use crate::protocol::thumb::handle_thumb_protocol;
@@ -43,6 +44,7 @@ pub fn run() {
         .try_init();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .register_asynchronous_uri_scheme_protocol("thumb", handle_thumb_protocol)
@@ -56,6 +58,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            updates::check_update,
+            updates::install_update,
             engine::semantic::semantic_status,
             engine::semantic::manage_semantic,
             engine::semantic::semantic_neighbors,

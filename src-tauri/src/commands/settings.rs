@@ -125,6 +125,7 @@ pub fn clear_thumb_cache(state: State<'_, AppState>) -> Result<ThumbCacheStatsDt
 
 #[tauri::command]
 pub fn reset_library_index(state: State<'_, AppState>) -> Result<(), String> {
+    let _task = state.begin_task()?;
     if state.current_progress().is_running {
         return Err("请等待当前扫描结束后再重置索引".into());
     }

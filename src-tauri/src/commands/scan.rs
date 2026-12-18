@@ -114,6 +114,7 @@ pub fn recluster_groups(
     state: State<'_, AppState>,
     similarity_level: String,
 ) -> Result<usize, String> {
+    let _task = state.begin_task()?;
     let (groups_count, dup_count) = run_clustering_and_scoring(state.inner(), &similarity_level)?;
     let progress = state.update_progress(|p| {
         p.similar_groups_found = groups_count;

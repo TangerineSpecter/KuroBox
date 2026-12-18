@@ -39,6 +39,7 @@ impl Default for ScanProgress {
 
 #[derive(Clone)]
 pub struct AppState {
+    pub tasks: Arc<tokio::sync::RwLock<()>>,
     pub db: Database,
     pub thumb_cache_dir: PathBuf,
     pub model_dir: PathBuf,
@@ -51,12 +52,20 @@ impl AppState {
         let _ = std::fs::create_dir_all(&thumb_cache_dir);
         ensure_thumb_cache_version(&thumb_cache_dir);
         Self {
+            tasks: Default::default(),
             db,
             model_dir: thumb_cache_dir.with_file_name("siglip2"),
             thumb_cache_dir,
             scan_progress: Arc::new(Mutex::new(ScanProgress::default())),
             scan_cancel: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub fn begin_task(&self) -> Result<tokio::sync::OwnedRwLockReadGuard<()>, String> {
+        self.tasks
+            .clone()
+            .try_read_owned()
+            .map_err(|_| "正在安装更新，请稍后再试".into())
     }
 
     pub fn thumb_cache_path(&self, asset_id: i64) -> PathBuf {
@@ -110,4 +119,22 @@ fn ensure_thumb_cache_version(cache_dir: &Path) {
         let _ = std::fs::remove_dir_all(&hd_dir);
     }
     write_thumb_cache_marker(cache_dir);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installing_excludes_library_tasks_in_both_directions() {
+        let root = std::env::temp_dir().join(format!("kurobox-update-{}", std::process::id()));
+        let state = AppState::new(Database::open(Path::new(":memory:")).unwrap(), root);
+        let task = state.clone().begin_task().unwrap();
+        assert!(state.tasks.try_write().is_err());
+        drop(task);
+        let install = state.tasks.try_write().unwrap();
+        assert!(state.begin_task().is_err());
+        drop(install);
+        assert!(state.begin_task().is_ok());
+    }
 }

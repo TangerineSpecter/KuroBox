@@ -64,6 +64,7 @@ pub fn cleanup_assets(
     asset_ids: Vec<i64>,
     category: String,
 ) -> Result<CleanupResult, String> {
+    let _task = state.begin_task()?;
     if asset_ids.is_empty() {
         return Ok(CleanupResult {
             deleted_count: 0,
@@ -155,6 +156,7 @@ pub fn slim_live_photos(
     state: State<'_, AppState>,
     asset_ids: Vec<i64>,
 ) -> Result<CleanupResult, String> {
+    let _task = state.begin_task()?;
     if asset_ids.is_empty() {
         return Ok(CleanupResult {
             deleted_count: 0,
@@ -251,6 +253,7 @@ pub fn mark_asset_reviewed(
     asset_id: i64,
     reviewed: bool,
 ) -> Result<(), String> {
+    let _task = state.begin_task()?;
     state.db.mark_assets_reviewed(&[asset_id], reviewed)?;
     Ok(())
 }
@@ -261,6 +264,7 @@ pub fn mark_assets_reviewed(
     asset_ids: Vec<i64>,
     reviewed: bool,
 ) -> Result<usize, String> {
+    let _task = state.begin_task()?;
     state.db.mark_assets_reviewed(&asset_ids, reviewed)
 }
 

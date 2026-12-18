@@ -220,6 +220,7 @@ pub async fn manage_semantic(
     action: String,
     directory: Option<String>,
 ) -> Result<(), String> {
+    let _task = state.begin_task()?;
     let state = state.inner().clone();
     {
         let mut p = state.scan_progress.lock().map_err(|e| e.to_string())?;

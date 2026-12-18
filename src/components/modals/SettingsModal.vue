@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { isTauriRuntime, openExternalUrl } from "@/api/tauri";
+import { useUpdaterStore } from "@/stores/updater";
 import { useCleanupStore } from "@/stores/cleanup";
 import { useLibraryStore } from "@/stores/library";
 import { useSettingsStore } from "@/stores/settings";
@@ -11,6 +12,7 @@ const settingsStore = useSettingsStore();
 const library = useLibraryStore();
 const cleanup = useCleanupStore();
 
+const updates = useUpdaterStore();
 const inTauri = isTauriRuntime();
 const reclusterBusy = ref(false);
 const confirmRemove = ref(false);
@@ -106,6 +108,20 @@ async function openLink(url: string) {
         </div>
 
         <div class="flex flex-1 flex-col gap-2.5 overflow-y-auto px-5 py-4">
+          <section v-if="inTauri" class="setting-row">
+            <div class="text-xs">
+              <strong class="text-[13.5px]">黑猫相册 v{{ updates.current }}</strong>
+              <p class="mt-1 text-[var(--ink-muted)]">自动检查更新 · 启动后及每 6 小时访问 GitHub</p>
+              <p v-if="updates.message" role="status" class="mt-1 break-all">{{ updates.message }}</p>
+              <button v-if="updates.message" class="cursor-pointer underline" @click="updates.openRelease">查看发布页</button>
+            </div>
+            <button class="cursor-pointer text-xs font-bold text-[var(--accent-red)] disabled:opacity-60"
+              :disabled="updates.busy" @click="updates.check()">
+              {{ updates.checking ? "检查中…" : updates.progress ? "更新中…" : "检查更新" }}
+            </button>
+            <button class="toggle-switch" :class="{ on: updates.automatic }" :aria-pressed="updates.automatic"
+              aria-label="自动检查更新" @click="updates.toggle"></button>
+          </section>
           <div class="setting-row">
             <div>
               <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">仅扫描未整理照片</div>

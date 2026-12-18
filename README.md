@@ -1,14 +1,14 @@
 # 黑猫相册 · KuroBox（macOS 桌面端）
 
-![Version](https://img.shields.io/badge/version-v1.0.0-A95140?style=flat-square)
+![Version](https://img.shields.io/github/v/release/TangerineSpecter/KuroBox?color=A95140&label=version&style=flat-square)
 ![Platform](https://img.shields.io/badge/macOS-15%2B%20%7C%20Apple%20Silicon-1C1B17?style=flat-square&logo=apple&logoColor=F7F3E9)
 ![Tauri](https://img.shields.io/badge/Tauri-2.0-3C5D7A?style=flat-square&logo=tauri&logoColor=white)
 ![Vue](https://img.shields.io/badge/Vue-3%20%2B%20TypeScript-4B7A5E?style=flat-square&logo=vuedotjs&logoColor=white)
 ![Rust](https://img.shields.io/badge/Engine-Rust%20%2B%20Swift%20Bridge-C57B45?style=flat-square&logo=rust&logoColor=white)
-![Offline](https://img.shields.io/badge/Privacy-100%25%20%E6%9C%AC%E5%9C%B0%E7%A6%BB%E7%BA%BF-D6B86C?style=flat-square&labelColor=1C1B17)
+![Offline](https://img.shields.io/badge/Photo%20analysis-%E6%9C%AC%E5%9C%B0%E7%A6%BB%E7%BA%BF-D6B86C?style=flat-square&labelColor=1C1B17)
 ![License](https://img.shields.io/badge/License-MIT-8C8577?style=flat-square)
 
-**黑猫相册（KuroBox · Studio v1.0.0）** 是一款专为 **macOS 桌面端（Apple Silicon 优先，兼容 macOS 15 ~ 27+）** 打造的本地离线智能照片清理与整理工作台。基于 **Tauri 2.0 + Vue 3 + Rust 核心引擎 + 极薄 Swift 原生桥接层（MacBridge）** 构建，支持系统“照片”图库全量索引与多本地目录/移动硬盘扫描、BLAKE3 与感知哈希智能去重、Apple Silicon Vision AI 废片审查、iCloud 默认免原图下载的高清预览，以及安全可逆的清理闭环。
+**黑猫相册（KuroBox）** 是一款专为 **macOS 桌面端（仅支持 Apple Silicon，兼容 macOS 15 ~ 27+）** 打造的本地离线智能照片清理与整理工作台。基于 **Tauri 2.0 + Vue 3 + Rust 核心引擎 + 极薄 Swift 原生桥接层（MacBridge）** 构建，支持系统“照片”图库全量索引与多本地目录/移动硬盘扫描、BLAKE3 与感知哈希智能去重、Apple Silicon Vision AI 废片审查、iCloud 默认免原图下载的高清预览，以及安全可逆的清理闭环。
 
 ![黑猫相册桌面端预览](./docs/preview.png)
 
@@ -36,9 +36,11 @@
 # 执行 Swift + TypeScript + Vite + Rust 全链路构建校验
 ./scripts/dev.sh --check
 
-# 打包发布版 macOS .app / .dmg
+# 本地打包 macOS .app / .dmg（未注入正式更新公钥）
 ./scripts/dev.sh --build
 ```
+
+桌面端默认在启动 8 秒后及每 6 小时访问 GitHub 检查版本，可在偏好设置关闭。照片分析仍在本机完成。发布前请阅读[自动更新与发布技术方案](./docs/自动更新与发布技术方案.md)，用 `pnpm release --dry-run` 预览下一版本。
 
 > **提示（系统“照片”图库权限）**：以 `./scripts/dev.sh` 开发模式运行裸二进制时，macOS TCC 相册权限会归属到启动它的宿主终端或 IDE；如需以独立 `.app` 身份触发系统“黑猫相册想要访问您的照片”原生授权弹窗，可执行 `./scripts/dev.sh --build` 并打开生成的 `KuroBox.app`。
 

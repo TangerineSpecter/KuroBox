@@ -9,6 +9,7 @@
     "dev:desktop": "tauri dev",
     "build": "vue-tsc --noEmit && vite build",
     "build:desktop": "tauri build",
+    "release": "node scripts/release.mjs",
     "build:swift": "swift build --disable-sandbox --package-path swift-bridge",
     "typecheck": "vue-tsc --noEmit",
     "preview": "vite preview --host 127.0.0.1 --port 1420",

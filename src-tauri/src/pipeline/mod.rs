@@ -17,6 +17,7 @@ pub fn spawn_scan_pipeline(
     enable_vision_ai: bool,
     similarity_level: String,
 ) -> Result<(), String> {
+    let _task = state.begin_task()?;
     if sources.is_empty() {
         return Err("没有可扫描的数据源".into());
     }
@@ -51,6 +52,7 @@ pub fn spawn_scan_pipeline(
     state.scan_cancel.store(false, Ordering::SeqCst);
 
     tauri::async_runtime::spawn_blocking(move || {
+        let _task = _task;
         let mut outcome: Result<(), String> = Ok(());
         for source in &sources {
             if state.scan_cancel.load(Ordering::SeqCst) {
@@ -107,6 +109,7 @@ pub fn spawn_vision_scoring_task(
     max_count: usize,
     similarity_level: String,
 ) -> Result<ScanProgress, String> {
+    let _task = state.begin_task()?;
     {
         let mut progress = state
             .scan_progress
@@ -132,6 +135,7 @@ pub fn spawn_vision_scoring_task(
     let initial_snapshot = state.current_progress();
 
     tauri::async_runtime::spawn_blocking(move || {
+        let _task = _task;
         let outcome = stages::run_batch_vision_scoring(
             Some(&app),
             &state,

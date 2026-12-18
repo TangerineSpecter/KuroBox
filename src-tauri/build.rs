@@ -6,6 +6,11 @@ fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
 
     if target_os == "macos" {
+        assert_eq!(
+            env::var("TARGET").as_deref(),
+            Ok("aarch64-apple-darwin"),
+            "KuroBox 仅支持 Apple Silicon，请使用 aarch64-apple-darwin 目标"
+        );
         build_and_link_swift_bridge();
     }
 

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { isTauriRuntime } from "@/api/tauri";
+import UpdateToast from "@/components/common/UpdateToast.vue";
+import { useUpdaterStore } from "@/stores/updater";
 import DesktopSidebar from "@/components/layout/DesktopSidebar.vue";
 import DesktopTitlebar from "@/components/layout/DesktopTitlebar.vue";
 import CleanupModal from "@/components/modals/CleanupModal.vue";
@@ -23,6 +25,7 @@ const cleanup = useCleanupStore();
 const settingsStore = useSettingsStore();
 const lightbox = useLightboxStore();
 
+const updates = useUpdaterStore();
 const refreshing = ref(false);
 
 const headerMeta = computed(() => {
@@ -94,12 +97,14 @@ function handleGlobalKeyDown(e: KeyboardEvent) {
 
 onMounted(async () => {
   window.addEventListener("keydown", handleGlobalKeyDown);
+  updates.start();
   await settingsStore.initSettings();
   await library.initLibrary();
   await cleanup.refreshSwipeDeck();
 });
 
 onBeforeUnmount(() => {
+  updates.stop();
   window.removeEventListener("keydown", handleGlobalKeyDown);
 });
 </script>
@@ -161,6 +166,7 @@ onBeforeUnmount(() => {
       </main>
     </div>
 
+    <UpdateToast v-if="updates.release" :key="updates.release.version" />
     <CleanupModal />
     <SettingsModal />
     <ScanSourceModal />
