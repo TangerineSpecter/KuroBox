@@ -63,7 +63,7 @@ function measureRow(el: unknown) {
 </script>
 
 <template>
-  <section class="flex h-[512px] flex-col gap-2.5 rounded-[18px] border border-[var(--card-border)] bg-[var(--card-light)] p-4">
+  <section class="flex h-full min-h-[320px] w-[388px] shrink-0 flex-col gap-2.5 rounded-[18px] border border-[var(--card-border)] bg-[var(--card-light)] p-4">
     <div class="flex shrink-0 items-start justify-between gap-2">
       <div>
         <div class="flex items-center gap-2">

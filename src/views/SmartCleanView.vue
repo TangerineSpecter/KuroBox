@@ -59,7 +59,7 @@ function scheduleAutoHide() {
   const el = scrollContainerRef.value;
   if (
     !el ||
-    activeTab.value === "gallery" ||
+    activeTab.value !== "groups" ||
     headerHovered.value ||
     isHeaderKeyboardFocused() ||
     el.scrollTop <= getHideThreshold()
@@ -72,7 +72,7 @@ function scheduleAutoHide() {
     const current = scrollContainerRef.value;
     if (
       !current ||
-      activeTab.value === "gallery" ||
+      activeTab.value !== "groups" ||
       headerHovered.value ||
       isHeaderKeyboardFocused() ||
       current.scrollTop <= getHideThreshold()
@@ -97,7 +97,7 @@ function resetHeaderScroll() {
 
 function handleScroll() {
   const el = scrollContainerRef.value;
-  if (!el || activeTab.value === "gallery") return;
+  if (!el || activeTab.value !== "groups") return;
 
   const currentTop = Math.max(0, el.scrollTop);
   const delta = currentTop - lastScrollTop;
@@ -297,7 +297,7 @@ onBeforeUnmount(() => {
   <div
     ref="scrollContainerRef"
     class="flex min-h-0 flex-1 flex-col px-6 pb-5"
-    :class="activeTab === 'gallery' ? 'overflow-hidden' : 'overflow-x-hidden overflow-y-auto'"
+    :class="activeTab === 'groups' ? 'overflow-x-hidden overflow-y-auto' : 'overflow-hidden'"
     @scroll.passive="handleScroll"
   >
     <!-- 顶部统一吸顶栏：下滚收起、上滚悬浮展示、停留 4 秒自动隐藏 -->
@@ -305,10 +305,10 @@ onBeforeUnmount(() => {
       ref="stickyHeaderRef"
       class="sticky top-0 z-20 -mx-6 flex shrink-0 flex-col gap-3.5 border-b px-6 pt-4 pb-3.5 transition-[transform,opacity,background-color,box-shadow,border-color] duration-[240ms] ease-out"
       :class="[
-        activeTab !== 'gallery' && isScrolled
+        activeTab === 'groups' && isScrolled
           ? 'border-[var(--card-border)]/85 bg-[#F4EFE2]/92 shadow-[0_8px_22px_rgba(24,22,18,0.08)] backdrop-blur-md'
           : 'border-transparent bg-transparent',
-        activeTab !== 'gallery' && headerHidden
+        activeTab === 'groups' && headerHidden
           ? 'pointer-events-none -translate-y-[calc(100%+12px)] opacity-0'
           : 'translate-y-0 opacity-100'
       ]"
