@@ -1042,24 +1042,13 @@ function openCat(cat: CategoryKey) {
           开启「智能分析照片」或「增强内容分类」后，这里会自动展示你最常拍摄的内容主题。
         </div>
 
-        <!-- 构图与设备底栏 -->
-        <div class="mt-auto flex flex-col gap-2 rounded-[12px] border border-[var(--divider-light)] bg-[#F7F2E7] px-3 py-2.5 text-[11.5px]">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="font-semibold text-[var(--ink-secondary)]">构图比例</span>
-            <span v-if="orientationTotal > 0" class="tabular-nums text-[var(--ink-primary)]">
-              横图 {{ orientationPct.landscape }}% · 竖图 {{ orientationPct.portrait }}% · 方形 {{ orientationPct.square }}%
-            </span>
-            <span v-else class="text-[var(--ink-muted)]">暂无尺寸数据</span>
-          </div>
-          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--divider-light)] pt-2">
-            <span class="font-semibold text-[var(--ink-secondary)]">设备与标记</span>
-            <span class="tabular-nums text-[var(--ink-muted)]">
-              手机 {{ (library.overview.insights.device?.phoneCount ?? 0).toLocaleString() }} ·
-              相机 {{ (library.overview.insights.device?.cameraCount ?? 0).toLocaleString() }} ·
-              RAW {{ (library.overview.insights.device?.rawCount ?? 0).toLocaleString() }} ·
-              连拍 {{ (library.overview.insights.burstCount ?? 0).toLocaleString() }}
-            </span>
-          </div>
+        <!-- 构图比例底栏 -->
+        <div class="mt-auto flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-[var(--divider-light)] bg-[#F7F2E7] px-3 py-2.5 text-[11.5px]">
+          <span class="font-semibold text-[var(--ink-secondary)]">构图比例</span>
+          <span v-if="orientationTotal > 0" class="tabular-nums text-[var(--ink-primary)]">
+            横图 {{ orientationPct.landscape }}% · 竖图 {{ orientationPct.portrait }}% · 方形 {{ orientationPct.square }}%
+          </span>
+          <span v-else class="text-[var(--ink-muted)]">暂无尺寸数据</span>
         </div>
       </section>
 
