@@ -1,6 +1,6 @@
 use crate::db::Database;
 use crate::scanner::MediaDescriptor;
-use chrono::{Datelike, Local, TimeZone, Utc};
+use chrono::{Datelike, Local, TimeZone, Timelike, Utc};
 use rusqlite::{params, params_from_iter, types::Value, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -85,6 +85,7 @@ pub struct YearCountItem {
 pub struct MonthCountItem {
     pub month: u32,
     pub count: i64,
+    pub size_bytes: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,6 +93,7 @@ pub struct MonthCountItem {
 pub struct YearlyMonthlyItem {
     pub year: i32,
     pub total: i64,
+    pub total_bytes: i64,
     pub months: Vec<MonthCountItem>,
 }
 
@@ -102,6 +104,45 @@ pub struct ScoreBucketItem {
     pub max: i32,
     pub label: String,
     pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagStatItem {
+    pub tag: String,
+    pub count: i64,
+    pub size_bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DayCountItem {
+    pub date: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YearlyHeatmapItem {
+    pub year: i32,
+    pub total: i64,
+    pub days: Vec<DayCountItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrientationStats {
+    pub landscape_count: i64,
+    pub portrait_count: i64,
+    pub square_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceStats {
+    pub phone_count: i64,
+    pub camera_count: i64,
+    pub raw_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,6 +166,17 @@ pub struct LibraryInsights {
     pub vision_scored_count: i64,
     pub total_scored_count: i64,
     pub avg_score: f32,
+    pub cleaned_count: i64,
+    pub video_total_duration_secs: f64,
+    pub favorite_count: i64,
+    pub burst_count: i64,
+    pub orientation: OrientationStats,
+    pub device: DeviceStats,
+    pub hourly_distribution: Vec<i64>,
+    pub weekday_distribution: Vec<i64>,
+    pub top_tags: Vec<TagStatItem>,
+    pub daily_heatmap_by_year: Vec<YearlyHeatmapItem>,
+    pub largest_assets: Vec<MediaAssetDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -232,6 +284,8 @@ pub struct AssetQueryFilter {
     pub large_video_threshold_mb: Option<i64>,
     pub score_min: Option<f32>,
     pub score_max: Option<f32>,
+    pub taken_start: Option<i64>,
+    pub taken_end: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -929,7 +983,8 @@ impl Database {
             let mut stmt = conn.prepare(
                 "SELECT a.id, a.media_type, a.is_cloud_only, a.file_size,
                         COALESCE(a.taken_at, a.mtime), a.media_subtypes, a.format_ext, a.reviewed,
-                        COALESCE(an.is_utility, 0), an.aesthetic_score, an.overall_score
+                        COALESCE(an.is_utility, 0), an.aesthetic_score, an.overall_score,
+                        a.width, a.height, a.duration
                  FROM assets a
                  LEFT JOIN asset_analysis an ON an.asset_id = a.id
                  WHERE a.deleted_at IS NULL",
@@ -976,13 +1031,23 @@ impl Database {
             let mut min_ts: Option<i64> = None;
             let mut max_ts: Option<i64> = None;
             let mut year_counts: BTreeMap<i32, i64> = BTreeMap::new();
+            let mut year_bytes: BTreeMap<i32, i64> = BTreeMap::new();
             let mut month_counts: BTreeMap<String, i64> = BTreeMap::new();
             let mut day_counts: BTreeMap<String, i64> = BTreeMap::new();
             let mut year_month_counts: BTreeMap<(i32, u32), i64> = BTreeMap::new();
+            let mut year_month_bytes: BTreeMap<(i32, u32), i64> = BTreeMap::new();
+            let mut year_day_counts: BTreeMap<i32, BTreeMap<String, i64>> = BTreeMap::new();
+            let mut hourly_bins = [0i64; 24];
+            let mut weekday_bins = [0i64; 7];
             let mut score_bins = [0i64; 10];
             let mut vision_scored_count = 0i64;
             let mut total_scored_count = 0i64;
             let mut score_sum = 0.0f64;
+            let mut video_total_duration_secs = 0.0f64;
+            let mut favorite_count = 0i64;
+            let mut burst_count = 0i64;
+            let mut orientation = OrientationStats::default();
+            let mut device = DeviceStats::default();
 
             let rows = stmt.query_map([], |row| {
                 Ok((
@@ -996,6 +1061,9 @@ impl Database {
                     row.get::<_, i32>(8)? != 0,
                     row.get::<_, Option<f32>>(9)?,
                     row.get::<_, Option<f32>>(10)?,
+                    row.get::<_, i32>(11)?,
+                    row.get::<_, i32>(12)?,
+                    row.get::<_, f64>(13)?,
                 ))
             })?;
 
@@ -1011,6 +1079,9 @@ impl Database {
                     is_util,
                     aesthetic_score,
                     overall_score,
+                    width,
+                    height,
+                    duration,
                 ) = row_res?;
 
                 total_count += 1;
@@ -1024,11 +1095,26 @@ impl Database {
                     local_bytes += file_size;
                 }
 
+                if width > 0 && height > 0 {
+                    let w = width as i64;
+                    let h = height as i64;
+                    if w * 100 > h * 105 {
+                        orientation.landscape_count += 1;
+                    } else if h * 100 > w * 105 {
+                        orientation.portrait_count += 1;
+                    } else {
+                        orientation.square_count += 1;
+                    }
+                }
+
                 if media_type == "video" {
                     videos_count += 1;
                     videos_bytes += file_size;
                     video_fmt_bytes += file_size;
                     video_fmt_count += 1;
+                    if duration > 0.0 && duration.is_finite() {
+                        video_total_duration_secs += duration;
+                    }
                     if file_size >= large_threshold_bytes {
                         large_videos_count += 1;
                         large_videos_bytes += file_size;
@@ -1078,6 +1164,21 @@ impl Database {
                     live_photos_count += 1;
                     live_photos_bytes += file_size;
                 }
+                if subtypes & SUBTYPE_FAVORITE != 0 {
+                    favorite_count += 1;
+                }
+                if subtypes & SUBTYPE_BURST != 0 {
+                    burst_count += 1;
+                }
+                if subtypes & SUBTYPE_PHONE != 0 {
+                    device.phone_count += 1;
+                }
+                if subtypes & SUBTYPE_CAMERA != 0 {
+                    device.camera_count += 1;
+                }
+                if subtypes & SUBTYPE_RAW != 0 {
+                    device.raw_count += 1;
+                }
                 if is_util {
                     utility_count += 1;
                     utility_bytes += file_size;
@@ -1110,9 +1211,20 @@ impl Database {
                         let m = dt.month();
                         let d = dt.day();
                         *year_counts.entry(y).or_insert(0) += 1;
+                        *year_bytes.entry(y).or_insert(0) += file_size;
                         *month_counts.entry(format!("{y}.{m:02}")).or_insert(0) += 1;
                         *day_counts.entry(format!("{y}.{m:02}.{d:02}")).or_insert(0) += 1;
                         *year_month_counts.entry((y, m)).or_insert(0) += 1;
+                        *year_month_bytes.entry((y, m)).or_insert(0) += file_size;
+                        *year_day_counts
+                            .entry(y)
+                            .or_default()
+                            .entry(format!("{y}-{m:02}-{d:02}"))
+                            .or_insert(0) += 1;
+                        let hour_idx = (dt.hour() as usize).min(23);
+                        hourly_bins[hour_idx] += 1;
+                        let wd_idx = (dt.weekday().num_days_from_monday() as usize).min(6);
+                        weekday_bins[wd_idx] += 1;
                         if y < current_year && format!("{m:02}-{d:02}") == today_md {
                             on_this_day_count += 1;
                         }
@@ -1142,11 +1254,47 @@ impl Database {
                 |r| r.get(0),
             )?;
 
-            let freed_total_bytes: i64 = conn.query_row(
-                "SELECT COALESCE(SUM(file_size), 0) FROM cleanup_logs",
+            let (cleaned_count, freed_total_bytes): (i64, i64) = conn.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(file_size), 0) FROM cleanup_logs",
                 [],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
+
+            let mut tag_stmt = conn.prepare(
+                "SELECT t.tag, COUNT(*) AS cnt, COALESCE(SUM(a.file_size), 0) AS total_bytes
+                 FROM asset_tags t
+                 JOIN assets a ON a.id = t.asset_id
+                 WHERE a.deleted_at IS NULL
+                   AND t.tag NOT IN ('phone', 'camera', 'raw')
+                 GROUP BY t.tag
+                 ORDER BY cnt DESC, total_bytes DESC
+                 LIMIT 8",
+            )?;
+            let top_tags: Vec<TagStatItem> = tag_stmt
+                .query_map([], |r| {
+                    Ok(TagStatItem {
+                        tag: r.get(0)?,
+                        count: r.get(1)?,
+                        size_bytes: r.get(2)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+
+            let mut largest_stmt = conn.prepare(
+                "SELECT a.id, a.source_type, a.source_root, a.external_id, a.filename, a.format_ext,
+                        a.media_type, a.is_cloud_only, a.file_size, a.duration, COALESCE(a.taken_at, a.mtime),
+                        a.width, a.height, a.media_subtypes, a.scan_stage, a.reviewed,
+                        an.aesthetic_score, an.blur_score, COALESCE(an.is_utility, 0),
+                        an.utility_category, an.utility_reason, an.ocr_summary, an.overall_score
+                 FROM assets a
+                 LEFT JOIN asset_analysis an ON an.asset_id = a.id
+                 WHERE a.deleted_at IS NULL
+                 ORDER BY a.file_size DESC
+                 LIMIT 5",
+            )?;
+            let largest_assets: Vec<MediaAssetDto> = largest_stmt
+                .query_map([], map_asset_row)?
+                .collect::<Result<Vec<_>, _>>()?;
 
             let usage_items = vec![
                 UsageCategoryStat {
@@ -1274,12 +1422,37 @@ impl Database {
                 .map(|(year, total)| YearlyMonthlyItem {
                     year: *year,
                     total: *total,
+                    total_bytes: *year_bytes.get(year).unwrap_or(&0),
                     months: (1..=12)
                         .map(|m| MonthCountItem {
                             month: m,
                             count: *year_month_counts.get(&(*year, m)).unwrap_or(&0),
+                            size_bytes: *year_month_bytes.get(&(*year, m)).unwrap_or(&0),
                         })
                         .collect(),
+                })
+                .collect();
+
+            let daily_heatmap_by_year: Vec<YearlyHeatmapItem> = year_counts
+                .iter()
+                .rev()
+                .map(|(year, total)| {
+                    let days = year_day_counts
+                        .get(year)
+                        .map(|map| {
+                            map.iter()
+                                .map(|(date, count)| DayCountItem {
+                                    date: date.clone(),
+                                    count: *count,
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    YearlyHeatmapItem {
+                        year: *year,
+                        total: *total,
+                        days,
+                    }
                 })
                 .collect();
 
@@ -1298,11 +1471,16 @@ impl Database {
                     .map(|m| MonthCountItem {
                         month: m,
                         count: *year_month_counts.get(&(peak_year, m)).unwrap_or(&0),
+                        size_bytes: *year_month_bytes.get(&(peak_year, m)).unwrap_or(&0),
                     })
                     .collect()
             } else {
                 (1..=12)
-                    .map(|m| MonthCountItem { month: m, count: 0 })
+                    .map(|m| MonthCountItem {
+                        month: m,
+                        count: 0,
+                        size_bytes: 0,
+                    })
                     .collect()
             };
 
@@ -1383,6 +1561,17 @@ impl Database {
                     vision_scored_count,
                     total_scored_count,
                     avg_score,
+                    cleaned_count,
+                    video_total_duration_secs: (video_total_duration_secs * 10.0).round() / 10.0,
+                    favorite_count,
+                    burst_count,
+                    orientation,
+                    device,
+                    hourly_distribution: hourly_bins.to_vec(),
+                    weekday_distribution: weekday_bins.to_vec(),
+                    top_tags,
+                    daily_heatmap_by_year,
+                    largest_assets,
                 },
                 freed_total_bytes,
             })
@@ -1522,6 +1711,18 @@ impl Database {
                     conditions.push(format!("an.overall_score < ?{p}"));
                 }
             }
+        }
+
+        if let Some(tstart) = filter.taken_start {
+            let p = bind_values.len() + 1;
+            bind_values.push(Value::Integer(tstart));
+            conditions.push(format!("COALESCE(a.taken_at, a.mtime) >= ?{p}"));
+        }
+
+        if let Some(tend) = filter.taken_end {
+            let p = bind_values.len() + 1;
+            bind_values.push(Value::Integer(tend));
+            conditions.push(format!("COALESCE(a.taken_at, a.mtime) < ?{p}"));
         }
 
         let where_sql = conditions.join(" AND ");

@@ -142,11 +142,13 @@ export interface YearCountItem {
 export interface MonthCountItem {
   month: number;
   count: number;
+  sizeBytes?: number;
 }
 
 export interface YearlyMonthlyItem {
   year: number;
   total: number;
+  totalBytes?: number;
   months: MonthCountItem[];
 }
 
@@ -155,6 +157,35 @@ export interface ScoreBucketItem {
   max: number;
   label: string;
   count: number;
+}
+
+export interface TagStatItem {
+  tag: string;
+  count: number;
+  sizeBytes: number;
+}
+
+export interface DayCountItem {
+  date: string;
+  count: number;
+}
+
+export interface YearlyHeatmapItem {
+  year: number;
+  total: number;
+  days: DayCountItem[];
+}
+
+export interface OrientationStats {
+  landscapeCount: number;
+  portraitCount: number;
+  squareCount: number;
+}
+
+export interface DeviceStats {
+  phoneCount: number;
+  cameraCount: number;
+  rawCount: number;
 }
 
 export interface LibraryInsights {
@@ -176,6 +207,17 @@ export interface LibraryInsights {
   visionScoredCount: number;
   totalScoredCount: number;
   avgScore: number;
+  cleanedCount: number;
+  videoTotalDurationSecs: number;
+  favoriteCount: number;
+  burstCount: number;
+  orientation: OrientationStats;
+  device: DeviceStats;
+  hourlyDistribution: number[];
+  weekdayDistribution: number[];
+  topTags: TagStatItem[];
+  dailyHeatmapByYear: YearlyHeatmapItem[];
+  largestAssets: MediaAssetDto[];
 }
 
 export interface LibraryOverview {
@@ -279,6 +321,8 @@ export interface AssetQueryFilter {
   largeVideoThresholdMb?: number;
   scoreMin?: number;
   scoreMax?: number;
+  takenStart?: number;
+  takenEnd?: number;
 }
 
 export interface AssetPageDto {

@@ -513,7 +513,9 @@ export const useLibraryStore = defineStore("library", () => {
     sourceRoot?: string,
     albumLocalId?: string,
     score?: { min: number; max: number },
-    contentTags?: AssetQueryFilter["contentTags"]
+    contentTags?: AssetQueryFilter["contentTags"],
+    takenRange?: { start: number; end: number },
+    sortBy?: AssetQueryFilter["sortBy"]
   ): (offset: number, limit?: number) => Promise<AssetPageDto> {
     const settings = useSettingsStore().settings;
     const demo = isDemoMode.value || !isTauriRuntime();
@@ -531,6 +533,14 @@ export const useLibraryStore = defineStore("library", () => {
               return item.mediaType === "image" && value >= score.min &&
                 (score.max >= 100 ? value <= score.max : value < score.max);
             }).sort((a, b) => (b.overallScore ?? 0) - (a.overallScore ?? 0));
+          } else if (takenRange) {
+            cached = demoCategories.value.all
+              .filter((item) => item.takenAt >= takenRange.start && item.takenAt < takenRange.end)
+              .sort((a, b) =>
+                sortBy === "size_desc"
+                  ? b.fileSize - a.fileSize
+                  : b.takenAt - a.takenAt
+              );
           } else {
             const list = demoCategories.value[category] || demoCategories.value.all;
             cached = list.filter((item) =>
@@ -544,14 +554,16 @@ export const useLibraryStore = defineStore("library", () => {
         return { items: cached.slice(offset, offset + limit), totalCount: cached.length };
       }
       return fetchAssetsPage({
-        category: sourceRoot || score ? undefined : category,
+        category: sourceRoot || score || takenRange ? undefined : category,
         contentTags,
         sourceRoot,
         mediaType: score ? "image" : undefined,
         scoreMin: score?.min,
         scoreMax: score?.max,
-        sortBy: score ? "score_desc" : category === "random" ? "random"
-          : category === "videos" || category === "largevideos" ? "size_desc" : "date_desc",
+        takenStart: takenRange?.start,
+        takenEnd: takenRange?.end,
+        sortBy: sortBy ?? (score ? "score_desc" : category === "random" ? "random"
+          : category === "videos" || category === "largevideos" ? "size_desc" : "date_desc"),
         onlyUnreviewed: category === "random" && settings.scanUnreviewedOnly,
         largeVideoThresholdMb: settings.largeVideoThresholdMb,
         limit,

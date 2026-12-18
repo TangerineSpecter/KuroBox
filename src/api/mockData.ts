@@ -84,7 +84,8 @@ export function createEmptyOverview(largeVideoThresholdMb = 300): LibraryOvervie
       yearlyDistribution: [],
       peakYearMonthly: Array.from({ length: 12 }, (_, idx) => ({
         month: idx + 1,
-        count: 0
+        count: 0,
+        sizeBytes: 0
       })),
       monthlyByYear: [],
       scoreDistribution: Array.from({ length: 10 }, (_, idx) => ({
@@ -95,7 +96,18 @@ export function createEmptyOverview(largeVideoThresholdMb = 300): LibraryOvervie
       })),
       visionScoredCount: 0,
       totalScoredCount: 0,
-      avgScore: 0
+      avgScore: 0,
+      cleanedCount: 0,
+      videoTotalDurationSecs: 0,
+      favoriteCount: 0,
+      burstCount: 0,
+      orientation: { landscapeCount: 0, portraitCount: 0, squareCount: 0 },
+      device: { phoneCount: 0, cameraCount: 0, rawCount: 0 },
+      hourlyDistribution: Array.from({ length: 24 }, () => 0),
+      weekdayDistribution: Array.from({ length: 7 }, () => 0),
+      topTags: [],
+      dailyHeatmapByYear: [],
+      largestAssets: []
     },
     freedTotalBytes: 0
   };
@@ -253,126 +265,132 @@ export function createDemoOverview(): LibraryOverview {
         { year: 2026, count: 36 }
       ],
       peakYearMonthly: [
-        { month: 1, count: 4 },
-        { month: 2, count: 3 },
-        { month: 3, count: 5 },
-        { month: 4, count: 6 },
-        { month: 5, count: 8 },
-        { month: 6, count: 4 },
-        { month: 7, count: 7 },
-        { month: 8, count: 9 },
-        { month: 9, count: 4 },
-        { month: 10, count: 6 },
-        { month: 11, count: 5 },
-        { month: 12, count: 22 }
+        { month: 1, count: 4, sizeBytes: Math.round(14.2 * MB) },
+        { month: 2, count: 3, sizeBytes: Math.round(9.8 * MB) },
+        { month: 3, count: 5, sizeBytes: Math.round(18.4 * MB) },
+        { month: 4, count: 6, sizeBytes: Math.round(21.0 * MB) },
+        { month: 5, count: 8, sizeBytes: Math.round(29.5 * MB) },
+        { month: 6, count: 4, sizeBytes: Math.round(15.2 * MB) },
+        { month: 7, count: 7, sizeBytes: Math.round(24.6 * MB) },
+        { month: 8, count: 9, sizeBytes: Math.round(33.1 * MB) },
+        { month: 9, count: 4, sizeBytes: Math.round(14.0 * MB) },
+        { month: 10, count: 6, sizeBytes: Math.round(22.4 * MB) },
+        { month: 11, count: 5, sizeBytes: Math.round(19.1 * MB) },
+        { month: 12, count: 22, sizeBytes: Math.round(94.8 * MB) }
       ],
       monthlyByYear: [
         {
           year: 2026,
           total: 36,
+          totalBytes: Math.round(148 * MB),
           months: [
-            { month: 1, count: 3 },
-            { month: 2, count: 2 },
-            { month: 3, count: 4 },
-            { month: 4, count: 5 },
-            { month: 5, count: 6 },
-            { month: 6, count: 3 },
-            { month: 7, count: 2 },
-            { month: 8, count: 3 },
-            { month: 9, count: 2 },
-            { month: 10, count: 3 },
-            { month: 11, count: 2 },
-            { month: 12, count: 1 }
+            { month: 1, count: 3, sizeBytes: Math.round(11.4 * MB) },
+            { month: 2, count: 2, sizeBytes: Math.round(8.2 * MB) },
+            { month: 3, count: 4, sizeBytes: Math.round(16.1 * MB) },
+            { month: 4, count: 5, sizeBytes: Math.round(19.5 * MB) },
+            { month: 5, count: 6, sizeBytes: Math.round(25.2 * MB) },
+            { month: 6, count: 3, sizeBytes: Math.round(11.0 * MB) },
+            { month: 7, count: 2, sizeBytes: Math.round(8.8 * MB) },
+            { month: 8, count: 3, sizeBytes: Math.round(13.4 * MB) },
+            { month: 9, count: 2, sizeBytes: Math.round(7.6 * MB) },
+            { month: 10, count: 3, sizeBytes: Math.round(12.2 * MB) },
+            { month: 11, count: 2, sizeBytes: Math.round(9.4 * MB) },
+            { month: 12, count: 1, sizeBytes: Math.round(5.2 * MB) }
           ]
         },
         {
           year: 2025,
           total: 83,
+          totalBytes: Math.round(316 * MB),
           months: [
-            { month: 1, count: 4 },
-            { month: 2, count: 3 },
-            { month: 3, count: 5 },
-            { month: 4, count: 6 },
-            { month: 5, count: 8 },
-            { month: 6, count: 4 },
-            { month: 7, count: 7 },
-            { month: 8, count: 9 },
-            { month: 9, count: 4 },
-            { month: 10, count: 6 },
-            { month: 11, count: 5 },
-            { month: 12, count: 22 }
+            { month: 1, count: 4, sizeBytes: Math.round(14.2 * MB) },
+            { month: 2, count: 3, sizeBytes: Math.round(9.8 * MB) },
+            { month: 3, count: 5, sizeBytes: Math.round(18.4 * MB) },
+            { month: 4, count: 6, sizeBytes: Math.round(21.0 * MB) },
+            { month: 5, count: 8, sizeBytes: Math.round(29.5 * MB) },
+            { month: 6, count: 4, sizeBytes: Math.round(15.2 * MB) },
+            { month: 7, count: 7, sizeBytes: Math.round(24.6 * MB) },
+            { month: 8, count: 9, sizeBytes: Math.round(33.1 * MB) },
+            { month: 9, count: 4, sizeBytes: Math.round(14.0 * MB) },
+            { month: 10, count: 6, sizeBytes: Math.round(22.4 * MB) },
+            { month: 11, count: 5, sizeBytes: Math.round(19.1 * MB) },
+            { month: 12, count: 22, sizeBytes: Math.round(94.8 * MB) }
           ]
         },
         {
           year: 2024,
           total: 56,
+          totalBytes: Math.round(192 * MB),
           months: [
-            { month: 1, count: 3 },
-            { month: 2, count: 4 },
-            { month: 3, count: 5 },
-            { month: 4, count: 4 },
-            { month: 5, count: 9 },
-            { month: 6, count: 3 },
-            { month: 7, count: 6 },
-            { month: 8, count: 5 },
-            { month: 9, count: 4 },
-            { month: 10, count: 7 },
-            { month: 11, count: 3 },
-            { month: 12, count: 3 }
+            { month: 1, count: 3, sizeBytes: Math.round(9.5 * MB) },
+            { month: 2, count: 4, sizeBytes: Math.round(13.2 * MB) },
+            { month: 3, count: 5, sizeBytes: Math.round(17.1 * MB) },
+            { month: 4, count: 4, sizeBytes: Math.round(13.8 * MB) },
+            { month: 5, count: 9, sizeBytes: Math.round(32.0 * MB) },
+            { month: 6, count: 3, sizeBytes: Math.round(10.2 * MB) },
+            { month: 7, count: 6, sizeBytes: Math.round(21.4 * MB) },
+            { month: 8, count: 5, sizeBytes: Math.round(17.6 * MB) },
+            { month: 9, count: 4, sizeBytes: Math.round(13.5 * MB) },
+            { month: 10, count: 7, sizeBytes: Math.round(24.2 * MB) },
+            { month: 11, count: 3, sizeBytes: Math.round(9.8 * MB) },
+            { month: 12, count: 3, sizeBytes: Math.round(9.7 * MB) }
           ]
         },
         {
           year: 2023,
           total: 46,
+          totalBytes: Math.round(118 * MB),
           months: [
-            { month: 1, count: 2 },
-            { month: 2, count: 3 },
-            { month: 3, count: 3 },
-            { month: 4, count: 4 },
-            { month: 5, count: 5 },
-            { month: 6, count: 3 },
-            { month: 7, count: 4 },
-            { month: 8, count: 3 },
-            { month: 9, count: 10 },
-            { month: 10, count: 4 },
-            { month: 11, count: 3 },
-            { month: 12, count: 2 }
+            { month: 1, count: 2, sizeBytes: Math.round(5.1 * MB) },
+            { month: 2, count: 3, sizeBytes: Math.round(7.4 * MB) },
+            { month: 3, count: 3, sizeBytes: Math.round(7.8 * MB) },
+            { month: 4, count: 4, sizeBytes: Math.round(10.2 * MB) },
+            { month: 5, count: 5, sizeBytes: Math.round(12.8 * MB) },
+            { month: 6, count: 3, sizeBytes: Math.round(7.6 * MB) },
+            { month: 7, count: 4, sizeBytes: Math.round(10.5 * MB) },
+            { month: 8, count: 3, sizeBytes: Math.round(7.9 * MB) },
+            { month: 9, count: 10, sizeBytes: Math.round(26.4 * MB) },
+            { month: 10, count: 4, sizeBytes: Math.round(10.1 * MB) },
+            { month: 11, count: 3, sizeBytes: Math.round(7.2 * MB) },
+            { month: 12, count: 2, sizeBytes: Math.round(5.0 * MB) }
           ]
         },
         {
           year: 2022,
           total: 36,
+          totalBytes: Math.round(58 * MB),
           months: [
-            { month: 1, count: 2 },
-            { month: 2, count: 2 },
-            { month: 3, count: 3 },
-            { month: 4, count: 3 },
-            { month: 5, count: 4 },
-            { month: 6, count: 2 },
-            { month: 7, count: 5 },
-            { month: 8, count: 6 },
-            { month: 9, count: 3 },
-            { month: 10, count: 2 },
-            { month: 11, count: 2 },
-            { month: 12, count: 2 }
+            { month: 1, count: 2, sizeBytes: Math.round(3.1 * MB) },
+            { month: 2, count: 2, sizeBytes: Math.round(3.2 * MB) },
+            { month: 3, count: 3, sizeBytes: Math.round(4.8 * MB) },
+            { month: 4, count: 3, sizeBytes: Math.round(4.9 * MB) },
+            { month: 5, count: 4, sizeBytes: Math.round(6.4 * MB) },
+            { month: 6, count: 2, sizeBytes: Math.round(3.3 * MB) },
+            { month: 7, count: 5, sizeBytes: Math.round(8.1 * MB) },
+            { month: 8, count: 6, sizeBytes: Math.round(9.7 * MB) },
+            { month: 9, count: 3, sizeBytes: Math.round(4.8 * MB) },
+            { month: 10, count: 2, sizeBytes: Math.round(3.2 * MB) },
+            { month: 11, count: 2, sizeBytes: Math.round(3.2 * MB) },
+            { month: 12, count: 2, sizeBytes: Math.round(3.3 * MB) }
           ]
         },
         {
           year: 2021,
           total: 23,
+          totalBytes: Math.round(29 * MB),
           months: [
-            { month: 1, count: 1 },
-            { month: 2, count: 1 },
-            { month: 3, count: 2 },
-            { month: 4, count: 2 },
-            { month: 5, count: 2 },
-            { month: 6, count: 1 },
-            { month: 7, count: 2 },
-            { month: 8, count: 3 },
-            { month: 9, count: 2 },
-            { month: 10, count: 4 },
-            { month: 11, count: 2 },
-            { month: 12, count: 1 }
+            { month: 1, count: 1, sizeBytes: Math.round(1.2 * MB) },
+            { month: 2, count: 1, sizeBytes: Math.round(1.3 * MB) },
+            { month: 3, count: 2, sizeBytes: Math.round(2.5 * MB) },
+            { month: 4, count: 2, sizeBytes: Math.round(2.4 * MB) },
+            { month: 5, count: 2, sizeBytes: Math.round(2.6 * MB) },
+            { month: 6, count: 1, sizeBytes: Math.round(1.3 * MB) },
+            { month: 7, count: 2, sizeBytes: Math.round(2.5 * MB) },
+            { month: 8, count: 3, sizeBytes: Math.round(3.8 * MB) },
+            { month: 9, count: 2, sizeBytes: Math.round(2.5 * MB) },
+            { month: 10, count: 4, sizeBytes: Math.round(5.1 * MB) },
+            { month: 11, count: 2, sizeBytes: Math.round(2.5 * MB) },
+            { month: 12, count: 1, sizeBytes: Math.round(1.3 * MB) }
           ]
         }
       ],
@@ -390,9 +408,101 @@ export function createDemoOverview(): LibraryOverview {
       ],
       visionScoredCount: 209,
       totalScoredCount: 209,
-      avgScore: 69.4
+      avgScore: 69.4,
+      cleanedCount: 14,
+      videoTotalDurationSecs: 2485,
+      favoriteCount: 24,
+      burstCount: 9,
+      orientation: {
+        landscapeCount: 142,
+        portraitCount: 98,
+        squareCount: 19
+      },
+      device: {
+        phoneCount: 176,
+        cameraCount: 33,
+        rawCount: 12
+      },
+      hourlyDistribution: [
+        2, 1, 0, 0, 0, 1, 4, 9, 12, 15, 18, 21,
+        19, 14, 16, 22, 28, 31, 19, 11, 7, 5, 3, 1
+      ],
+      weekdayDistribution: [24, 21, 26, 28, 34, 68, 58],
+      topTags: [
+        { tag: "scenery", count: 68, sizeBytes: Math.round(112 * MB) },
+        { tag: "cat", count: 44, sizeBytes: Math.round(74 * MB) },
+        { tag: "food", count: 36, sizeBytes: Math.round(52 * MB) },
+        { tag: "people", count: 28, sizeBytes: Math.round(48 * MB) },
+        { tag: "document", count: 21, sizeBytes: Math.round(31 * MB) },
+        { tag: "building", count: 17, sizeBytes: Math.round(29 * MB) },
+        { tag: "shopping", count: 11, sizeBytes: Math.round(16 * MB) },
+        { tag: "dog", count: 8, sizeBytes: Math.round(14 * MB) }
+      ],
+      dailyHeatmapByYear: [
+        {
+          year: 2026,
+          total: 36,
+          days: [
+            { date: "2026-01-12", count: 3 },
+            { date: "2026-02-14", count: 2 },
+            { date: "2026-03-09", count: 4 },
+            { date: "2026-04-18", count: 5 },
+            { date: "2026-05-02", count: 6 },
+            { date: "2026-06-21", count: 3 },
+            { date: "2026-07-15", count: 2 },
+            { date: "2026-08-08", count: 3 },
+            { date: "2026-09-20", count: 2 },
+            { date: "2026-10-04", count: 3 },
+            { date: "2026-11-11", count: 2 },
+            { date: "2026-12-03", count: 1 }
+          ]
+        },
+        {
+          year: 2025,
+          total: 83,
+          days: [
+            { date: "2025-01-19", count: 4 },
+            { date: "2025-02-08", count: 3 },
+            { date: "2025-03-22", count: 5 },
+            { date: "2025-04-11", count: 6 },
+            { date: "2025-05-03", count: 8 },
+            { date: "2025-06-14", count: 4 },
+            { date: "2025-07-26", count: 7 },
+            { date: "2025-08-16", count: 9 },
+            { date: "2025-09-24", count: 4 },
+            { date: "2025-10-05", count: 6 },
+            { date: "2025-11-18", count: 5 },
+            { date: "2025-12-31", count: 22 }
+          ]
+        },
+        {
+          year: 2024,
+          total: 56,
+          days: [
+            { date: "2024-01-06", count: 3 },
+            { date: "2024-02-17", count: 4 },
+            { date: "2024-03-24", count: 5 },
+            { date: "2024-04-13", count: 4 },
+            { date: "2024-05-04", count: 9 },
+            { date: "2024-06-09", count: 3 },
+            { date: "2024-07-20", count: 6 },
+            { date: "2024-08-11", count: 5 },
+            { date: "2024-09-15", count: 4 },
+            { date: "2024-10-03", count: 7 },
+            { date: "2024-11-23", count: 3 },
+            { date: "2024-12-28", count: 3 }
+          ]
+        }
+      ],
+      largestAssets: [
+        demoAsset(701, "MOV_0982.MOV", 112.0, "video", "night", "4K 60fps · 01:26", "#2D2A24", "视频", { duration: 86 }),
+        demoAsset(501, "MOV_0815.MOV", 68.4, "video", "mountain", "露营延时 · 01:34", "#3A546B", "视频", { duration: 94 }),
+        demoAsset(702, "MOV_0930.MOV", 46.5, "video", "mountain", "1080p · 00:54", "#485C6E", "视频", { duration: 54 }),
+        demoAsset(403, "MOV_1021.MOV", 42.0, "video", "night", "街头吉他 · 01:08", "#3A3730", "视频", { duration: 68 }),
+        demoAsset(901, "RPReplay_Final1765.MP4", 34.2, "video", "night", "屏幕录制 · 00:48", "#3C5D7A", "录屏", { duration: 48, mediaSubtypes: 32 })
+      ]
     },
-    freedTotalBytes: 0
+    freedTotalBytes: Math.round(48.6 * MB)
   };
 }
 

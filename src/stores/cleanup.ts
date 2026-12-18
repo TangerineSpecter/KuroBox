@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { useLibraryStore } from "@/stores/library";
-import type { AssetPageDto, CategoryKey, ContentTag, MediaAssetDto } from "@/types/media";
+import type { AssetPageDto, AssetQueryFilter, CategoryKey, ContentTag, MediaAssetDto } from "@/types/media";
 
 export const CATEGORY_META: Record<
   CategoryKey,
@@ -32,6 +32,8 @@ export const useCleanupStore = defineStore("cleanup", () => {
   const currentAlbumLocalId = ref<string | undefined>(undefined);
   const currentScoreRange = ref<{ min: number; max: number } | undefined>(undefined);
   const currentContentTags = ref<ContentTag[] | undefined>(undefined);
+  const currentTakenRange = ref<{ start: number; end: number } | undefined>(undefined);
+  const currentSortBy = ref<AssetQueryFilter["sortBy"] | undefined>(undefined);
   const modalItems = ref<MediaAssetDto[]>([]);
   const modalLoading = ref(false);
   const selectedIds = ref<Set<number>>(new Set());
@@ -100,6 +102,9 @@ export const useCleanupStore = defineStore("cleanup", () => {
       scoreMin?: number;
       scoreMax?: number;
       contentTags?: ContentTag[];
+      takenStart?: number;
+      takenEnd?: number;
+      sortBy?: AssetQueryFilter["sortBy"];
       title?: string;
       subtitle?: string;
     }
@@ -112,6 +117,11 @@ export const useCleanupStore = defineStore("cleanup", () => {
         ? { min: options.scoreMin, max: options.scoreMax }
         : undefined;
     currentContentTags.value = options?.contentTags?.length ? [...options.contentTags] : undefined;
+    currentTakenRange.value =
+      options?.takenStart !== undefined && options?.takenEnd !== undefined
+        ? { start: options.takenStart, end: options.takenEnd }
+        : undefined;
+    currentSortBy.value = options?.sortBy;
     customModalTitle.value = options?.title ?? null;
     customModalSubtitle.value = options?.subtitle ?? null;
     modalOpen.value = true;
@@ -132,7 +142,8 @@ export const useCleanupStore = defineStore("cleanup", () => {
     pager = useLibraryStore().createAssetPager(
       currentCategory.value, currentSourceRoot.value,
       currentAlbumLocalId.value, currentScoreRange.value,
-      currentContentTags.value
+      currentContentTags.value, currentTakenRange.value,
+      currentSortBy.value
     );
     await loadModalPage();
   }
@@ -173,6 +184,8 @@ export const useCleanupStore = defineStore("cleanup", () => {
     currentAlbumLocalId.value = undefined;
     currentScoreRange.value = undefined;
     currentContentTags.value = undefined;
+    currentTakenRange.value = undefined;
+    currentSortBy.value = undefined;
   }
 
   function markLoaded(choice: "keep" | "trash" | "skip") {

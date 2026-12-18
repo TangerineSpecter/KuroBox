@@ -35,6 +35,17 @@ export function formatDuration(seconds: number): string {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
+export function formatTotalDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "0 分钟";
+  const totalMins = Math.round(seconds / 60);
+  if (totalMins < 1) return "< 1 分钟";
+  const hours = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (hours <= 0) return `${mins} 分钟`;
+  if (mins === 0) return `${hours} 小时`;
+  return `${hours} 小时 ${mins} 分`;
+}
+
 export function formatResolution(width: number, height: number): string {
   if (!width || !height) return "";
   return `${width}×${height}`;
