@@ -221,7 +221,7 @@ function openQuickCategory(cat: CategoryKey) {
       <button
         type="button"
         class="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[9px] border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1.5 text-[12px] font-semibold text-[var(--ink-primary)] transition hover:bg-[#F1EADB]"
-        @click="settingsStore.openSettings"
+        @click="settingsStore.openSettings()"
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
           <path

@@ -2,6 +2,9 @@
 import { computed, onMounted, ref } from "vue";
 import { useStudio, type Action } from "@/api/studio";
 import { useSettingsStore } from "@/stores/settings";
+const props = withDefaults(defineProps<{ section?: "all" | "policy" | "paint" }>(), {
+  section: "all"
+});
 const emit = defineEmits<{ changed: [] }>();
 import { openExternalUrl } from "@/api/tauri";
 import type { AppSettings } from "@/types/media";
@@ -31,7 +34,11 @@ const progressPercent = computed<number | null>(() => {
   return Math.max(0, Math.min(100, Number(match[1])));
 });
 
-onMounted(refresh);
+onMounted(() => {
+  if (props.section !== "policy") {
+    void refresh();
+  }
+});
 
 async function runAction(
   scope: "model" | "cache",
@@ -56,7 +63,10 @@ function openModelPage() {
 <template>
   <div class="flex flex-col gap-2.5">
     <!-- iCloud 原图加载 -->
-    <section class="rounded-[14px] border border-[var(--card-border)] bg-[var(--card-light)] px-3.5 py-3">
+    <section
+      v-if="props.section === 'all' || props.section === 'policy'"
+      class="rounded-[14px] border border-[var(--card-border)] bg-[var(--card-light)] px-3.5 py-3"
+    >
       <div>
         <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">iCloud 原图加载</div>
         <p class="mt-0.5 text-[11.5px] leading-relaxed text-[var(--ink-muted)]">
@@ -88,7 +98,12 @@ function openModelPage() {
     </section>
 
     <!-- 漫画自动上色 -->
-    <section id="paint-settings" tabindex="-1" class="rounded-[14px] border border-[var(--card-border)] bg-[var(--card-light)] px-3.5 py-3">
+    <section
+      v-if="props.section === 'all' || props.section === 'paint'"
+      id="paint-settings"
+      tabindex="-1"
+      class="rounded-[14px] border border-[var(--card-border)] bg-[var(--card-light)] px-3.5 py-3"
+    >
       <div class="flex items-start justify-between gap-3">
         <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-2">

@@ -43,10 +43,28 @@ const DEFAULT_SETTINGS: AppSettings = {
   searchShortcut: DEFAULT_SEARCH_SHORTCUT
 };
 
+export type SettingsTab = "general" | "organize" | "search" | "models" | "storage";
+
+const SECTION_TAB_MAP: Record<string, SettingsTab> = {
+  "classification-settings": "models",
+  "paint-settings": "models",
+  "search-settings": "search"
+};
+
+const VALID_SETTINGS_TABS = new Set<SettingsTab>([
+  "general",
+  "organize",
+  "search",
+  "models",
+  "storage"
+]);
+
 export const useSettingsStore = defineStore("settings", () => {
   const settings = ref<AppSettings>({ ...DEFAULT_SETTINGS });
   const capabilities = ref<SystemCapabilities | null>(null);
   const settingsModalOpen = ref(false);
+  const settingsActiveTab = ref<SettingsTab>("general");
+  const settingsFocusTarget = ref<string | null>(null);
   const scanSourceModalOpen = ref(false);
 
   const semantic = ref<SemanticStatus>({ enabled: false, installed: false, count: 0, total: 0 });
@@ -173,9 +191,29 @@ export const useSettingsStore = defineStore("settings", () => {
     return status;
   }
 
-  function openSettings() {
+  function openSettings(tab?: SettingsTab | unknown, focusId?: string) {
+    if (typeof tab === "string" && VALID_SETTINGS_TABS.has(tab as SettingsTab)) {
+      settingsActiveTab.value = tab as SettingsTab;
+    } else if (focusId && SECTION_TAB_MAP[focusId]) {
+      settingsActiveTab.value = SECTION_TAB_MAP[focusId];
+    }
+    if (focusId) {
+      settingsFocusTarget.value = focusId;
+    }
     settingsModalOpen.value = true;
     void refreshCapabilities();
+  }
+
+  function navigateSettingsSection(targetId: string) {
+    const mapped = SECTION_TAB_MAP[targetId];
+    if (mapped) {
+      settingsActiveTab.value = mapped;
+    }
+    settingsFocusTarget.value = targetId;
+  }
+
+  function clearSettingsFocusTarget() {
+    settingsFocusTarget.value = null;
   }
 
   function closeSettings() {
@@ -195,12 +233,16 @@ export const useSettingsStore = defineStore("settings", () => {
     semantic, semanticBusy, semanticError, manageSemantic,
     capabilities,
     settingsModalOpen,
+    settingsActiveTab,
+    settingsFocusTarget,
     scanSourceModalOpen,
     initSettings,
     refreshCapabilities,
     updateSettings,
     requestPhotoKitPermission,
     openSettings,
+    navigateSettingsSection,
+    clearSettingsFocusTarget,
     closeSettings,
     openScanSourceModal,
     closeScanSourceModal

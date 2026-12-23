@@ -650,7 +650,7 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="mt-1 cursor-pointer rounded-[11px] bg-[var(--accent-red)] px-4 py-2 text-[12.5px] font-bold text-[#FAF6EE] transition hover:bg-[var(--accent-red-dark)]"
-            @click="settingsStore.openSettings"
+            @click="settingsStore.openSettings('models', 'classification-settings')"
           >
             前往偏好设置开启增强分类
           </button>

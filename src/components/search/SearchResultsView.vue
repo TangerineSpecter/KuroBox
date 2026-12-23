@@ -209,7 +209,7 @@ async function handleBatchLock() {
 }
 
 function openSettingsForSearch() {
-  settingsStore.openSettings();
+  settingsStore.openSettings("search", "search-settings");
 }
 </script>
 

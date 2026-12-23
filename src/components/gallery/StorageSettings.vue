@@ -63,9 +63,7 @@ watch(() => [props.revision, settings.semanticBusy, searchStore.textModelBusy, l
   if (!settings.semanticBusy && !searchStore.textModelBusy && !library.scanProgress.isRunning) void refresh();
 });
 function manage(id: string) {
-  const target = document.getElementById(id);
-  target?.scrollIntoView({ block: "center" });
-  target?.focus({ preventScroll: true });
+  settings.navigateSettingsSection(id);
 }
 async function clean() {
   const action = confirm.value;
