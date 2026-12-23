@@ -1,7 +1,7 @@
-use crate::ffi::swift_bridge::{self, BridgeCapabilities};
+use crate::ffi::swift_bridge::BridgeCapabilities;
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{AppHandle, State};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,6 +37,9 @@ pub enum OriginalPolicy {
 
 pub const DEFAULT_APP_ICON: &str = "polaroid-mist";
 pub const DEFAULT_APP_ICON_BACKDROP: &str = "apricot";
+#[cfg(target_os = "windows")]
+pub const DEFAULT_SEARCH_SHORTCUT: &str = "Ctrl+K";
+#[cfg(not(target_os = "windows"))]
 pub const DEFAULT_SEARCH_SHORTCUT: &str = "Meta+K";
 
 fn default_app_icon() -> String {
@@ -87,7 +90,7 @@ fn normalize_shortcut_key(raw: &str) -> Option<String> {
     None
 }
 
-/// 规范化搜索快捷键：空串表示禁用，非法组合回退默认 `Meta+K`。
+/// 规范化搜索快捷键：空串表示禁用，非法组合回退默认快捷键。
 pub fn normalize_search_shortcut(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -260,10 +263,10 @@ fn build_app_icon_svg(icon_key: &str, backdrop_key: &str) -> String {
     )
 }
 
-pub fn apply_app_icon(icon_key: &str, backdrop_key: &str) {
+pub fn apply_app_icon(app: Option<&AppHandle>, icon_key: &str, backdrop_key: &str) {
     let svg = build_app_icon_svg(icon_key, backdrop_key);
-    if let Err(err) = swift_bridge::set_app_icon_svg(svg.as_bytes()) {
-        tracing::warn!("设置 macOS 程序坞图标失败: {err}");
+    if let Err(err) = crate::platform::set_app_icon_svg(app, svg.as_bytes()) {
+        tracing::warn!("设置应用图标失败: {err}");
     }
 }
 
@@ -292,6 +295,11 @@ pub struct SystemCapabilitiesDto {
     pub thumb_cache_dir: String,
     pub arch: String,
     pub os: String,
+    pub supports_system_photos: bool,
+    pub supports_live_photo_slim: bool,
+    pub supports_cloud_thumbnails: bool,
+    pub supports_dynamic_icon: bool,
+    pub ai_backend: String,
 }
 
 const SETTINGS_KEY: &str = "app_settings_v1";
@@ -310,6 +318,7 @@ pub fn get_app_settings(state: State<'_, AppState>) -> Result<AppSettingsDto, St
 
 #[tauri::command]
 pub fn save_app_settings(
+    app: AppHandle,
     state: State<'_, AppState>,
     mut settings: AppSettingsDto,
 ) -> Result<AppSettingsDto, String> {
@@ -320,26 +329,27 @@ pub fn save_app_settings(
     let json = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
     state.db.set_setting(SETTINGS_KEY, &json)?;
     crate::protocol::thumb::set_offline(settings.original_policy == OriginalPolicy::Offline);
-    apply_app_icon(&settings.app_icon, &settings.app_icon_backdrop);
-    super::storage::schedule(&state,false);
+    apply_app_icon(Some(&app), &settings.app_icon, &settings.app_icon_backdrop);
+    super::storage::schedule(&state, false);
     Ok(settings)
 }
 
 #[tauri::command]
 pub fn get_system_capabilities(state: State<'_, AppState>) -> Result<SystemCapabilitiesDto, String> {
-    let bridge = swift_bridge::get_bridge_capabilities().unwrap_or(BridgeCapabilities {
-        bridge_version: "unavailable".into(),
-        os_version: std::env::consts::OS.into(),
-        supports_aesthetics_v15: false,
-        supports_foundation_models: false,
-        photo_kit_auth_status: -1,
-    });
+    let bridge = crate::platform::get_bridge_capabilities();
+    let is_macos = cfg!(target_os = "macos");
+    let ai_backend = crate::platform::ai_backend_name().to_string();
 
     Ok(SystemCapabilitiesDto {
         bridge,
         thumb_cache_dir: state.thumb_cache_dir.to_string_lossy().into_owned(),
         arch: std::env::consts::ARCH.into(),
         os: std::env::consts::OS.into(),
+        supports_system_photos: is_macos,
+        supports_live_photo_slim: is_macos,
+        supports_cloud_thumbnails: is_macos,
+        supports_dynamic_icon: is_macos || cfg!(target_os = "windows"),
+        ai_backend,
     })
 }
 

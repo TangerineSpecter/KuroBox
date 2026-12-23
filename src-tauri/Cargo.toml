@@ -1,7 +1,7 @@
 [package]
 name = "kurobox"
 version = "1.0.3"
-description = "黑猫相册 (KuroBox) — macOS 本地离线智能照片清理桌面端"
+description = "黑猫相册 (KuroBox) — 本地离线智能照片清理桌面端（macOS / Windows）"
 authors = ["KuroBox Team"]
 edition = "2021"
 build = "build.rs"
@@ -37,7 +37,31 @@ usearch = { version = "2", default-features = false }
 half = "2"
 sha2 = "0.10"
 tempfile = "3"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+kamadak-exif = "0.5"
+dunce = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
 ort = { version = "=2.0.0-rc.15", features = ["coreml"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+ort = { version = "=2.0.0-rc.15", features = ["directml"] }
+resvg = "0.45"
+rxing = "0.7"
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+] }
+
+[target.'cfg(not(any(target_os = "macos", target_os = "windows")))'.dependencies]
+ort = { version = "=2.0.0-rc.15" }
 
 [profile.dev.package.image]
 opt-level = 3

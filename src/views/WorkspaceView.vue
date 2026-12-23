@@ -75,7 +75,9 @@ function yearBarHeight(count: number): string {
               尚未索引任何照片库
             </div>
             <p class="mb-3.5 text-[12.5px] leading-[1.5] text-[var(--ink-muted)]">
-              100% 本地离线分析 · 支持 HEIC / RAW / 视频去重，扫描系统相册不下载 iCloud 原图
+              {{ settingsStore.supportsSystemPhotos
+                ? "100% 本地离线分析 · 支持 HEIC / RAW / 视频去重，扫描系统相册不下载 iCloud 原图"
+                : "100% 本地离线分析 · 支持图片 / 视频去重与自然语言搜图，全程不上传照片" }}
             </p>
             <div class="flex flex-wrap items-center gap-2">
               <button
@@ -86,6 +88,7 @@ function yearBarHeight(count: number): string {
                 + 选择本地文件夹
               </button>
               <button
+                v-if="settingsStore.supportsSystemPhotos"
                 type="button"
                 class="cursor-pointer rounded-full border border-[var(--card-border)] bg-[#FAF6EC] px-3.5 py-1.5 text-[12px] font-bold text-[var(--ink-primary)] transition hover:bg-[#EFE8D8]"
                 @click.stop="library.startPhotoKitLibraryScan()"
@@ -331,7 +334,7 @@ function yearBarHeight(count: number): string {
 
         <div class="flex flex-1 flex-col overflow-hidden rounded-[18px] border border-[var(--card-border)] bg-[var(--card-light)]">
           <button
-            v-for="item in library.sortedUsageItems"
+            v-for="item in library.sortedUsageItems.filter(i => settingsStore.supportsLivePhotoSlim || i.id !== 'livephotos')"
             :key="item.id"
             type="button"
             class="flex flex-1 cursor-pointer items-center border-b border-[var(--divider-light)] px-4 py-3 text-left transition last:border-b-0 hover:bg-[#F7F2E6]"

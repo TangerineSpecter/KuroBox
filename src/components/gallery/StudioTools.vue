@@ -62,12 +62,16 @@ function selectAll() {
   repaint.value.clear();
   selected.value = new Set(list.value.filter(allowed).map(a => a.id));
 }
+function parentDir(filePath: string): string {
+  const sep = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+  return filePath.slice(0, sep + 1);
+}
 function loadList(items: MediaAssetDto[]) {
   list.value = items.filter(a => a.mediaType === "image" && !/\.gif$/i.test(a.filename));
   selectAll();
-  const dir = asset.externalId.slice(0, asset.externalId.lastIndexOf("/") + 1);
+  const dir = parentDir(asset.externalId);
   cover.value = asset.sourceType === "local" ? covers.value.filter(a =>
-    a.externalId.slice(0, a.externalId.lastIndexOf("/") + 1) === dir &&
+    parentDir(a.externalId) === dir &&
     /^(cover|封面|0*1\D|0+\D)/i.test(a.filename)
   ).sort((a, b) => a.filename.localeCompare(b.filename))[0]?.id ?? null : null;
 }
@@ -212,7 +216,7 @@ onMounted(async () => {
         <button class="gold" @click="act('paint')">高清上色</button>
         <button @click="act('save')">另存为</button>
         <button v-if="!cloud" @click="act('adjacent')">存到原图目录</button>
-        <button @click="act('photos')">保存副本到相册</button>
+        <button v-if="settings.supportsSystemPhotos" @click="act('photos')">保存副本到相册</button>
         <span v-if="quick && result">保存时使用原图重新上色</span>
         <span v-if="cloud && !original">{{ policy === "offline" ? '仅使用本地资源' : '高清上色与保存会按需下载原图' }}</span>
       </div>

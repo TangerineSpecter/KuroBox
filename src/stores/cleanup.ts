@@ -213,7 +213,7 @@ export const useCleanupStore = defineStore("cleanup", () => {
     savingReview.value = true;
     const library = useLibraryStore();
     const keep = [...keptIds.value];
-    const action = slim ? "转为静态图" : "移入废纸篓";
+    const action = slim ? "转为静态图" : `移入${useSettingsStore().trashName}`;
     let processed = 0;
     try {
       if (selectedItems.value.length) {
@@ -371,7 +371,7 @@ export const useCleanupStore = defineStore("cleanup", () => {
       library.showToast(`已取消标记 ${cur.filename}`);
     } else {
       swipeMarkedIds.value = [...swipeMarkedIds.value, cur.id];
-      library.showToast(`已标记 ${cur.filename}，完成后统一移入废纸篓`);
+      library.showToast(`已标记 ${cur.filename}，完成后统一移入${useSettingsStore().trashName}`);
     }
   }
 

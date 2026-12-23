@@ -58,14 +58,20 @@ fn classify(
         let tag = match label.identifier.as_str() {
             "cat" | "adult_cat" | "kitten" => "cat",
             "dog" | "bulldog" | "husky" | "sheepdog" => "dog",
-            "people" => "people",
-            "mountain" | "beach" | "lake" | "forest" | "ocean" | "sky" | "blue_sky"
-            | "night_sky" | "sunset_sunrise" | "waterfall" | "river" => "scenery",
-            "food" | "dessert" | "seafood" | "coffee" | "frozen_dessert" => "food",
-            "building" | "skyscraper" => "building",
-            "videogame" => "game",
-            "illustrations" => "illustration",
-            "document" | "receipt" => "document",
+            "people" | "portrait" | "selfie" | "group" | "wedding" => "people",
+            "scenery" | "sunset" | "sea" | "snow" | "flower" | "mountain" | "beach" | "lake"
+            | "forest" | "ocean" | "sky" | "blue_sky" | "night_sky" | "night" | "sunset_sunrise"
+            | "waterfall" | "river" => "scenery",
+            "food" | "drink" | "dessert" | "seafood" | "coffee" | "frozen_dessert" => "food",
+            "building" | "street" | "skyscraper" => "building",
+            "game" | "gameScore" | "videogame" => "game",
+            "illustration" | "illustrations" | "anime" | "comic" | "lineart" | "sketch"
+            | "manga_bw" => "illustration",
+            "document" | "receipt" | "slides" | "board" | "chart" | "code" => "document",
+            "shopping" => "shopping",
+            "chat" => "chat",
+            "payment" => "payment",
+            "meme" | "sticker" => "meme",
             _ => continue,
         };
         tags.insert(tag);

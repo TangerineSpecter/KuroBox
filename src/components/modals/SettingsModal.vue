@@ -3,7 +3,9 @@ import StorageSettings from "@/components/gallery/StorageSettings.vue";
 import StudioSettings from "@/components/gallery/StudioSettings.vue";
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import {
+  fetchOcrModelStatus,
   fetchPreferenceModelStats,
+  invokeManageOcrModel,
   invokeResetPreferenceModel
 } from "@/api/commands";
 import { isTauriRuntime, openExternalUrl } from "@/api/tauri";
@@ -43,6 +45,49 @@ const prefStats = ref<PreferenceModelStatsDto | null>(null);
 const prefBusy = ref(false);
 const confirmResetPref = ref(false);
 const confirmRemoveTextModel = ref(false);
+const confirmRemoveOcrModel = ref(false);
+const ocrModelStatus = ref({ required: false, installed: false, releaseUrl: "" });
+const ocrModelBusy = ref(false);
+const ocrModelError = ref("");
+
+async function refreshOcrModelStatus() {
+  try {
+    ocrModelStatus.value = await fetchOcrModelStatus();
+  } catch {
+    // 忽略预览环境异常
+  }
+}
+
+async function handleManageOcrModel(action: "download" | "import" | "remove") {
+  if (ocrModelBusy.value) return;
+  ocrModelBusy.value = true;
+  ocrModelError.value = "";
+  try {
+    let directory: string | undefined;
+    if (action === "import") {
+      const picked = await open({
+        directory: true,
+        multiple: false,
+        title: "选择解压后的 PP-OCRv4 模型文件夹"
+      });
+      if (!picked || Array.isArray(picked)) return;
+      directory = picked;
+    }
+    ocrModelStatus.value = await invokeManageOcrModel(action, directory);
+  } catch (err) {
+    ocrModelError.value = String(err);
+  } finally {
+    ocrModelBusy.value = false;
+  }
+}
+
+watch(
+  () => settingsStore.settingsModalOpen,
+  (isOpen) => {
+    if (isOpen && settingsStore.isWindows) void refreshOcrModelStatus();
+  },
+  { immediate: true }
+);
 const recordingShortcut = ref(false);
 const shortcutError = ref("");
 const contentScrollRef = ref<HTMLElement | null>(null);
@@ -84,7 +129,7 @@ function selectTab(key: SettingsTab) {
 }
 
 function isTabBusy(key: SettingsTab): boolean {
-  if (key === "search") return searchStore.ocrBackfillBusy || searchStore.textModelBusy;
+  if (key === "search") return searchStore.ocrBackfillBusy || searchStore.textModelBusy || ocrModelBusy.value;
   if (key === "models") return settingsStore.semanticBusy;
   return false;
 }
@@ -289,7 +334,11 @@ onBeforeUnmount(() => {
   if (highlightTimer) clearTimeout(highlightTimer);
 });
 
-const SIGLIP_DOWNLOAD_URL = "https://github.com/TangerineSpecter/KuroBox/releases/download/siglip2-int8-v1/SigLIP2-offline.zip";
+const SIGLIP_DOWNLOAD_URL = computed(() =>
+  settingsStore.isWindows
+    ? "https://github.com/TangerineSpecter/KuroBox/releases/download/siglip2-onnx-v1/SigLIP2-onnx-offline.zip"
+    : "https://github.com/TangerineSpecter/KuroBox/releases/download/siglip2-int8-v1/SigLIP2-offline.zip"
+);
 const GITHUB_REPO_URL = "https://github.com/TangerineSpecter/KuroBox";
 
 const thresholds = [100, 300, 500, 1024];
@@ -536,7 +585,7 @@ async function openLink(url: string) {
                     <div>
                       <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">图标设置</div>
                       <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
-                        切换侧边栏与程序坞（Dock）应用图标，选择后立即生效
+                        {{ settingsStore.isWindows ? "切换侧边栏、窗口与任务栏应用图标，选择后立即生效" : "切换侧边栏与程序坞（Dock）应用图标，选择后立即生效" }}
                       </div>
                     </div>
                     <span class="shrink-0 rounded-full border border-[var(--card-border)] bg-[#F4EFE2] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--ink-secondary)]">
@@ -819,7 +868,7 @@ async function openLink(url: string) {
                 </div>
               </div>
 
-              <div v-if="inTauri" class="settings-group">
+              <div v-if="inTauri && settingsStore.supportsCloudThumbnails" class="settings-group">
                 <div class="settings-group-title">原图与预览</div>
                 <StudioSettings section="policy" @changed="storageRevision++" />
               </div>
@@ -974,7 +1023,9 @@ async function openLink(url: string) {
                   </template>
                   <template v-else>
                     <div class="flex items-center justify-between gap-2 text-[11.5px]">
-                      <span class="font-semibold text-[var(--ink-primary)]">图内文字识别（系统自带，无需下载）</span>
+                      <span class="font-semibold text-[var(--ink-primary)]">
+                        {{ settingsStore.isWindows ? "图内文字识别（PP-OCRv4 离线引擎）" : "图内文字识别（系统自带，无需下载）" }}
+                      </span>
                       <span class="serif-num font-bold text-[var(--ink-primary)]">
                         {{ searchStore.ocrStatus.indexedCount.toLocaleString() }} / {{ searchStore.ocrStatus.totalImages.toLocaleString() }} 张 ({{ ocrPercent }}%)
                       </span>
@@ -989,7 +1040,7 @@ async function openLink(url: string) {
                       <button
                         type="button"
                         class="cursor-pointer rounded-[8px] bg-[var(--card-dark)] px-2.5 py-1 text-[11px] font-bold text-[var(--ink-on-dark)] hover:opacity-90 disabled:opacity-45"
-                        :disabled="searchStore.ocrBackfillBusy || library.scanProgress.isRunning || searchStore.ocrStatus.pendingLocalCount === 0"
+                        :disabled="searchStore.ocrBackfillBusy || library.scanProgress.isRunning || searchStore.ocrStatus.pendingLocalCount === 0 || (settingsStore.isWindows && !ocrModelStatus.installed)"
                         @click="searchStore.startOcrBackfill(true)"
                       >
                         优先索引截图文字
@@ -997,12 +1048,15 @@ async function openLink(url: string) {
                       <button
                         type="button"
                         class="cursor-pointer rounded-[8px] border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[#EFE8D8] disabled:opacity-45"
-                        :disabled="searchStore.ocrBackfillBusy || library.scanProgress.isRunning || searchStore.ocrStatus.pendingLocalCount === 0"
+                        :disabled="searchStore.ocrBackfillBusy || library.scanProgress.isRunning || searchStore.ocrStatus.pendingLocalCount === 0 || (settingsStore.isWindows && !ocrModelStatus.installed)"
                         @click="searchStore.startOcrBackfill(false)"
                       >
                         补建全库文字索引
                       </button>
-                      <span class="text-[11px] text-[var(--ink-muted)]">
+                      <span v-if="settingsStore.isWindows && !ocrModelStatus.installed" class="text-[11px] text-[var(--accent-red)]">
+                        请先在下方安装 PP-OCRv4 识别包
+                      </span>
+                      <span v-else class="text-[11px] text-[var(--ink-muted)]">
                         含文字 {{ searchStore.ocrStatus.withTextCount.toLocaleString() }} 张 · 待识别本地 {{ searchStore.ocrStatus.pendingLocalCount.toLocaleString() }} 张
                       </span>
                     </div>
@@ -1108,6 +1162,121 @@ async function openLink(url: string) {
                       @click="confirmRemoveTextModel = true"
                     >
                       卸载搜图包
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Windows 端 PP-OCRv4 文字识别模型包管理 -->
+                <div
+                  v-if="inTauri && settingsStore.isWindows"
+                  class="mt-2.5 rounded-[12px] border border-[var(--card-border)] bg-[#FAF6EC] px-3 py-2.5"
+                >
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                      <span class="text-[12.5px] font-bold text-[var(--ink-primary)]">
+                        Windows 图内文字识别包（PP-OCRv4）
+                      </span>
+                      <span
+                        class="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold"
+                        :class="
+                          ocrModelStatus.installed
+                            ? 'border-[#CFE0C0] bg-[#EEF3E8] text-[#476633]'
+                            : 'border-[var(--card-border)] bg-[#F4EFE2] text-[var(--ink-muted)]'
+                        "
+                      >
+                        {{ ocrModelStatus.installed ? "已安装" : "未安装" }}
+                      </span>
+                    </div>
+                  </div>
+                  <p class="mt-1 text-[11px] leading-relaxed text-[var(--ink-muted)]">
+                    支持中英文离线文字识别（约 14 MB），安装后即可在 Windows 端建立全库图内文字索引与灯箱文字提取。
+                  </p>
+                  <div v-if="ocrModelBusy" class="mt-2">
+                    <div class="flex items-center justify-between gap-2 text-[11px] text-[var(--ink-secondary)]">
+                      <span>{{ library.scanProgress.stageLabel || "正在处理 OCR 文字识别包…" }}</span>
+                      <div class="flex items-center gap-2">
+                        <span v-if="library.scanProgress.total > 0" class="serif-num font-bold">
+                          {{ formatBytes(library.scanProgress.processed) }} / {{ formatBytes(library.scanProgress.total) }}
+                        </span>
+                        <button
+                          type="button"
+                          class="cursor-pointer rounded px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--accent-red)] hover:bg-black/5"
+                          @click="library.cancelActiveScan()"
+                        >
+                          取消
+                        </button>
+                      </div>
+                    </div>
+                    <div class="mt-1 h-[5px] overflow-hidden rounded-full bg-[#E5DEC9]">
+                      <div
+                        class="h-full rounded-full bg-[var(--accent-gold-bar)] transition-all duration-300"
+                        :class="{ 'animate-pulse': library.scanProgress.total === 0 }"
+                        :style="{ width: `${library.scanProgress.total > 0 ? semanticScanPercent : 35}%` }"
+                      ></div>
+                    </div>
+                  </div>
+                  <p v-if="ocrModelError" class="mt-1 text-[11px] text-[var(--accent-red)]">
+                    {{ ocrModelError }}
+                  </p>
+                  <div
+                    v-if="confirmRemoveOcrModel && ocrModelStatus.installed"
+                    class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#E5C8BE] bg-[#FAF0EC] px-3 py-2 text-[11px]"
+                  >
+                    <span class="font-medium text-[var(--accent-red)]">
+                      卸载 PP-OCRv4 识别包？已提取的图内文字索引仍会保留。
+                    </span>
+                    <div class="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        class="cursor-pointer rounded-[8px] border border-[var(--card-border)] bg-[var(--card-light)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-secondary)]"
+                        @click="confirmRemoveOcrModel = false"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        class="cursor-pointer rounded-[8px] bg-[var(--accent-red)] px-2.5 py-1 text-[11px] font-bold text-[#FAF6EE]"
+                        @click="confirmRemoveOcrModel = false; handleManageOcrModel('remove')"
+                      >
+                        确认卸载
+                      </button>
+                    </div>
+                  </div>
+                  <div v-else class="mt-2 flex flex-wrap items-center gap-1.5">
+                    <button
+                      v-if="!ocrModelStatus.installed"
+                      type="button"
+                      class="cursor-pointer rounded-[8px] bg-[var(--card-dark)] px-2.5 py-1 text-[11px] font-bold text-[var(--ink-on-dark)] hover:opacity-90 disabled:opacity-45"
+                      :disabled="ocrModelBusy || library.scanProgress.isRunning"
+                      @click="handleManageOcrModel('download')"
+                    >
+                      {{ ocrModelBusy ? "正在下载…" : "下载并启用" }}
+                    </button>
+                    <button
+                      v-if="!ocrModelStatus.installed"
+                      type="button"
+                      class="cursor-pointer rounded-[8px] border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[#EFE8D8] disabled:opacity-45"
+                      :disabled="ocrModelBusy || library.scanProgress.isRunning"
+                      @click="handleManageOcrModel('import')"
+                    >
+                      离线导入
+                    </button>
+                    <button
+                      v-if="!ocrModelStatus.installed && ocrModelStatus.releaseUrl"
+                      type="button"
+                      class="cursor-pointer rounded-[8px] border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-blue)] hover:bg-[#EFE8D8]"
+                      @click="openLink(ocrModelStatus.releaseUrl)"
+                    >
+                      下载离线包
+                    </button>
+                    <button
+                      v-if="ocrModelStatus.installed"
+                      type="button"
+                      class="cursor-pointer rounded-[8px] border border-[#E5C8BE] bg-[#FAF0EC]/75 px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-red)] hover:bg-[#FAF0EC] disabled:opacity-45"
+                      :disabled="ocrModelBusy || library.scanProgress.isRunning"
+                      @click="confirmRemoveOcrModel = true"
+                    >
+                      卸载识别包
                     </button>
                   </div>
                 </div>
@@ -1236,7 +1405,7 @@ async function openLink(url: string) {
                     </template>
 
                     <p v-else class="text-[11.5px] text-[var(--ink-secondary)]">
-                      首次开启需下载约 82 MB 离线分类包，全程在本地 Mac 运行。
+                      {{ settingsStore.isWindows ? "首次开启需下载约 80 MB 离线分类包，全程在本机运行。" : "首次开启需下载约 82 MB 离线分类包，全程在本地 Mac 运行。" }}
                     </p>
                   </div>
 
@@ -1339,7 +1508,7 @@ async function openLink(url: string) {
 
               <div class="settings-group">
                 <div class="settings-group-title">权限与安全</div>
-                <div v-if="inTauri && settingsStore.capabilities" class="setting-row">
+                <div v-if="inTauri && settingsStore.capabilities && settingsStore.supportsSystemPhotos" class="setting-row">
                   <div>
                     <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">系统相册访问权限</div>
                     <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
@@ -1359,7 +1528,7 @@ async function openLink(url: string) {
                   <div>
                     <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">安全删除</div>
                     <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
-                      删除的文件会移到废纸篓，系统相册中的照片会移到「最近删除」
+                      {{ settingsStore.supportsSystemPhotos ? "删除的文件会移到废纸篓，系统相册中的照片会移到「最近删除」" : "删除的文件会安全移入 Windows 回收站，随时可恢复" }}
                     </div>
                   </div>
                   <button

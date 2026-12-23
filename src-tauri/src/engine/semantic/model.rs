@@ -1,13 +1,42 @@
 use super::{progress, DIM};
 use crate::state::AppState;
 use sha2::{Digest, Sha256};
-use std::{fs, path::Path, process::Command, sync::atomic::Ordering, time::Duration};
+use std::{fs, path::Path, sync::atomic::Ordering};
 use tauri::AppHandle;
 
 pub(super) const ARCHIVE_URL: &str = "https://github.com/TangerineSpecter/KuroBox/releases/download/siglip2-int8-v1/SigLIP2-offline.zip";
+#[cfg(not(target_os = "windows"))]
 const ARCHIVE_SIZE: u64 = 81_975_340;
+#[cfg(not(target_os = "windows"))]
 const ARCHIVE_SHA: &str = "7d1bcdd18b72689856a8c49f0aeac4e681089423b334a9ebf3d27dec8c42af2b";
 
+#[cfg(target_os = "windows")]
+const WIN_ARCHIVE_SIZE: u64 = 83_262_133;
+#[cfg(target_os = "windows")]
+const WIN_ARCHIVE_SHA: &str = "7691771d124629adab2ceeeabaecd81dff7c2385c93fa127a5cab69635e69d26";
+#[cfg(target_os = "windows")]
+const WIN_ONNX_FILE: &str = "siglip2-vision.onnx";
+#[cfg(target_os = "windows")]
+const WIN_ONNX_SIZE: u64 = 93_954_083;
+#[cfg(target_os = "windows")]
+const WIN_ONNX_SHA: &str = "6aa2d9ebf7a98734bcf7178ffd62460ad85d01744f52a0259f77de7972f4a942";
+#[cfg(target_os = "windows")]
+const WIN_ONNX_DATA_FILE: &str = "siglip2-vision.onnx.data";
+
+#[cfg(target_os = "windows")]
+pub fn archive_url() -> String {
+    ARCHIVE_URL.replace(
+        "siglip2-int8-v1/SigLIP2-offline.zip",
+        "siglip2-onnx-v1/SigLIP2-onnx-offline.zip",
+    )
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn archive_url() -> String {
+    ARCHIVE_URL.to_string()
+}
+
+#[cfg(not(target_os = "windows"))]
 const FILES: &[(&str, u64, &str)] = &[
     (
         "Manifest.json",
@@ -26,6 +55,18 @@ const FILES: &[(&str, u64, &str)] = &[
     ),
 ];
 
+#[cfg(target_os = "windows")]
+pub fn installed(path: &Path) -> bool {
+    let dir = if path.file_name().and_then(|v| v.to_str()) == Some("SigLIPImage.mlpackage") {
+        path.parent().unwrap_or(path)
+    } else {
+        path
+    };
+    fs::symlink_metadata(dir.join(WIN_ONNX_FILE))
+        .is_ok_and(|m| m.is_file() && m.len() == WIN_ONNX_SIZE)
+}
+
+#[cfg(not(target_os = "windows"))]
 pub fn installed(path: &Path) -> bool {
     FILES
         .iter()
@@ -33,6 +74,9 @@ pub fn installed(path: &Path) -> bool {
 }
 
 fn verify(path: &Path, sha: &str) -> bool {
+    if sha.is_empty() {
+        return false;
+    }
     let Ok(mut input) = fs::File::open(path) else {
         return false;
     };
@@ -40,6 +84,68 @@ fn verify(path: &Path, sha: &str) -> bool {
     std::io::copy(&mut input, &mut digest).is_ok() && format!("{:x}", digest.finalize()) == sha
 }
 
+#[cfg(target_os = "windows")]
+pub fn import(state: &AppState, directory: &Path) -> Result<(), String> {
+    let root = if fs::symlink_metadata(directory.join(WIN_ONNX_FILE)).is_ok_and(|m| m.is_file()) {
+        directory.to_path_buf()
+    } else if fs::symlink_metadata(directory.join("SigLIP2-onnx").join(WIN_ONNX_FILE))
+        .is_ok_and(|m| m.is_file())
+    {
+        directory.join("SigLIP2-onnx")
+    } else if fs::symlink_metadata(directory.join("SigLIP2").join(WIN_ONNX_FILE))
+        .is_ok_and(|m| m.is_file())
+    {
+        directory.join("SigLIP2")
+    } else {
+        return Err("找不到完整的 Windows 分类包（需包含 siglip2-vision.onnx），请选择解压得到的文件夹".into());
+    };
+
+    let src_onnx = root.join(WIN_ONNX_FILE);
+    if !fs::symlink_metadata(&src_onnx).is_ok_and(|m| m.is_file() && m.len() == WIN_ONNX_SIZE)
+        || !verify(&src_onnx, WIN_ONNX_SHA)
+    {
+        return Err("分类包模型文件不完整或版本不匹配，请重新下载解压后重试".into());
+    }
+    if !crate::commands::storage::safe_root(&state.model_dir) {
+        return Err("模型目录路径异常".into());
+    }
+    fs::create_dir_all(&state.model_dir).map_err(|e| e.to_string())?;
+    let _ = fs::write(
+        state.model_dir.join("LICENSE"),
+        include_bytes!("../../../resources/SigLIP-LICENSE"),
+    );
+    let _ = fs::write(
+        state.model_dir.join("NOTICE"),
+        include_bytes!("../../../resources/SigLIP-NOTICE"),
+    );
+    if state.scan_cancel.load(Ordering::Relaxed) {
+        return Err("已取消".into());
+    }
+
+    let staging = crate::commands::storage::work(&state.model_dir)?;
+    let staged_onnx = staging.path().join(WIN_ONNX_FILE);
+    fs::copy(&src_onnx, &staged_onnx).map_err(|e| e.to_string())?;
+    if !verify(&staged_onnx, WIN_ONNX_SHA) {
+        return Err("导入分类包校验失败".into());
+    }
+    if state.scan_cancel.load(Ordering::Relaxed) {
+        return Err("已取消".into());
+    }
+
+    // 替换前先释放已加载的 ONNX 句柄，避免 Windows 共享冲突
+    crate::platform::windows::vision::unload_cached();
+    let dst_onnx = state.model_dir.join(WIN_ONNX_FILE);
+    let _ = fs::remove_file(&dst_onnx);
+    fs::rename(&staged_onnx, &dst_onnx).map_err(|e| e.to_string())?;
+    // 清理旧版本可能残留的 .onnx.data 外部权重
+    let stale_data = state.model_dir.join(WIN_ONNX_DATA_FILE);
+    if fs::symlink_metadata(&stale_data).is_ok_and(|m| m.is_file()) {
+        let _ = fs::remove_file(stale_data);
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
 pub fn import(state: &AppState, directory: &Path) -> Result<(), String> {
     let source = directory.join("SigLIPImage.mlpackage");
     let target = state.model_dir.join("SigLIPImage.mlpackage");
@@ -81,8 +187,7 @@ pub fn import(state: &AppState, directory: &Path) -> Result<(), String> {
 }
 
 pub fn prepare(state: &AppState, app: Option<&AppHandle>, download: bool) -> Result<(), String> {
-    let target = state.model_dir.join("SigLIPImage.mlpackage");
-    if !crate::commands::storage::safe_root(&target) {
+    if !crate::commands::storage::safe_root(&state.model_dir) {
         return Err("模型路径异常".into());
     }
     if download {
@@ -98,69 +203,102 @@ pub fn prepare(state: &AppState, app: Option<&AppHandle>, download: bool) -> Res
         )
         .map_err(|e| e.to_string())?;
     }
-    if FILES
-        .iter()
-        .all(|(file, _, sha)| verify(&target.join(file), sha))
-        || state.scan_cancel.load(Ordering::Relaxed)
+
+    #[cfg(target_os = "windows")]
     {
-        return Ok(());
-    }
-    if !download {
-        return Err("分类包缺失或损坏，请在偏好设置中重新下载".into());
-    }
-    if !cfg!(target_os = "macos") {
-        return Err("仅支持 macOS".into());
-    }
-    let temp = crate::commands::storage::work(&state.model_dir)?;
-    let part = temp.path().join("download.zip");
-    let mut child = Command::new("/usr/bin/curl")
-        .args([
-            "-q",
-            "-fsSL",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--connect-timeout",
-            "20",
-            "--max-time",
-            "600",
-            "--retry",
-            "2",
-            "--retry-all-errors",
-            "--max-filesize",
-            &ARCHIVE_SIZE.to_string(),
-            "-o",
-        ])
-        .arg(&part)
-        .arg(ARCHIVE_URL)
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    let status = loop {
-        if state.scan_cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
+        if installed(&state.model_dir) || state.scan_cancel.load(Ordering::Relaxed) {
             return Ok(());
         }
-        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
-            break s;
+        if !download {
+            return Err("分类包缺失或损坏，请在偏好设置中重新下载".into());
         }
-        progress(
-            state,
-            app,
-            "正在下载分类包",
-            fs::metadata(&part).map(|m| m.len()).unwrap_or(0) as usize,
-            ARCHIVE_SIZE as usize,
+        let temp = crate::commands::storage::work(&state.model_dir)?;
+        let part = temp.path().join("download.zip");
+        let url = archive_url();
+        let download_res = crate::platform::net::download_file(
+            &url,
+            &part,
+            WIN_ARCHIVE_SIZE,
+            |downloaded| {
+                if state.scan_cancel.load(Ordering::Relaxed) {
+                    return false;
+                }
+                progress(
+                    state,
+                    app,
+                    "正在下载分类包",
+                    downloaded as usize,
+                    WIN_ARCHIVE_SIZE as usize,
+                );
+                true
+            },
         );
-        std::thread::sleep(Duration::from_millis(250));
-    };
-    if !status.success() {
-        return Err("分类包下载失败，请检查网络后重试或使用离线导入".into());
+        if state.scan_cancel.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        download_res.map_err(|_| "分类包下载失败，请检查网络后重试或使用离线导入".to_string())?;
+        progress(state, app, "正在检查分类包", 0, 0);
+        if !verify(&part, WIN_ARCHIVE_SHA) {
+            return Err("分类包不完整或版本不匹配，请重新下载".into());
+        }
+        progress(state, app, "正在解压分类包", 0, 0);
+        crate::platform::net::extract_zip(&part, temp.path())
+            .map_err(|_| "分类包解压失败，请检查剩余磁盘空间后重试".to_string())?;
+        if state.scan_cancel.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        return import(state, temp.path());
     }
-    progress(state, app, "正在检查分类包", 0, 0);
-    install_archive(state, app, &part, temp.path())
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let target = state.model_dir.join("SigLIPImage.mlpackage");
+        if !crate::commands::storage::safe_root(&target) {
+            return Err("模型路径异常".into());
+        }
+        if FILES
+            .iter()
+            .all(|(file, _, sha)| verify(&target.join(file), sha))
+            || state.scan_cancel.load(Ordering::Relaxed)
+        {
+            return Ok(());
+        }
+        if !download {
+            return Err("分类包缺失或损坏，请在偏好设置中重新下载".into());
+        }
+        if !cfg!(target_os = "macos") {
+            return Err("当前系统暂不支持在线下载该分类包".into());
+        }
+        let temp = crate::commands::storage::work(&state.model_dir)?;
+        let part = temp.path().join("download.zip");
+        let download_res = crate::platform::net::download_file(
+            ARCHIVE_URL,
+            &part,
+            ARCHIVE_SIZE,
+            |downloaded| {
+                if state.scan_cancel.load(Ordering::Relaxed) {
+                    return false;
+                }
+                progress(
+                    state,
+                    app,
+                    "正在下载分类包",
+                    downloaded as usize,
+                    ARCHIVE_SIZE as usize,
+                );
+                true
+            },
+        );
+        if state.scan_cancel.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        download_res.map_err(|_| "分类包下载失败，请检查网络后重试或使用离线导入".to_string())?;
+        progress(state, app, "正在检查分类包", 0, 0);
+        install_archive(state, app, &part, temp.path())
+    }
 }
 
+#[cfg(not(target_os = "windows"))]
 fn install_archive(
     state: &AppState,
     app: Option<&AppHandle>,
@@ -174,23 +312,15 @@ fn install_archive(
         return Ok(());
     }
     progress(state, app, "正在解压分类包", 0, 0);
-    let status = Command::new("/usr/bin/unzip")
-        .args(["-qq", "-n"])
-        .arg(archive)
-        .arg("-d")
-        .arg(directory)
-        .status()
-        .map_err(|e| e.to_string())?;
-    if !status.success() {
-        return Err("分类包解压失败，请检查剩余磁盘空间后重试".into());
-    }
+    crate::platform::net::extract_zip(archive, directory)
+        .map_err(|_| "分类包解压失败，请检查剩余磁盘空间后重试".to_string())?;
     if state.scan_cancel.load(Ordering::Relaxed) {
         return Ok(());
     }
     import(state, &directory.join("SigLIP2"))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "windows")))]
 mod tests {
     use super::*;
     use crate::db::Database;
@@ -277,12 +407,24 @@ mod native {
 #[cfg(target_os = "macos")]
 pub use native::Encoder;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+pub struct Encoder(crate::platform::windows::siglip::VisionOnnxEncoder);
+#[cfg(target_os = "windows")]
+impl Encoder {
+    pub fn open(dir: &Path) -> Result<Self, String> {
+        crate::platform::windows::siglip::VisionOnnxEncoder::open(dir).map(Self)
+    }
+    pub fn encode(&self, bytes: &[u8]) -> Option<[f32; DIM]> {
+        self.0.encode(bytes)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub struct Encoder;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 impl Encoder {
     pub fn open(_: &Path) -> Result<Self, String> {
-        Err("仅支持 macOS".into())
+        Err("当前系统暂不支持该分类模型".into())
     }
     pub fn encode(&self, _: &[u8]) -> Option<[f32; DIM]> {
         None

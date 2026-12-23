@@ -764,7 +764,7 @@ export class ForceGraphEngine {
           const my = edge.source.y + dy * t;
           const pct = `${Math.round(edge.dto.weight * 100)}%`;
           ctx.save();
-          ctx.font = "600 10px -apple-system, BlinkMacSystemFont, sans-serif";
+          ctx.font = '600 10px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif';
           const tw = ctx.measureText(pct).width + 10;
           ctx.fillStyle = "rgba(24, 23, 20, 0.92)";
           this.roundRect(ctx, mx - tw * 0.5, my - 9, tw, 18, 9);
@@ -874,12 +874,12 @@ export class ForceGraphEngine {
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       const fontSize = Math.max(10.5, Math.min(13.5, r * 0.42));
-      ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif`;
+      ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif`;
       ctx.fillStyle = "#FAF6EE";
       ctx.fillText(node.dto.label, node.x, node.y - (node.dto.count > 0 ? 5 : 0));
 
       if (node.dto.count > 0) {
-        ctx.font = "600 10px -apple-system, BlinkMacSystemFont, sans-serif";
+        ctx.font = '600 10px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif';
         ctx.fillStyle = "#D6B86C";
         ctx.fillText(`${node.dto.count}`, node.x, node.y + 9);
       }
@@ -944,7 +944,7 @@ export class ForceGraphEngine {
 
     if ((isFocused || isSelected || isOrigin || isMatch) && this.scale >= 0.45) {
       const label = node.dto.label.length > 18 ? `${node.dto.label.slice(0, 16)}…` : node.dto.label;
-      ctx.font = "600 10.5px -apple-system, BlinkMacSystemFont, sans-serif";
+      ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif';
       const tw = ctx.measureText(label).width + 14;
       const ly = node.y + r + 13;
       ctx.fillStyle = "rgba(24, 23, 20, 0.9)";

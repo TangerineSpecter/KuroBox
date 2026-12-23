@@ -14,7 +14,7 @@ const settingsStore = useSettingsStore();
 const appVersion = __APP_VERSION__;
 
 const totalAlbumsBadge = computed(
-  () => 6 + library.scanSources.length + library.photoKitAlbums.length
+  () => (settingsStore.supportsLivePhotoSlim ? 6 : 5) + library.scanSources.length + library.photoKitAlbums.length
 );
 
 const semanticVectorBadge = computed(() => {

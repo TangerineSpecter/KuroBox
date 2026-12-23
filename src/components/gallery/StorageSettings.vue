@@ -34,7 +34,7 @@ const details = ref(false);
 const actions = {
   cache: ["清理缓存", "未另存的上色结果会被清除，高清原图可能需要重新下载。保留分类、搜索和整理记录。"],
   reset: ["清空扫描记录", "清除扫描来源、整理标记、分析与搜索数据、上色导出记录和缓存。下次需要重新添加来源并扫描。模型、清理历史和偏好保留。"],
-  wipe: ["清除全部数据并退出", "卸载前使用。将移除全部已安装扩展包与模型、图库记录、缓存、历史和设置。完成后请自行将应用移到废纸篓。"]
+  wipe: ["清除全部数据并退出", "卸载前使用。将移除全部已安装扩展包与模型、图库记录、缓存、历史和设置。完成后请自行卸载应用或移至回收站/废纸篓。"]
 };
 type Action = keyof typeof actions;
 const confirm = ref<Action>();
@@ -134,7 +134,7 @@ async function reveal(path: string) {
         <p>图片缓存包含缩略图、高清原图和上色结果。超出上限时自动回收。分析和搜索数据会保留。</p>
         <div v-for="item in report.details" :key="item.label + item.path">
           <b>{{ item.label }} · {{ formatBytes(item.bytes) }}</b>
-          <button type="button" class="path" @click="reveal(item.path)" title="在访达中显示">{{ item.path }}</button>
+          <button type="button" class="path" @click="reveal(item.path)" :title="'在' + settings.fileManagerName + '中显示'">{{ item.path }}</button>
         </div>
         <p>系统管理的网页数据可能重新生成，不计入预计释放量。其他文件仅展示，不会自动删除。</p>
       </div>

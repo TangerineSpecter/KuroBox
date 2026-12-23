@@ -281,7 +281,7 @@ onBeforeUnmount(() => {
         class="cursor-pointer rounded-full border border-[var(--card-border)] bg-[var(--card-light)] px-3 py-1 text-[12px] font-semibold text-[var(--accent-blue)] hover:bg-[#F7F2E6]"
         @click="library.revealAssetInFinder(currentAsset)"
       >
-        在访达中显示
+        在{{ settingsStore.fileManagerName }}中显示
       </button>
     </div>
 
@@ -451,7 +451,7 @@ onBeforeUnmount(() => {
         </button>
         <button type="button" class="swipe-key-btn del-action" @click="handleDeleteDirect">
           <span class="keycap">↓</span>
-          <span>移入废纸篓</span>
+          <span>移入{{ settingsStore.trashName }}</span>
         </button>
         <button type="button" class="swipe-key-btn" @click="handleNext">
           <span class="keycap">→</span>

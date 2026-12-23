@@ -13,9 +13,12 @@ export interface UtilityCardGroup {
 <script setup lang="ts">
 import { useVirtualizer, type VirtualItem } from "@tanstack/vue-virtual";
 import { computed, ref } from "vue";
+import { useSettingsStore } from "@/stores/settings";
 import ThumbImage from "@/components/gallery/ThumbImage.vue";
 import { useLibraryStore } from "@/stores/library";
 import { formatBytes } from "@/utils/format";
+
+const settingsStore = useSettingsStore();
 
 const props = defineProps<{
   group: UtilityCardGroup;
@@ -167,7 +170,7 @@ function measureRow(el: unknown) {
                   class="shrink-0 cursor-pointer text-[10.5px] font-semibold text-[var(--accent-blue)] hover:underline"
                   @click.stop="library.revealAssetInFinder(entry.item)"
                 >
-                  访达定位
+                  {{ settingsStore.fileManagerName }}定位
                 </button>
               </div>
             </div>

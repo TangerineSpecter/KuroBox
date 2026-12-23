@@ -145,12 +145,13 @@ async function handleBatchCleanup() {
           search.refreshStatuses(),
           cleanup.refreshSwipeDeck()
         ]);
+        const trashName = settingsStore.trashName;
         const targetLabel =
           hasPhotoKit && hasLocal
-            ? "废纸篓 / 最近删除"
+            ? `${trashName} / 最近删除`
             : hasPhotoKit
               ? "「最近删除」"
-              : "废纸篓";
+              : trashName;
         library.showToast(`已移入${targetLabel} ${res.deletedCount} 项`);
       }
     } else {
@@ -349,7 +350,7 @@ function openSettingsForSearch() {
             class="cursor-pointer rounded-[9px] bg-[var(--accent-red)] px-3 py-1 text-[11.5px] font-bold text-[#FAF6EE] hover:bg-[var(--accent-red-dark)] disabled:opacity-50"
             @click="handleBatchCleanup"
           >
-            移入废纸篓 ({{ selectedCount }})
+            移入{{ settingsStore.trashName }} ({{ selectedCount }})
           </button>
         </template>
         <template v-else>

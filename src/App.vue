@@ -84,7 +84,9 @@ const headerMeta = computed(() => {
         sub:
           ov.totalCount > 0
             ? `照片与视频共占用 ${formatBytes(ov.totalBytes)} · 视频占比 ${library.videoPercent.toFixed(0)}%（${formatBytes(ov.videosBytes)}）`
-            : "欢迎使用黑猫相册 · 请选择本地照片目录或连接系统“照片”图库"
+            : settingsStore.supportsSystemPhotos
+              ? "欢迎使用黑猫相册 · 请选择本地照片目录或连接系统“照片”图库"
+              : "欢迎使用黑猫相册 · 请先选择本地照片目录"
       };
   }
 });

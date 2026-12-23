@@ -62,9 +62,9 @@ function openModelPage() {
 
 <template>
   <div class="flex flex-col gap-2.5">
-    <!-- iCloud 原图加载 -->
+    <!-- iCloud 原图加载（仅 macOS 支持） -->
     <section
-      v-if="props.section === 'all' || props.section === 'policy'"
+      v-if="store.supportsCloudThumbnails && (props.section === 'all' || props.section === 'policy')"
       class="rounded-[14px] border border-[var(--card-border)] bg-[var(--card-light)] px-3.5 py-3"
     >
       <div>
@@ -260,9 +260,9 @@ function openModelPage() {
             v-for="item in status.history"
             :key="item"
             class="truncate"
-            :title="item.startsWith('/') ? item : '系统相册 · ' + item"
+            :title="item.startsWith('/') || /^[A-Za-z]:[\\/]/.test(item) ? item : '系统相册 · ' + item"
           >
-            {{ item.startsWith("/") ? item : "系统相册 · " + item }}
+            {{ item.startsWith("/") || /^[A-Za-z]:[\\/]/.test(item) ? item : "系统相册 · " + item }}
           </div>
         </div>
       </details>

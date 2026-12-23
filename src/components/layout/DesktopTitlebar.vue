@@ -21,7 +21,7 @@ const progressPercent = computed(() => {
   <header
     data-tauri-drag-region
     class="relative z-10 flex h-[40px] shrink-0 items-center justify-between border-b border-[#DFD7C4] bg-[var(--titlebar-bg)] px-4 select-none"
-    :class="inTauri ? 'pl-[82px]' : 'pl-4'"
+    :class="inTauri && !settingsStore.isWindows ? 'pl-[82px]' : 'pl-4'"
   >
     <div class="flex items-center gap-2.5" data-tauri-drag-region>
       <div v-if="!inTauri" class="flex items-center gap-[7px]" aria-hidden="true">
@@ -46,7 +46,7 @@ const progressPercent = computed(() => {
         <span class="inline-block h-2 w-2 animate-pulse rounded-full bg-[var(--accent-red)]"></span>
         <span>{{ library.scanProgress.stageLabel }}</span>
         <span v-if="library.scanProgress.total > 0" class="serif-num text-[11px]">
-          <template v-if="library.scanProgress.stageLabel === '正在下载分类包'">{{ formatBytes(library.scanProgress.processed) }} / {{ formatBytes(library.scanProgress.total) }}</template>
+          <template v-if="library.scanProgress.stageLabel.startsWith('正在下载')">{{ formatBytes(library.scanProgress.processed) }} / {{ formatBytes(library.scanProgress.total) }}</template>
           <template v-else>{{ library.scanProgress.processed }}/{{ library.scanProgress.total }}</template>
           ({{ progressPercent }}%)
         </span>

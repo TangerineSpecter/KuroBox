@@ -197,6 +197,17 @@ export const useLibraryStore = defineStore("library", () => {
         showToast(payload.lastError || payload.stageLabel);
         return;
       }
+      if (
+        payload.sourceName === "OCR 文字识别包" ||
+        payload.sourceName === "SigLIP 2 文本搜图" ||
+        payload.sourceName === "OCR 文字索引"
+      ) {
+        if (payload.sourceName === "OCR 文字索引" && !payload.lastError) {
+          await refreshFromBackend(true);
+        }
+        showToast(payload.lastError || payload.stageLabel);
+        return;
+      }
       if (payload.lastError) {
         showToast(`扫描中断：${payload.lastError}`);
       } else {
@@ -358,10 +369,13 @@ export const useLibraryStore = defineStore("library", () => {
 
       await settingsStore.refreshCapabilities();
       if (!silent) {
+        const settingsStore = useSettingsStore();
         showToast(
           overview.value.totalCount > 0
             ? `已同步 · 共 ${overview.value.totalCount} 项真实媒体`
-            : "数据库已同步 · 请先导入本地文件夹或连接系统相册"
+            : settingsStore.supportsSystemPhotos
+              ? "数据库已同步 · 请先导入本地文件夹或连接系统相册"
+              : "数据库已同步 · 请先导入本地文件夹"
         );
       }
     } catch (err) {
@@ -423,7 +437,11 @@ export const useLibraryStore = defineStore("library", () => {
     if (scanSources.value.length === 0) {
       const settingsStore = useSettingsStore();
       settingsStore.openScanSourceModal();
-      showToast("请先选择一个本地文件夹或连接系统照片图库");
+      showToast(
+        settingsStore.supportsSystemPhotos
+          ? "请先选择一个本地文件夹或连接系统照片图库"
+          : "请先选择一个本地文件夹"
+      );
       return false;
     }
     const settingsStore = useSettingsStore();
@@ -442,7 +460,7 @@ export const useLibraryStore = defineStore("library", () => {
 
   async function startVisionScoring(): Promise<boolean> {
     if (!isTauriRuntime()) {
-      showToast("照片智能美学评分需在 macOS 原生桌面端运行");
+      showToast("照片智能美学评分需在原生桌面端运行");
       return false;
     }
     const settingsStore = useSettingsStore();
@@ -658,7 +676,7 @@ export const useLibraryStore = defineStore("library", () => {
     try {
       await invokeRevealInFinder(asset.externalId);
     } catch (err) {
-      showToast(`无法在访达中显示：${String(err)}`);
+      showToast(`无法在${useSettingsStore().fileManagerName}中显示：${String(err)}`);
     }
   }
 
@@ -687,12 +705,12 @@ export const useLibraryStore = defineStore("library", () => {
             ? `（本地 ${formatBytes(res.freedLocalBytes)} · iCloud ${formatBytes(res.freedCloudBytes)}）`
             : "";
         showToast(
-          `已安全移入废纸篓 ${res.deletedCount} 项，释放 ${formatBytes(totalFreed)}${suffix}`
+          `已安全移入${useSettingsStore().trashName} ${res.deletedCount} 项，释放 ${formatBytes(totalFreed)}${suffix}`
         );
       } else if (res.cancelled) {
         showToast("已取消删除，照片保留原处");
       } else if (res.failedIds.length > 0) {
-        showToast(`有 ${res.failedIds.length} 项未能移入废纸篓，请检查文件权限`);
+        showToast(`有 ${res.failedIds.length} 项未能移入${useSettingsStore().trashName}，请检查文件权限`);
       }
       return res;
     }

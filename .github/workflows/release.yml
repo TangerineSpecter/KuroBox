@@ -1,10 +1,10 @@
-name: macOS 发布
-run-name: macOS 发布 ${{ inputs.tag || github.ref_name }}
+name: 双端发布
+run-name: 双端发布 ${{ inputs.tag || github.ref_name }}
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 已存在的版本标签（例如 v1.0.0）
+        description: 已存在的版本标签（例如 v1.0.3）
         type: string
         required: true
   push:
@@ -17,11 +17,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: kurobox-macos-release
+  group: kurobox-release
   cancel-in-progress: false
 
 jobs:
-  build:
+  build-macos:
     if: github.event_name == 'push' || github.ref == 'refs/heads/master'
     runs-on: macos-15
     outputs:
@@ -30,7 +30,7 @@ jobs:
     steps:
       - name: 检查标签格式
         run: '[[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v4
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
@@ -39,44 +39,85 @@ jobs:
         run: |
           test "v$(node -p 'require("./package.json").version')" = "$RELEASE_TAG"
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - uses: pnpm/action-setup@v5
+      - uses: pnpm/action-setup@v4
         with:
           version: 9.15.9
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
       - run: rustup default stable
       - run: pnpm install --frozen-lockfile
       - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --lib
-      - name: 打包并签名
+      - name: 打包并签名 (macOS ARM64)
         run: bash scripts/package-macos.sh
         env:
           TAURI_SIGNING_PUBLIC_KEY: ${{ vars.TAURI_SIGNING_PUBLIC_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v4
         with:
           name: macos-aarch64
           path: src-tauri/target/release/bundle/publish-aarch64/*
           if-no-files-found: error
 
+  build-windows:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/master'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: 检查标签格式
+        shell: bash
+        run: '[[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - name: 核对版本
+        shell: bash
+        run: test "v$(node -p 'require("./package.json").version')" = "$RELEASE_TAG"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: rustup default stable
+      - run: pnpm install --frozen-lockfile
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --lib
+      - name: 打包并签名 (Windows x64 NSIS)
+        run: node scripts/package-windows.mjs
+        env:
+          TAURI_SIGNING_PUBLIC_KEY: ${{ vars.TAURI_SIGNING_PUBLIC_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: src-tauri/target/release/bundle/publish-x86_64/*
+          if-no-files-found: error
+
   publish:
-    needs: build
+    needs: [build-macos, build-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.build.outputs.commit }}
+          ref: ${{ needs.build-macos.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v4
         with:
           name: macos-aarch64
           path: publish
-      - name: 校验 ARM64 签名并生成更新清单
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x86_64
+          path: publish
+      - name: 校验双端签名并生成统一更新清单
         env:
           TAURI_SIGNING_PUBLIC_KEY: ${{ vars.TAURI_SIGNING_PUBLIC_KEY }}
         run: |
@@ -86,5 +127,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$RELEASE_TAG" --verify-tag --draft --title "KuroBox $RELEASE_TAG" --notes-file notes.md publish/KuroBox-aarch64.{dmg,app.tar.gz,app.tar.gz.sig} publish/latest.json
+          gh release create "$RELEASE_TAG" --verify-tag --draft --title "KuroBox $RELEASE_TAG" --notes-file notes.md \
+            publish/KuroBox-aarch64.dmg \
+            publish/KuroBox-aarch64.app.tar.gz \
+            publish/KuroBox-aarch64.app.tar.gz.sig \
+            publish/KuroBox-x86_64-setup.exe \
+            publish/KuroBox-x86_64-setup.exe.sig \
+            publish/latest.json
           gh release edit "$RELEASE_TAG" --draft=false --latest

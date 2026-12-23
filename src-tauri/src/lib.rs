@@ -3,6 +3,7 @@ pub mod db;
 pub mod engine;
 pub mod ffi;
 pub mod pipeline;
+pub mod platform;
 pub mod protocol;
 pub mod scanner;
 pub mod state;
@@ -51,9 +52,15 @@ pub fn run() {
         .setup(|app| {
             let (db_path, thumb_cache_dir) = resolve_data_dirs(app);
             // Prevent a second KuroBox process writing during a reset or model switch.
+            // Windows 无法直接打开目录句柄加文件锁，统一改为锁定专用 .instance.lock 文件。
             let app_root = db_path.parent().ok_or("应用目录无效")?;
             std::fs::create_dir_all(app_root)?;
-            let instance = std::fs::File::open(app_root)?;
+            let lock_path = app_root.join(".instance.lock");
+            let instance = std::fs::OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .open(&lock_path)?;
             instance.try_lock().map_err(|_| "无法独占应用目录，请关闭其他 KuroBox 实例")?;
             app.manage(instance);
             let recovering = db_path.with_file_name(".cleanup-pending").exists();
@@ -67,11 +74,17 @@ pub fn run() {
                 .unwrap_or_default();
             protocol::thumb::set_offline(saved_settings.original_policy == commands::settings::OriginalPolicy::Offline);
             commands::settings::apply_app_icon(
+                Some(app.handle()),
                 &saved_settings.app_icon,
                 &saved_settings.app_icon_backdrop,
             );
             let mut state = AppState::new(db, thumb_cache_dir);
             state.model_dir = db_path.with_file_name("siglip2");
+            #[cfg(target_os = "windows")]
+            {
+                platform::windows::siglip::set_shared_model_dir(state.model_dir.clone());
+                platform::windows::ocr::set_ocr_model_dir(db_path.with_file_name("ppocr"));
+            }
             if !recovering { commands::storage::schedule(&state, false); }
             app.manage(state);
             Ok(())
@@ -130,7 +143,9 @@ pub fn run() {
             commands::search::get_asset_ocr_text,
             commands::search::semantic_text_status,
             commands::search::manage_semantic_text,
+            commands::search::ocr_model_status,
+            commands::search::manage_ocr_model,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running KuroBox macOS desktop application");
+        .expect("error while running KuroBox desktop application");
 }

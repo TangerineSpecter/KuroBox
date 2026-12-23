@@ -37,6 +37,9 @@ impl Database {
         backfill_ocr_fts_index(&conn)
             .map_err(|e| format!("failed to backfill OCR FTS index: {e}"))?;
 
+        backfill_cleanup_log_filenames(&conn)
+            .map_err(|e| format!("failed to backfill cleanup log filenames: {e}"))?;
+
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -120,6 +123,13 @@ fn ensure_migrations(conn: &Connection) -> rusqlite::Result<()> {
                 "ALTER TABLE asset_analysis ADD COLUMN ocr_status INTEGER NOT NULL DEFAULT 0",
                 [],
             )?;
+        }
+    }
+
+    if table_exists(conn, "cleanup_logs")? {
+        let cols = table_columns(conn, "cleanup_logs")?;
+        if !cols.contains("filename") {
+            conn.execute("ALTER TABLE cleanup_logs ADD COLUMN filename TEXT", [])?;
         }
     }
 
@@ -355,6 +365,23 @@ fn backfill_ocr_fts_index(conn: &Connection) -> rusqlite::Result<()> {
          WHERE a.deleted_at IS NULL
            AND a.id NOT IN (SELECT rowid FROM assets_ocr_fts)
            AND (TRIM(COALESCE(an.ocr_text, '')) != '' OR TRIM(COALESCE(a.filename, '')) != '')",
+        [],
+    )?;
+    Ok(())
+}
+
+/// 幂等为历史 cleanup_logs 回填真实文件名（优先从关联的 assets 记录读取）。
+fn backfill_cleanup_log_filenames(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE cleanup_logs
+         SET filename = (SELECT a.filename FROM assets a WHERE a.id = cleanup_logs.asset_id)
+         WHERE (filename IS NULL OR TRIM(filename) = '')
+           AND asset_id IS NOT NULL
+           AND EXISTS (
+               SELECT 1 FROM assets a
+               WHERE a.id = cleanup_logs.asset_id
+                 AND TRIM(COALESCE(a.filename, '')) != ''
+           )",
         [],
     )?;
     Ok(())

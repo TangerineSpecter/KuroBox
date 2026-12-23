@@ -1,7 +1,7 @@
 use crate::db::repository::{
     SUBTYPE_LIVE_PHOTO, SUBTYPE_RAW, SUBTYPE_SCREENSHOT, SUBTYPE_SCREEN_RECORDING,
 };
-use crate::ffi::swift_bridge;
+use crate::platform;
 use crate::scanner::{CachedAssetSnapshot, MediaDescriptor, MediaSource};
 use jwalk::WalkDir;
 use rayon::prelude::*;
@@ -21,7 +21,8 @@ pub struct LocalDirectorySource {
 
 impl LocalDirectorySource {
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        let normalized = platform::normalize_local_path(&root);
+        Self { root: normalized }
     }
 }
 
@@ -148,7 +149,10 @@ impl MediaSource for LocalDirectorySource {
                 let is_video = VIDEO_EXTS.contains(&ext.as_str());
                 let media_type = if is_video { "video" } else { "image" }.to_string();
 
-                let ext_id = path.to_string_lossy().into_owned();
+                let ext_id = platform::normalize_local_path(path)
+                    .to_string_lossy()
+                    .into_owned();
+                let is_cloud_only = platform::is_cloud_placeholder(path);
                 let (width, height, duration, taken_at, mut subtypes) = match known.get(&ext_id) {
                     Some(snap)
                         if snap.file_size == file_size
@@ -164,8 +168,12 @@ impl MediaSource for LocalDirectorySource {
                         )
                     }
                     _ => {
-                        let native_meta =
-                            swift_bridge::read_media_metadata(&ext_id, is_video).unwrap_or_default();
+                        // OneDrive 占位文件跳过原生元数据打开，防止触发云端自动回源下载
+                        let native_meta = if is_cloud_only {
+                            Default::default()
+                        } else {
+                            platform::read_media_metadata(&ext_id, is_video).unwrap_or_default()
+                        };
                         let taken_at = if native_meta.taken_at > 0 {
                             native_meta.taken_at
                         } else {
@@ -226,7 +234,7 @@ impl MediaSource for LocalDirectorySource {
                     filename,
                     format_ext: ext,
                     media_type,
-                    is_cloud_only: false,
+                    is_cloud_only,
                     file_size,
                     duration,
                     mtime,

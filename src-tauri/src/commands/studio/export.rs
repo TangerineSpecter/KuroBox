@@ -117,19 +117,26 @@ pub(super) fn one(
         format!("{stem}_上色.{format}")
     };
     if r.action == Action::Photos {
-        let (_, png) = render(s, a, r)?;
-        let tmp = crate::commands::storage::work(&cache(s))?;
-        let file = tmp.path().join(filename);
-        encode(&png, &file, format, r.quality.unwrap_or(95))?;
-        let path = CString::new(file.as_os_str().as_encoded_bytes()).map_err(err)?;
-        let mut id = [0i8; 1024];
-        check()?;
-        if !unsafe { kuro_save_copy(path.as_ptr(), id.as_mut_ptr(), id.len()) } {
-            return Err("相册保存失败，请检查写入权限".into());
+        #[cfg(target_os = "macos")]
+        {
+            let (_, png) = render(s, a, r)?;
+            let tmp = crate::commands::storage::work(&cache(s))?;
+            let file = tmp.path().join(filename);
+            encode(&png, &file, format, r.quality.unwrap_or(95))?;
+            let path = CString::new(file.as_os_str().as_encoded_bytes()).map_err(err)?;
+            let mut id = [0i8; 1024];
+            check()?;
+            if !unsafe { kuro_save_copy(path.as_ptr(), id.as_mut_ptr(), id.len()) } {
+                return Err("相册保存失败，请检查写入权限".into());
+            }
+            let key = unsafe { CStr::from_ptr(id.as_ptr()) }.to_string_lossy();
+            record(s, a, &key)?;
+            return Ok(Some("已保存到系统相册".into()));
         }
-        let key = unsafe { CStr::from_ptr(id.as_ptr()) }.to_string_lossy();
-        record(s, a, &key)?;
-        return Ok(Some("已保存到系统相册".into()));
+        #[cfg(not(target_os = "macos"))]
+        {
+            return Err("当前平台不支持保存到系统相册".into());
+        }
     }
     let dest = if let Some(root) = base {
         parent(root, a, r.tree)?.join(filename)
@@ -224,9 +231,7 @@ pub(super) fn run(s: &AppState, app: &AppHandle, r: &Request) -> Result<Reply, S
             archive(&base, &dest)?;
         }
     } else if r.reveal {
-        let _ = std::process::Command::new("/usr/bin/open")
-            .arg(&base)
-            .spawn();
+        crate::platform::open_directory(&base);
     }
     out.message = format!(
         "{}保存 {count} 张，跳过 {skip} 张，失败 {} 张",
@@ -237,16 +242,8 @@ pub(super) fn run(s: &AppState, app: &AppHandle, r: &Request) -> Result<Reply, S
 }
 
 fn archive(base: &Path, dest: &Path) -> Result<(), String> {
-    let mut tmp = NamedTempFile::new_in(dest.parent().ok_or("目录无效")?).map_err(err)?;
-    let status = std::process::Command::new("/usr/bin/zip")
-        .args(["-qr", "-", "."])
-        .current_dir(base)
-        .stdout(tmp.as_file_mut().try_clone().map_err(err)?)
-        .status()
-        .map_err(err)?;
-    if !status.success() {
-        return Err("压缩失败".into());
-    }
+    let tmp = NamedTempFile::new_in(dest.parent().ok_or("目录无效")?).map_err(err)?;
+    crate::platform::net::zip_directory(base, tmp.path())?;
     publish(tmp, dest)?;
     Ok(())
 }
@@ -270,12 +267,15 @@ mod tests {
         }
         let dest = dir.path().join("pages.zip");
         archive(&folder, &dest).unwrap();
-        assert!(std::process::Command::new("/usr/bin/unzip")
-            .arg("-tqq")
-            .arg(dest)
-            .status()
-            .unwrap()
-            .success());
+        let archive_file = fs::File::open(&dest).unwrap();
+        let mut reader = zip::ZipArchive::new(archive_file).unwrap();
+        assert_eq!(reader.len(), 4);
+        for i in 0..reader.len() {
+            let mut entry = reader.by_index(i).unwrap();
+            let mut buf = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut buf).unwrap();
+            assert!(!buf.is_empty());
+        }
     }
     #[test]
     fn no_overwrite() {

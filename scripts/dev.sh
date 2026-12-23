@@ -62,14 +62,14 @@ case "$MODE" in
     ensure_node_deps
     build_swift_bridge release
     echo ">>> 打包 macOS 桌面应用 (.app / .dmg)..."
-    exec pnpm tauri build
+    exec pnpm tauri build --config src-tauri/tauri.macos.conf.json
     ;;
   desktop|--desktop)
     bash "$ROOT_DIR/scripts/doctor.sh"
     ensure_node_deps
     build_swift_bridge debug
     echo ">>> 启动黑猫相册 (KuroBox) macOS 桌面端..."
-    exec pnpm tauri dev
+    exec pnpm tauri dev --config src-tauri/tauri.macos.conf.json
     ;;
   *)
     echo "[错误] 未知参数: $MODE"

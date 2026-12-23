@@ -11,6 +11,7 @@ import type {
   LibraryOverview,
   MediaAssetDto,
   OcrIndexStatusDto,
+  OcrModelStatusDto,
   PhotoKitAlbumDto,
   PreferenceModelStatsDto,
   ScanProgress,
@@ -436,6 +437,26 @@ export async function invokeManageSemanticText(
     };
   }
   return tauriInvoke<TextModelStatusDto>("manage_semantic_text", {
+    action,
+    directory: directory ?? null
+  });
+}
+
+export async function fetchOcrModelStatus(): Promise<OcrModelStatusDto> {
+  if (!isTauriRuntime()) {
+    return { required: false, installed: true, releaseUrl: "" };
+  }
+  return tauriInvoke("ocr_model_status");
+}
+
+export async function invokeManageOcrModel(
+  action: "download" | "import" | "remove",
+  directory?: string
+): Promise<OcrModelStatusDto> {
+  if (!isTauriRuntime()) {
+    return { required: false, installed: true, releaseUrl: "" };
+  }
+  return tauriInvoke("manage_ocr_model", {
     action,
     directory: directory ?? null
   });

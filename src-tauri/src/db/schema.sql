@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS cleanup_logs (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     asset_id        INTEGER,
     external_id     TEXT NOT NULL,
+    filename        TEXT,
     source_type     TEXT NOT NULL,
     file_size       INTEGER NOT NULL,
     is_cloud_only   INTEGER DEFAULT 0,

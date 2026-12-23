@@ -916,7 +916,7 @@ onBeforeUnmount(() => {
             class="cursor-pointer rounded-[11px] border border-[rgba(169,81,64,0.35)] bg-[#FDF3F0] px-3 py-2 text-[12px] font-bold text-[var(--accent-red)] transition hover:bg-[#FAE6E0]"
             @click="handleTrashAsset(selectedNode.asset)"
           >
-            移入废纸篓
+            移入{{ settingsStore.trashName }}
           </button>
         </div>
 
@@ -926,7 +926,7 @@ onBeforeUnmount(() => {
           class="cursor-pointer rounded-[10px] border border-[var(--card-border)] bg-[#FAF6EC] px-3 py-1.5 text-[11.5px] font-semibold text-[var(--ink-primary)] transition hover:bg-[#F1EADB]"
           @click="library.revealAssetInFinder(selectedNode.asset)"
         >
-          在访达中显示原文件
+          在{{ settingsStore.fileManagerName }}中显示原文件
         </button>
 
         <div v-if="selectedPhotoNeighbors.length > 0" class="flex flex-col gap-2 pt-1">

@@ -311,7 +311,7 @@ onBeforeUnmount(() => {
     >
       <div class="text-[30px]">🐾</div>
       <div class="text-[14.5px] font-bold text-[var(--ink-primary)]">当前没有检测到可疑废片</div>
-      <div class="text-[12px]">开启偏好设置中的「Vision 智能美学与废片分析」可发现更多过期截图与二维码</div>
+      <div class="text-[12px]">开启偏好设置中的「智能分析照片」可发现更多过期截图与二维码</div>
     </div>
 
     <template v-else>

@@ -8,8 +8,9 @@ use crate::{
     state::AppState,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "macos")]
+use std::ffi::{CStr, CString};
 use std::{
-    ffi::{CStr, CString},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -49,6 +50,7 @@ fn notify(label: &str, fraction: f64) {
         }
     }
 }
+#[cfg(target_os = "macos")]
 extern "C" fn progress(id: u64, fraction: f64) -> bool {
     let Ok(job) = JOB.lock() else { return false };
     let Some((current, app)) = job.as_ref() else {
@@ -342,6 +344,7 @@ fn status(s: &AppState, id: Option<i64>) -> Result<Status, String> {
     })
 }
 
+#[cfg(target_os = "macos")]
 extern "C" {
     fn kuro_original(
         src: *const i8,
@@ -354,6 +357,8 @@ extern "C" {
     ) -> i32;
     fn kuro_save_copy(path: *const i8, out: *mut i8, len: usize) -> bool;
 }
+
+#[cfg(target_os = "macos")]
 fn load(a: &Asset, dest: &Path, r: &Request, raw: bool) -> Result<(), String> {
     a.verify()?;
     let src = CString::new(a.path.as_bytes()).map_err(err)?;
@@ -380,6 +385,37 @@ fn load(a: &Asset, dest: &Path, r: &Request, raw: bool) -> Result<(), String> {
         -5 => Err("无法完整解码或超过 6400 万像素限制".into()),
         _ => Err("无法读取原图，请检查网络、文件及相册权限".into()),
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn load(a: &Asset, dest: &Path, r: &Request, raw: bool) -> Result<(), String> {
+    a.verify()?;
+    if a.source != "local" {
+        return Err("当前平台仅支持本地文件夹图片".into());
+    }
+    let src_path = Path::new(&a.path);
+    if crate::platform::is_cloud_placeholder(src_path) && (!r.network || thumb::offline()) {
+        return Err("该文件位于云端按需目录，请允许联网加载原图".into());
+    }
+    check()?;
+    if raw {
+        fs::copy(src_path, dest).map_err(|_| "写入失败，请检查剩余空间".to_string())?;
+        check()?;
+        return Ok(());
+    }
+    let img = crate::platform::exif_util::open_image_oriented_checked(src_path, 64_000_000)
+        .map_err(|e| {
+            if e.contains("过高") {
+                "无法完整解码或超过 6400 万像素限制".to_string()
+            } else {
+                "无法完整解码原图，请检查文件格式".to_string()
+            }
+        })?;
+    check()?;
+    img.save_with_format(dest, image::ImageFormat::Png)
+        .map_err(|_| "写入失败，请检查剩余空间".to_string())?;
+    check()?;
+    Ok(())
 }
 fn original(s: &AppState, a: &Asset, r: &Request) -> Result<PathBuf, String> {
     a.verify()?;

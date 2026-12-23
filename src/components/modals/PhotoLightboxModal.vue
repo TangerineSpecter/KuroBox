@@ -9,6 +9,7 @@ import AssetPreview from "@/components/gallery/AssetPreview.vue";
 import ThumbImage from "@/components/gallery/ThumbImage.vue";
 import { useLibraryStore } from "@/stores/library";
 import { useLightboxStore } from "@/stores/lightbox";
+import { useSettingsStore } from "@/stores/settings";
 import {
   formatBytes,
   formatDateTime,
@@ -18,6 +19,7 @@ import {
 } from "@/utils/format";
 
 const library = useLibraryStore();
+const settingsStore = useSettingsStore();
 const lightbox = useLightboxStore();
 
 const cleanup = useCleanupStore();
@@ -304,7 +306,7 @@ onBeforeUnmount(() => {
       <!-- 顶部操作栏 -->
       <header
         data-tauri-drag-region
-        :class="{ 'pl-[84px]!': nativeWindow }"
+        :class="{ 'pl-[84px]!': nativeWindow && !settingsStore.isWindows }"
         :inert="cleanup.savingReview"
         class="flex shrink-0 items-center justify-between gap-3 border-b border-white/10 bg-black/25 px-5 py-3"
       >
@@ -372,7 +374,7 @@ onBeforeUnmount(() => {
             "
             @click="lightbox.toggleCurrentSelect"
           >
-            {{ lightbox.isCurrentSelected ? "待移废纸篓（点击改保留）" : "保留中（点击标待删）" }}
+            {{ lightbox.isCurrentSelected ? `待移${settingsStore.trashName}（点击改保留）` : "保留中（点击标待删）" }}
           </button>
 
           <button
@@ -381,7 +383,7 @@ onBeforeUnmount(() => {
             class="shrink-0 whitespace-nowrap cursor-pointer rounded-full border border-white/18 bg-white/10 px-3 py-1 text-[12px] font-semibold text-[#D6E6F2] transition hover:bg-white/20"
             @click="library.revealAssetInFinder(lightbox.currentEntry.asset)"
           >
-            在访达中显示
+            在{{ settingsStore.fileManagerName }}中显示
           </button>
 
           <button
@@ -601,14 +603,14 @@ onBeforeUnmount(() => {
               保留并标为已整理 {{ cleanup.keptIds.size }} 项 · {{ selectedLabel }} {{ cleanup.selectedIds.size }} 项 ·
               跳过 {{ total - decidedCount }} 项
               <div v-if="cleanup.selectedIds.size" class="mt-1 text-xs text-[#CFC7B5]">
-                移入废纸篓预计释放本地 {{ formatBytes(cleanup.selectedLocalBytes) }}
+                移入{{ settingsStore.trashName }}预计释放本地 {{ formatBytes(cleanup.selectedLocalBytes) }}
                 <template v-if="cleanup.selectedCloudBytes"> · iCloud {{ formatBytes(cleanup.selectedCloudBytes) }}</template>
               </div>
             </div>
             <button @click="confirming = false">返回查看</button>
             <button v-if="live && cleanup.selectedIds.size" @click="cleanup.saveReview(true)">确认转静态瘦身</button>
             <button class="submit" :class="{ danger: cleanup.selectedIds.size }" @click="cleanup.saveReview()">
-              {{ cleanup.savingReview ? "正在保存…" : cleanup.selectedIds.size ? "确认移入废纸篓" : "确认保留" }}
+              {{ cleanup.savingReview ? "正在保存…" : cleanup.selectedIds.size ? `确认移入${settingsStore.trashName}` : "确认保留" }}
             </button>
           </template>
           <template v-else>

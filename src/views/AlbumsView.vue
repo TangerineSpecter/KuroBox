@@ -90,7 +90,7 @@ function openPhotoKitAlbum(alb: PhotoKitAlbumDto) {
         </div>
       </button>
 
-      <button type="button" class="album-tile" @click="openAlbum('livephotos')">
+      <button v-if="settingsStore.supportsLivePhotoSlim" type="button" class="album-tile" @click="openAlbum('livephotos')">
         <AlbumCover
           category="livephotos"
           :count="library.overview.livePhotosCount"
@@ -150,9 +150,11 @@ function openPhotoKitAlbum(alb: PhotoKitAlbumDto) {
     <section class="rounded-[18px] border border-[var(--card-border)] bg-[var(--card-light)] p-4">
       <div class="mb-3 flex items-center justify-between">
         <div>
-          <h3 class="text-[15px] font-extrabold text-[var(--ink-primary)]">已挂载本地目录与系统图库</h3>
+          <h3 class="text-[15px] font-extrabold text-[var(--ink-primary)]">
+            {{ settingsStore.supportsSystemPhotos ? "已挂载本地目录与系统图库" : "已添加本地照片目录" }}
+          </h3>
           <p class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
-            点击任意卡片可直接浏览该目录内的真实照片；遵循 macOS 细粒度授权规范
+            {{ settingsStore.supportsSystemPhotos ? "点击任意卡片可直接浏览该目录内的真实照片；遵循 macOS 细粒度授权规范" : "点击任意卡片可直接浏览该目录内的真实照片，支持随时增量扫描或移除" }}
           </p>
         </div>
         <button
@@ -168,7 +170,7 @@ function openPhotoKitAlbum(alb: PhotoKitAlbumDto) {
         v-if="library.scanSources.length === 0"
         class="rounded-[14px] border border-dashed border-[var(--card-border)] bg-[#FAF6EC] py-6 text-center text-[12.5px] text-[var(--ink-muted)]"
       >
-        尚未导入本地文件夹或连接系统相册，点击右上角「+ 添加照片源」即可开始扫描
+        {{ settingsStore.supportsSystemPhotos ? "尚未导入本地文件夹或连接系统相册，点击右上角「+ 添加照片源」即可开始扫描" : "尚未添加本地照片目录，点击右上角「+ 添加照片源」即可开始扫描" }}
       </div>
 
       <div v-else class="grid grid-cols-2 gap-2.5">
@@ -214,9 +216,9 @@ function openPhotoKitAlbum(alb: PhotoKitAlbumDto) {
       </div>
     </section>
 
-    <!-- 已授权系统相册子集 -->
+    <!-- 已授权系统相册子集（仅 macOS） -->
     <section
-      v-if="library.photoKitAlbums.length > 0"
+      v-if="settingsStore.supportsSystemPhotos && library.photoKitAlbums.length > 0"
       class="rounded-[18px] border border-[var(--card-border)] bg-[var(--card-light)] p-4"
     >
       <div class="mb-3 flex items-center justify-between">

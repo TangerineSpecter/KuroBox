@@ -2,10 +2,11 @@
 //! Paths are derived from AppState, never supplied by the webview.
 use crate::state::{AppState, THUMB_CACHE_MARKER_FILE};
 use serde::Serialize;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -15,6 +16,7 @@ use tauri::{AppHandle, State};
 pub(crate) enum Kind {
     Classifier,
     TextSearch,
+    Ocr,
     Paint,
     Database,
     Index,
@@ -31,6 +33,7 @@ impl Kind {
         match self {
             Classifier => "照片分类模型",
             TextSearch => "自然语言搜图模型",
+            Ocr => "图内文字识别模型",
             Paint => "漫画上色模型",
             Database => "扫描记录与设置",
             Index => "照片搜索",
@@ -85,10 +88,14 @@ struct Inventory {
 fn hex(v: &str) -> bool {
     v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit())
 }
+fn rel_posix(rel: &Path) -> String {
+    rel.to_string_lossy().replace('\\', "/")
+}
 fn classify(base: Kind, rel: &Path) -> (Kind, Option<i64>) {
-    let name = rel.to_str().unwrap_or("");
+    let posix = rel_posix(rel);
+    let name = posix.as_str();
     let first = name.split('/').next().unwrap_or("");
-    if matches!(base, Database | Classifier | Paint | Studio)
+    if matches!(base, Database | Classifier | Ocr | Paint | Studio)
         && first.starts_with(".kuro-work-")
         && first.len() == 17
         && first[11..].bytes().all(|c| c.is_ascii_alphanumeric())
@@ -132,16 +139,27 @@ fn classify(base: Kind, rel: &Path) -> (Kind, Option<i64>) {
             | "LICENSE"
             | "SigLIPImage.mlpackage/Manifest.json"
             | "SigLIPImage.mlpackage/Data/com.apple.CoreML/model.mlmodel"
-            | "SigLIPImage.mlpackage/Data/com.apple.CoreML/weights/weight.bin" => Classifier,
+            | "SigLIPImage.mlpackage/Data/com.apple.CoreML/weights/weight.bin"
+            | "siglip2-vision.onnx"
+            | "siglip2-vision.onnx.data" => Classifier,
             "vocab_zh_en.json"
             | "SigLIPText.mlpackage/Manifest.json"
             | "SigLIPText.mlpackage/Data/com.apple.CoreML/model.mlmodel"
-            | "SigLIPText.mlpackage/Data/com.apple.CoreML/weights/weight.bin" => TextSearch,
+            | "SigLIPText.mlpackage/Data/com.apple.CoreML/weights/weight.bin"
+            | "siglip2-text-zh-en.onnx"
+            | "siglip2-text-zh-en.onnx.data" => TextSearch,
             "SigLIPImage.mlpackage/Manifest.part"
             | "SigLIPImage.mlpackage/Data/com.apple.CoreML/model.part"
             | "SigLIPImage.mlpackage/Data/com.apple.CoreML/weights/weight.part" => Temp,
             _ => Unknown,
         },
+        Ocr if matches!(
+            name,
+            "ch_PP-OCRv4_det_infer.onnx" | "ch_PP-OCRv4_rec_infer.onnx" | "ppocr_keys_v1.txt"
+        ) =>
+        {
+            Ocr
+        }
         Paint
             if matches!(
                 name,
@@ -171,8 +189,44 @@ fn warn(list: &mut Vec<String>, path: &Path, err: impl std::fmt::Display) {
         list.push(format!("{} · {err}", path.display()))
     }
 }
-fn identity(m: &fs::Metadata) -> (u64, u64) {
+#[cfg(unix)]
+fn identity(m: &fs::Metadata, _path: &Path) -> (u64, u64) {
     (m.dev(), m.ino())
+}
+#[cfg(windows)]
+fn identity(m: &fs::Metadata, path: &Path) -> (u64, u64) {
+    use std::hash::{Hash, Hasher};
+    use std::os::windows::fs::MetadataExt;
+    let mut path_hash = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut path_hash);
+    let mut ver_hash = std::collections::hash_map::DefaultHasher::new();
+    m.file_size().hash(&mut ver_hash);
+    m.creation_time().hash(&mut ver_hash);
+    m.last_write_time().hash(&mut ver_hash);
+    (path_hash.finish(), ver_hash.finish())
+}
+#[cfg(not(any(unix, windows)))]
+fn identity(m: &fs::Metadata, path: &Path) -> (u64, u64) {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut hasher);
+    (hasher.finish(), m.len())
+}
+#[cfg(unix)]
+fn file_bytes(m: &fs::Metadata) -> u64 {
+    m.blocks() * 512
+}
+#[cfg(not(unix))]
+fn file_bytes(m: &fs::Metadata) -> u64 {
+    m.len()
+}
+#[cfg(unix)]
+fn device_id(m: &fs::Metadata) -> u64 {
+    m.dev()
+}
+#[cfg(not(unix))]
+fn device_id(_m: &fs::Metadata) -> u64 {
+    0
 }
 pub(crate) fn safe_root(p: &Path) -> bool {
     p.is_absolute()
@@ -191,6 +245,7 @@ impl Inventory {
         for (path, k) in [
             (data.to_owned(), Database),
             (s.model_dir.clone(), Classifier),
+            (s.model_dir.with_file_name("ppocr"), Ocr),
             (s.model_dir.with_file_name("colorunet"), Paint),
             (s.thumb_cache_dir.clone(), Thumb),
             (s.thumb_cache_dir.with_file_name("studio-v1"), Studio),
@@ -198,6 +253,7 @@ impl Inventory {
             inv.root(&path, k);
         }
         if web {
+            #[cfg(target_os = "macos")]
             if let Some(home) = dirs::home_dir() {
                 for id in ["com.kurobox.photocleaner", "kurobox"] {
                     for sub in [
@@ -214,6 +270,10 @@ impl Inventory {
                     inv.root(&old, Unknown)
                 }
             }
+            #[cfg(target_os = "windows")]
+            {
+                inv.root(&data.join("EBWebView"), Web);
+            }
         }
         inv
     }
@@ -223,7 +283,7 @@ impl Inventory {
             return;
         }
         match fs::symlink_metadata(p) {
-            Ok(m) if m.is_dir() => self.walk(p, p, k, m.dev(), 0),
+            Ok(m) if m.is_dir() => self.walk(p, p, k, device_id(&m), 0),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
             _ => warn(&mut self.warnings, p, "目录不可读"),
         }
@@ -251,7 +311,15 @@ impl Inventory {
             if k == Database
                 && matches!(
                     p.file_name().and_then(|v| v.to_str()),
-                    Some("siglip2" | "colorunet" | ".cleanup-pending" | "cache")
+                    Some(
+                        "siglip2"
+                            | "colorunet"
+                            | "ppocr"
+                            | ".cleanup-pending"
+                            | "cache"
+                            | "EBWebView"
+                            | ".instance.lock"
+                    )
                 )
             {
                 continue;
@@ -263,40 +331,40 @@ impl Inventory {
                     continue;
                 }
             };
-            if m.dev() != dev || m.is_symlink() {
+            if device_id(&m) != dev || m.is_symlink() {
                 warn(&mut self.warnings, &p, "已跳过链接或挂载点");
                 continue;
             }
             let rel = p.strip_prefix(root).unwrap();
+            let rel_str = rel_posix(rel);
             let (kind, asset) = classify(k, rel);
             if m.is_dir() {
                 self.walk(root, &p, k, dev, depth + 1);
                 if kind == Temp
                     || matches!(
-                        rel.to_str(),
-                        Some(
-                            "SigLIPImage.mlpackage"
-                                | "SigLIPImage.mlpackage/Data"
-                                | "SigLIPImage.mlpackage/Data/com.apple.CoreML"
-                                | "SigLIPImage.mlpackage/Data/com.apple.CoreML/weights"
-                                | "SigLIPText.mlpackage"
-                                | "SigLIPText.mlpackage/Data"
-                                | "SigLIPText.mlpackage/Data/com.apple.CoreML"
-                                | "SigLIPText.mlpackage/Data/com.apple.CoreML/weights"
-                                | "hd"
-                        )
+                        rel_str.as_str(),
+                        "SigLIPImage.mlpackage"
+                            | "SigLIPImage.mlpackage/Data"
+                            | "SigLIPImage.mlpackage/Data/com.apple.CoreML"
+                            | "SigLIPImage.mlpackage/Data/com.apple.CoreML/weights"
+                            | "SigLIPText.mlpackage"
+                            | "SigLIPText.mlpackage/Data"
+                            | "SigLIPText.mlpackage/Data/com.apple.CoreML"
+                            | "SigLIPText.mlpackage/Data/com.apple.CoreML/weights"
+                            | "hd"
                     ) && matches!(k, Classifier | TextSearch | Thumb)
                 {
                     self.dirs.push(p)
                 }
             } else if m.is_file() {
                 let modified = m.modified().unwrap_or(SystemTime::now());
+                let id = identity(&m, &p);
                 self.files.push(Entry {
                     path: p,
                     root: root.to_owned(),
                     kind,
-                    id: identity(&m),
-                    bytes: m.blocks() * 512,
+                    id,
+                    bytes: file_bytes(&m),
                     modified,
                     used: m.accessed().unwrap_or(modified).max(modified),
                     asset,
@@ -327,7 +395,7 @@ impl Inventory {
             }
             match f.kind {
                 Classifier => r.classifier += f.bytes,
-                TextSearch => r.text_search += f.bytes,
+                TextSearch | Ocr => r.text_search += f.bytes,
                 Paint => r.paint += f.bytes,
                 _ => (),
             }
@@ -353,7 +421,7 @@ impl Inventory {
             match check {
                 Ok(m)
                     if m.is_file()
-                        && identity(&m) == f.id
+                        && identity(&m, p) == f.id
                         && m.modified().ok() == Some(f.modified)
                         && safe_root(p) =>
                 {
@@ -410,15 +478,14 @@ pub(crate) fn work(dir: &Path) -> Result<tempfile::TempDir, String> {
 // Stage a complete sibling on the same filesystem. Only a vetted old package may
 // end up inside the temporary directory that TempDir removes on return.
 pub(crate) fn publish_package(next: &Path, current: &Path, allowed: &[&str]) -> Result<(), String> {
-    use std::ffi::{c_char, CString};
-    use std::os::unix::ffi::OsStrExt;
     fn check(dir: &Path, root: &Path, allowed: &[&str]) -> Result<(), String> {
-        let dev = fs::symlink_metadata(root).map_err(err)?.dev();
+        let dev = device_id(&fs::symlink_metadata(root).map_err(err)?);
         for child in fs::read_dir(dir).map_err(err)? {
             let path = child.map_err(err)?.path();
             let rel = path.strip_prefix(root).map_err(err)?;
+            let rel_str = rel_posix(rel);
             let metadata = fs::symlink_metadata(&path).map_err(err)?;
-            if metadata.dev() == dev
+            if device_id(&metadata) == dev
                 && metadata.is_dir()
                 && allowed
                     .iter()
@@ -426,8 +493,8 @@ pub(crate) fn publish_package(next: &Path, current: &Path, allowed: &[&str]) -> 
             {
                 check(&path, root, allowed)?;
             } else if !metadata.is_file()
-                || metadata.dev() != dev
-                || !allowed.iter().any(|file| Path::new(file) == rel)
+                || device_id(&metadata) != dev
+                || !allowed.iter().any(|file| *file == rel_str)
             {
                 return Err(format!(
                     "模型目录内有其他文件，已保留原版本 · {}",
@@ -444,18 +511,34 @@ pub(crate) fn publish_package(next: &Path, current: &Path, allowed: &[&str]) -> 
         return fs::rename(next, current).map_err(err);
     }
     check(current, current, allowed)?;
-    let src = CString::new(next.as_os_str().as_bytes()).map_err(err)?;
-    let dst = CString::new(current.as_os_str().as_bytes()).map_err(err)?;
-    extern "C" {
-        fn renamex_np(src: *const c_char, dst: *const c_char, flags: u32) -> i32;
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::{c_char, CString};
+        use std::os::unix::ffi::OsStrExt;
+        let src = CString::new(next.as_os_str().as_bytes()).map_err(err)?;
+        let dst = CString::new(current.as_os_str().as_bytes()).map_err(err)?;
+        extern "C" {
+            fn renamex_np(src: *const c_char, dst: *const c_char, flags: u32) -> i32;
+        }
+        const RENAME_SWAP: u32 = 2;
+        // macOS renamex_np exchanges both directory entries or changes neither.
+        if unsafe { renamex_np(src.as_ptr(), dst.as_ptr(), RENAME_SWAP) } != 0 {
+            return Err(format!(
+                "模型切换失败，原版本已保留 · {}",
+                std::io::Error::last_os_error()
+            ));
+        }
     }
-    const RENAME_SWAP: u32 = 2;
-    // macOS renamex_np exchanges both directory entries or changes neither.
-    if unsafe { renamex_np(src.as_ptr(), dst.as_ptr(), RENAME_SWAP) } != 0 {
-        return Err(format!(
-            "模型切换失败，原版本已保留 · {}",
-            std::io::Error::last_os_error()
-        ));
+    #[cfg(not(target_os = "macos"))]
+    {
+        let backup = next.with_file_name(".kuro-old-swap");
+        let _ = fs::remove_dir_all(&backup);
+        fs::rename(current, &backup).map_err(|e| format!("模型切换失败，原版本已保留 · {e}"))?;
+        if let Err(e) = fs::rename(next, current) {
+            let _ = fs::rename(&backup, current);
+            return Err(format!("模型切换失败，原版本已保留 · {e}"));
+        }
+        let _ = fs::rename(&backup, next);
     }
     Ok(())
 }
@@ -659,6 +742,11 @@ fn wipe(s: &AppState) -> Result<(), String> {
     mark_pending(s)?;
     let marker = pending(s);
     crate::engine::semantic::text::unload_cached_encoder();
+    #[cfg(target_os = "windows")]
+    {
+        crate::platform::windows::vision::unload_cached();
+        crate::platform::windows::ocr::unload_cached();
+    }
     super::studio::release_model()?;
     s.db.detach()?;
     let inv = Inventory::scan(s, false);
@@ -674,6 +762,7 @@ fn wipe(s: &AppState) -> Result<(), String> {
         s.thumb_cache_dir.clone(),
         s.thumb_cache_dir.with_file_name("studio-v1"),
         s.model_dir.clone(),
+        s.model_dir.with_file_name("ppocr"),
         s.model_dir.with_file_name("colorunet"),
     ] {
         if safe_root(&dir) {
@@ -687,7 +776,7 @@ fn wipe(s: &AppState) -> Result<(), String> {
 #[tauri::command]
 pub async fn clean_storage(
     app: AppHandle,
-    window: tauri::WebviewWindow,
+    #[allow(unused_variables)] window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     action: String,
 ) -> Result<Report, String> {
@@ -781,9 +870,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let d = tmp.path();
         let s = fixture(d);
-        let lock = fs::File::open(d.join("data")).unwrap();
-        lock.try_lock().unwrap();
-        assert!(fs::File::open(d.join("data")).unwrap().try_lock().is_err());
+        #[cfg(unix)]
+        {
+            let lock = fs::File::open(d.join("data")).unwrap();
+            lock.try_lock().unwrap();
+            assert!(fs::File::open(d.join("data")).unwrap().try_lock().is_err());
+        }
         let models = [
             d.join("data/colorunet/null-tokens.bin"),
             s.model_dir.join("SigLIPImage.mlpackage/Manifest.json"),
@@ -809,10 +901,10 @@ mod tests {
         let inv = Inventory::scan(&s, false);
         let r = inv.report();
         assert!(r.warnings.is_empty(), "{:?}", r.warnings);
-        let block = fs::metadata(&models[1]).unwrap().blocks() * 512;
+        let block = file_bytes(&fs::metadata(&models[1]).unwrap());
         assert_eq!(r.classifier, block);
         assert_eq!(r.text_search, 2 * block);
-        assert_eq!(r.cache, 3 * fs::metadata(&pic).unwrap().blocks() * 512);
+        assert_eq!(r.cache, 3 * file_bytes(&fs::metadata(&pic).unwrap()));
         assert!(inv.remove(|f| f.kind.cache(), false).is_empty());
         assert_eq!(Inventory::scan(&s, false).report().cache, 0);
         assert!(
@@ -857,12 +949,15 @@ mod tests {
         put(&s.thumb_cache_path(1));
         assert!(!inv.remove(|f| f.kind.cache(), false).is_empty());
         assert!(s.thumb_cache_path(1).exists());
-        std::os::unix::fs::symlink(outside.parent().unwrap(), s.thumb_cache_dir.join("hd"))
-            .unwrap();
-        let inv = Inventory::scan(&s, false);
-        assert!(!inv.warnings.is_empty());
-        inv.remove(|f| f.kind.cache(), false);
-        assert!(outside.exists());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.parent().unwrap(), s.thumb_cache_dir.join("hd"))
+                .unwrap();
+            let inv = Inventory::scan(&s, false);
+            assert!(!inv.warnings.is_empty());
+            inv.remove(|f| f.kind.cache(), false);
+            assert!(outside.exists());
+        }
     }
     #[test]
     fn reset_rolls_back_and_wipe_resumes() {

@@ -19,11 +19,11 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, State};
 
-const DIM: usize = 768;
+pub(crate) const DIM: usize = 768;
 const MODEL: &str = "29d54f0126e84c6dd21cd20126fdd0e5e6c226dc";
 const ENABLED: &str = "siglip_enabled";
 const MATRIX: &[u8] = include_bytes!("../../../resources/siglip-prompts.bin");
-static PROMPTS: LazyLock<Vec<(&str, Vec<f32>)>> = LazyLock::new(|| {
+pub(crate) static PROMPTS: LazyLock<Vec<(&str, Vec<f32>)>> = LazyLock::new(|| {
     let mut data = MATRIX;
     let mut prompts = Vec::new();
     while !data.is_empty() {
@@ -253,6 +253,8 @@ pub async fn manage_semantic(
         "enable" => analyze(&worker, Some(&handle), true),
         "disable" => worker.db.set_setting(ENABLED, "0"),
         "remove" => {
+            #[cfg(target_os = "windows")]
+            crate::platform::windows::vision::unload_cached();
             worker.db.set_setting(ENABLED, "0")?;
             worker
                 .db

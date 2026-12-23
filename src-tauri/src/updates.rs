@@ -37,10 +37,18 @@ pub async fn check_update(app: AppHandle) -> Result<Option<Release>, String> {
 }
 
 fn valid_asset(version: &str, url: &str) -> bool {
-    url == format!(
-        "https://github.com/TangerineSpecter/KuroBox/releases/download/v{version}/KuroBox-{}.app.tar.gz",
-        std::env::consts::ARCH
-    )
+    let expected = if cfg!(target_os = "windows") {
+        format!(
+            "https://github.com/TangerineSpecter/KuroBox/releases/download/v{version}/KuroBox-{}-setup.exe",
+            std::env::consts::ARCH
+        )
+    } else {
+        format!(
+            "https://github.com/TangerineSpecter/KuroBox/releases/download/v{version}/KuroBox-{}.app.tar.gz",
+            std::env::consts::ARCH
+        )
+    };
+    url == expected
 }
 
 #[tauri::command]
@@ -99,9 +107,15 @@ mod tests {
 
     #[test]
     fn asset_is_pinned_to_release_and_native_arch() {
+        let suffix = if cfg!(target_os = "windows") {
+            "-setup.exe"
+        } else {
+            ".app.tar.gz"
+        };
         let url = format!(
-            "https://github.com/TangerineSpecter/KuroBox/releases/download/v1.2.0/KuroBox-{}.app.tar.gz",
-            std::env::consts::ARCH
+            "https://github.com/TangerineSpecter/KuroBox/releases/download/v1.2.0/KuroBox-{}{}",
+            std::env::consts::ARCH,
+            suffix
         );
         assert!(valid_asset("1.2.0", &url));
         assert!(!valid_asset("1.2.1", &url));

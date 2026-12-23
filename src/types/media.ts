@@ -393,6 +393,11 @@ export interface SystemCapabilities {
   thumbCacheDir: string;
   arch: string;
   os: string;
+  supportsSystemPhotos?: boolean;
+  supportsLivePhotoSlim?: boolean;
+  supportsCloudThumbnails?: boolean;
+  supportsDynamicIcon?: boolean;
+  aiBackend?: string;
 }
 
 export interface PreferenceModelStatsDto {
@@ -458,5 +463,11 @@ export interface TextModelStatusDto {
   imageIndexReady: boolean;
   imageIndexedCount: number;
   vocabSize: number;
+  releaseUrl: string;
+}
+
+export interface OcrModelStatusDto {
+  required: boolean;
+  installed: boolean;
   releaseUrl: string;
 }

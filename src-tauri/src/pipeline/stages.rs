@@ -261,19 +261,20 @@ pub fn run_all_stages(
             &missing,
             enhanced,
             600,
-            |a| {
-                a.source_type == "local"
-                    || !a.is_cloud_only
-                    || state.thumb_cache_path(a.id).is_file()
-            },
+            |a| !a.is_cloud_only || state.thumb_cache_path(a.id).is_file(),
         );
         let vision_total = need_vision.len();
         if vision_total > 0 {
+            let vision_label = if cfg!(target_os = "macos") {
+                "Stage 3 · Apple Silicon Vision 视觉分析"
+            } else {
+                "Stage 3 · 本地视觉分析"
+            };
             emit_stage(
                 app,
                 state,
                 3,
-                "Stage 3 · Apple Silicon Vision 视觉分析",
+                vision_label,
                 0,
                 vision_total,
             );
@@ -359,11 +360,16 @@ pub fn run_all_stages(
                 }
 
                 processed = (processed + chunk.len()).min(vision_total);
+                let vision_label = if cfg!(target_os = "macos") {
+                    "Stage 3 · Apple Silicon Vision 视觉分析"
+                } else {
+                    "Stage 3 · 本地视觉分析"
+                };
                 emit_stage(
                     app,
                     state,
                     3,
-                    "Stage 3 · Apple Silicon Vision 视觉分析",
+                    vision_label,
                     processed,
                     vision_total,
                 );
@@ -640,7 +646,7 @@ pub fn run_clustering_and_scoring_with_progress(
                             }
                             let cache_file = state.thumb_cache_path(id);
                             let bytes = std::fs::read(&cache_file).ok()?;
-                            let face = swift_bridge::analyze_faces(&bytes).ok()?;
+                            let face = crate::platform::analyze_faces(&bytes).ok()?;
                             Some((id, face))
                         })
                         .collect()
@@ -653,7 +659,7 @@ pub fn run_clustering_and_scoring_with_progress(
                         }
                         let cache_file = state.thumb_cache_path(id);
                         let bytes = std::fs::read(&cache_file).ok()?;
-                        let face = swift_bridge::analyze_faces(&bytes).ok()?;
+                        let face = crate::platform::analyze_faces(&bytes).ok()?;
                         Some((id, face))
                     })
                     .collect(),
@@ -738,7 +744,7 @@ fn run_vision_item<'a>(
     let is_screenshot = (asset.media_subtypes & SUBTYPE_SCREENSHOT) != 0;
     let small = (1..600).contains(&asset.width.max(asset.height));
     let is_screenshot_or_small = is_screenshot || small;
-    let vision = swift_bridge::analyze_image_vision(
+    let vision = crate::platform::analyze_image_vision(
         &bytes,
         is_screenshot_or_small,
         tags_only,
@@ -777,6 +783,7 @@ fn run_vision_item<'a>(
         None => (vision.is_utility, None, None),
     };
 
+    #[cfg(target_os = "macos")]
     if is_util && util_cat.as_deref() == Some("document") {
         let ctx = serde_json::json!({
             "filename": asset.filename,
@@ -861,7 +868,7 @@ fn score_single_row_with_vision(
         &row.media_type,
         &cache_file,
     )?;
-    let (aes, is_vis_util) = swift_bridge::score_image_aesthetics(&bytes).ok()?;
+    let (aes, is_vis_util) = crate::platform::score_image_aesthetics(&bytes).ok()?;
     let (blur, exposure) = image::load_from_memory(&bytes)
         .ok()
         .map(|img| compute_quality_metrics(&img))
@@ -900,7 +907,12 @@ pub fn run_batch_vision_scoring(
 ) -> Result<(usize, usize), String> {
     let candidates = state.db.load_images_for_vision_scoring(max_count)?;
     let total = candidates.len();
-    emit_stage(app, state, 3, "Apple Vision 美学评分中", 0, total);
+    let aesthetic_label = if cfg!(target_os = "macos") {
+        "Apple Vision 美学评分中"
+    } else {
+        "本地美学评分中"
+    };
+    emit_stage(app, state, 3, aesthetic_label, 0, total);
 
     let mut processed = 0usize;
     let mut updated_any = false;
@@ -929,7 +941,7 @@ pub fn run_batch_vision_scoring(
             app,
             state,
             3,
-            "Apple Vision 美学评分中",
+            aesthetic_label,
             processed.min(total),
             total,
         );

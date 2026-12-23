@@ -5,7 +5,7 @@ use image::{
 };
 use ort::{session::Session, value::Tensor};
 use sha2::{Digest, Sha256};
-use std::{fs, path::Path, process::Command, thread, time::Duration};
+use std::{fs, path::Path};
 
 const ARCHIVE_URL: &str = "https://github.com/TangerineSpecter/KuroBox/releases/download/colorunet-fp16-v1/ColorUNet-offline.zip";
 const ARCHIVE_SIZE: u64 = 112_737_615;
@@ -62,57 +62,24 @@ pub fn prepare(
         from.to_path_buf()
     } else {
         let archive = staging.path().join("download.zip");
-        let mut child = Command::new("/usr/bin/curl")
-            .args([
-                "-q",
-                "-fsSL",
-                "--proto",
-                "=https",
-                "--proto-redir",
-                "=https",
-                "--connect-timeout",
-                "20",
-                "--max-time",
-                "600",
-                "--max-filesize",
-                &ARCHIVE_SIZE.to_string(),
-                "-o",
-            ])
-            .arg(&archive)
-            .arg(ARCHIVE_URL)
-            .spawn()
-            .map_err(err)?;
-        loop {
-            let bytes = archive.metadata().map_or(0, |m| m.len());
-            if !progress(0.95 * bytes as f64 / ARCHIVE_SIZE as f64) {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("已取消".into());
+        crate::platform::net::download_file(ARCHIVE_URL, &archive, ARCHIVE_SIZE, |downloaded| {
+            progress(0.95 * (downloaded as f64 / ARCHIVE_SIZE.max(1) as f64).min(1.0))
+        })
+        .map_err(|e| {
+            if e == "已取消" {
+                e
+            } else {
+                "GitHub 下载失败，可从偏好设置导入离线模型".into()
             }
-            if let Some(status) = child.try_wait().map_err(err)? {
-                if !status.success() {
-                    return Err("GitHub 下载失败，可从偏好设置导入离线模型".into());
-                }
-                break;
-            }
-            thread::sleep(Duration::from_millis(200));
-        }
+        })?;
         if !valid(&archive, ARCHIVE_SHA) {
             return Err("上色模型压缩包校验失败，请重新下载".into());
         }
         if !progress(0.96) {
             return Err("已取消".into());
         }
-        let status = Command::new("/usr/bin/unzip")
-            .args(["-qq", "-n"])
-            .arg(&archive)
-            .arg("-d")
-            .arg(staging.path())
-            .status()
-            .map_err(err)?;
-        if !status.success() {
-            return Err("上色模型解压失败，请检查剩余磁盘空间".into());
-        }
+        crate::platform::net::extract_zip(&archive, staging.path())
+            .map_err(|_| "上色模型解压失败，请检查剩余磁盘空间".to_string())?;
         staging.path().join("ColorUNet")
     };
     let next = staging.path().join("model");
@@ -151,17 +118,24 @@ fn session(dir: &Path, i: usize) -> Result<Session, String> {
     if !valid(&p, FILES[i].2) {
         return Err("请先安装或修复上色模型".into());
     }
-    static ENV: std::sync::LazyLock<Result<ort::environment::Environment, String>> =
-        std::sync::LazyLock::new(|| ort::init().with_telemetry(false).build().map_err(err));
-    // ColorUNet 的动态池化不能交给 macOS 自动选择的 Core ML EP。
-    Session::builder(ENV.as_ref().map_err(Clone::clone)?)
-        .map_err(err)?
-        .with_auto_device(ort::session::builder::AutoDevicePolicy::PreferCPU)
-        .map_err(err)?
-        .with_intra_threads(4)
-        .map_err(err)?
-        .commit_from_file(p)
-        .map_err(err)
+    #[cfg(target_os = "windows")]
+    {
+        return crate::platform::windows::ort_util::build_session(&p, false);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        static ENV: std::sync::LazyLock<Result<ort::environment::Environment, String>> =
+            std::sync::LazyLock::new(|| ort::init().with_telemetry(false).build().map_err(err));
+        // ColorUNet 的动态池化不能交给 macOS 自动选择的 Core ML EP。
+        Session::builder(ENV.as_ref().map_err(Clone::clone)?)
+            .map_err(err)?
+            .with_auto_device(ort::session::builder::AutoDevicePolicy::PreferCPU)
+            .map_err(err)?
+            .with_intra_threads(4)
+            .map_err(err)?
+            .commit_from_file(p)
+            .map_err(err)
+    }
 }
 
 pub struct Model {

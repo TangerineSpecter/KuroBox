@@ -86,7 +86,7 @@ function openGalleryLightbox(item: MediaAssetDto) {
     <div v-if="items.length === 0" class="flex h-full flex-col items-center justify-center gap-2 text-[var(--ink-muted)]">
       <div class="text-[28px]">🐾</div>
       <div class="text-[14px] font-bold text-[var(--ink-primary)]">当前筛选条件下暂无媒体项</div>
-      <div class="text-[12px]">点击顶部「导入照片源」扫描本地文件夹或系统照片库</div>
+      <div class="text-[12px]">点击顶部「导入照片源」扫描本地照片文件夹</div>
     </div>
 
     <div

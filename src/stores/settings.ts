@@ -1,5 +1,5 @@
 import { defineStore } from "pinia";
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { isTauriRuntime, pickLocalDirectory, tauriInvoke } from "@/api/tauri";
 import {
   DEFAULT_APP_ICON,
@@ -62,6 +62,30 @@ const VALID_SETTINGS_TABS = new Set<SettingsTab>([
 export const useSettingsStore = defineStore("settings", () => {
   const settings = ref<AppSettings>({ ...DEFAULT_SETTINGS });
   const capabilities = ref<SystemCapabilities | null>(null);
+  const isWindows = computed(() => {
+    if (capabilities.value?.os) return capabilities.value.os === "windows";
+    return typeof navigator !== "undefined" && /Win/i.test(navigator.platform || navigator.userAgent);
+  });
+  const supportsSystemPhotos = computed(() => {
+    if (capabilities.value?.supportsSystemPhotos !== undefined) {
+      return capabilities.value.supportsSystemPhotos;
+    }
+    return !isWindows.value;
+  });
+  const supportsLivePhotoSlim = computed(() => {
+    if (capabilities.value?.supportsLivePhotoSlim !== undefined) {
+      return capabilities.value.supportsLivePhotoSlim;
+    }
+    return !isWindows.value;
+  });
+  const supportsCloudThumbnails = computed(() => {
+    if (capabilities.value?.supportsCloudThumbnails !== undefined) {
+      return capabilities.value.supportsCloudThumbnails;
+    }
+    return !isWindows.value;
+  });
+  const fileManagerName = computed(() => (isWindows.value ? "资源管理器" : "访达"));
+  const trashName = computed(() => (isWindows.value ? "回收站" : "废纸篓"));
   const settingsModalOpen = ref(false);
   const settingsActiveTab = ref<SettingsTab>("general");
   const settingsFocusTarget = ref<string | null>(null);
@@ -232,6 +256,12 @@ export const useSettingsStore = defineStore("settings", () => {
     settings,
     semantic, semanticBusy, semanticError, manageSemantic,
     capabilities,
+    isWindows,
+    supportsSystemPhotos,
+    supportsLivePhotoSlim,
+    supportsCloudThumbnails,
+    fileManagerName,
+    trashName,
     settingsModalOpen,
     settingsActiveTab,
     settingsFocusTarget,

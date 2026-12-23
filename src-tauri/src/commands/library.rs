@@ -4,10 +4,10 @@ use crate::db::repository::{
 };
 use crate::engine::preference::{self, PreferenceModelStatsDto};
 use crate::ffi::swift_bridge::{self, PhotoKitAlbumDto};
+use crate::platform;
 use crate::state::AppState;
 use rusqlite::params;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use tauri::State;
 
 #[tauri::command]
@@ -106,8 +106,8 @@ pub fn cleanup_assets(
         if entry.2 == "photokit" {
             photokit_batch.push(entry);
         } else {
-            // 本地文件使用 trash crate 移入 macOS 废纸篓
-            match trash::delete(&entry.1) {
+            // 本地文件移入系统废纸篓 / Windows 回收站
+            match platform::move_to_trash(Path::new(&entry.1)) {
                 Ok(_) => succeeded.push(entry),
                 Err(_) => failed_ids.push(entry.0),
             }
@@ -210,7 +210,7 @@ pub fn slim_live_photos(
             continue;
         };
         let mov_size = std::fs::metadata(&mov_path).map(|m| m.len() as i64).unwrap_or(0);
-        if trash::delete(&mov_path).is_ok() {
+        if platform::move_to_trash(&mov_path).is_ok() {
             let mov_str = mov_path.to_string_lossy().into_owned();
             let _ = state.db.mark_live_photo_slimmed(id, &mov_str, mov_size);
             slimmed += 1;
@@ -319,22 +319,7 @@ pub fn reset_preference_model(state: State<'_, AppState>) -> Result<(), String> 
 
 #[tauri::command]
 pub fn reveal_in_finder(path: String) -> Result<(), String> {
-    let p = Path::new(&path);
-    if !p.exists() {
-        return Err("文件不存在或已被移动".into());
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let status = Command::new("open")
-            .arg("-R")
-            .arg(&path)
-            .status()
-            .map_err(|e| format!("无法打开访达: {e}"))?;
-        if !status.success() {
-            return Err("访达高亮文件失败".into());
-        }
-    }
-    Ok(())
+    platform::reveal_in_file_manager(&path)
 }
 
 #[tauri::command]

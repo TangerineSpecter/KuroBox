@@ -3,6 +3,8 @@ import { computed, ref } from "vue";
 import ThumbImage from "@/components/gallery/ThumbImage.vue";
 import { useLibraryStore } from "@/stores/library";
 import { useLightboxStore } from "@/stores/lightbox";
+import { useSettingsStore } from "@/stores/settings";
+const settingsStore = useSettingsStore();
 import type { AssetGroupDto, MediaAssetDto } from "@/types/media";
 import { formatBytes, formatResolution, groupTypeLabel, toHdThumbUrl } from "@/utils/format";
 
@@ -147,7 +149,7 @@ function openMemberLightbox(index: number) {
                 : 'bg-[#FCF9F2]/90 text-[var(--ink-primary)]'
             "
           >
-            {{ selectedIds.has(member.asset.id) ? "待移废纸篓" : "保留" }}
+            {{ selectedIds.has(member.asset.id) ? `待移${settingsStore.trashName}` : "保留" }}
           </span>
 
           <button
@@ -185,7 +187,7 @@ function openMemberLightbox(index: number) {
               class="shrink-0 cursor-pointer font-semibold text-[var(--accent-blue)] hover:underline"
               @click.stop="library.revealAssetInFinder(member.asset)"
             >
-              访达定位
+              {{ settingsStore.fileManagerName }}定位
             </button>
           </div>
 

@@ -1,11 +1,12 @@
-export const DEFAULT_SEARCH_SHORTCUT = "Meta+K";
-export const SEARCH_SHORTCUT_PRESETS = [
-  "Meta+K",
-  "Meta+F",
-  "Meta+Shift+K",
-  "Alt+K",
-  "Meta+/"
-] as const;
+export function isWindowsPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Win/i.test(navigator.platform || navigator.userAgent);
+}
+
+export const DEFAULT_SEARCH_SHORTCUT = isWindowsPlatform() ? "Ctrl+K" : "Meta+K";
+export const SEARCH_SHORTCUT_PRESETS = isWindowsPlatform()
+  ? (["Ctrl+K", "Ctrl+F", "Ctrl+Shift+K", "Alt+K", "Ctrl+/"] as const)
+  : (["Meta+K", "Meta+F", "Meta+Shift+K", "Alt+K", "Meta+/"] as const);
 
 const CODE_TO_KEY: Record<string, string> = {
   Space: "Space",
@@ -21,18 +22,30 @@ const CODE_TO_KEY: Record<string, string> = {
   Period: "."
 };
 
-const RESERVED_SYSTEM_SHORTCUTS = new Set([
-  "Meta+Q",
-  "Meta+W",
-  "Meta+H",
-  "Meta+M",
-  "Meta+C",
-  "Meta+V",
-  "Meta+X",
-  "Meta+A",
-  "Meta+Z",
-  "Meta+Tab"
-]);
+const RESERVED_SYSTEM_SHORTCUTS = isWindowsPlatform()
+  ? new Set([
+      "Ctrl+C",
+      "Ctrl+V",
+      "Ctrl+X",
+      "Ctrl+A",
+      "Ctrl+Z",
+      "Ctrl+W",
+      "Ctrl+Q",
+      "Alt+F4",
+      "Alt+Tab"
+    ])
+  : new Set([
+      "Meta+Q",
+      "Meta+W",
+      "Meta+H",
+      "Meta+M",
+      "Meta+C",
+      "Meta+V",
+      "Meta+X",
+      "Meta+A",
+      "Meta+Z",
+      "Meta+Tab"
+    ]);
 
 function isFunctionKey(key: string): boolean {
   const match = /^F([1-9]|1[0-2])$/.exec(key);
@@ -134,12 +147,21 @@ export function normalizeSearchShortcut(raw?: string | null): string {
   return parsed ? serializeShortcut(parsed) : DEFAULT_SEARCH_SHORTCUT;
 }
 
-/** 渲染为 macOS 视觉惯例文案（如 `⇧⌘K`、`⌥K`、`⌘/`），禁用时返回空串。 */
+/** 渲染为当前平台视觉惯例文案（macOS 如 `⇧⌘K`，Windows 如 `Ctrl+Shift+K`），禁用时返回空串。 */
 export function formatShortcutForDisplay(shortcut: string): string {
   const trimmed = (shortcut ?? "").trim();
   if (!trimmed) return "";
   const parsed = parseShortcut(trimmed);
   if (!parsed) return "";
+  if (isWindowsPlatform()) {
+    const parts: string[] = [];
+    if (parsed.ctrl) parts.push("Ctrl");
+    if (parsed.alt) parts.push("Alt");
+    if (parsed.shift) parts.push("Shift");
+    if (parsed.meta) parts.push("Win");
+    parts.push(parsed.key);
+    return parts.join("+");
+  }
   let prefix = "";
   if (parsed.ctrl) prefix += "⌃";
   if (parsed.alt) prefix += "⌥";
@@ -189,7 +211,9 @@ export function captureShortcutFromEvent(e: KeyboardEvent): {
   if (!isFunctionKey(key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
     return {
       shortcut: null,
-      error: "请配合 ⌘ / ⌃ / ⌥ 修饰键使用，避免与打字或划一划冲突"
+      error: isWindowsPlatform()
+        ? "请配合 Ctrl / Alt 修饰键使用，避免与打字或划一划冲突"
+        : "请配合 ⌘ / ⌃ / ⌥ 修饰键使用，避免与打字或划一划冲突"
     };
   }
 

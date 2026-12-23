@@ -49,7 +49,7 @@ async function handleRescanSource(path: string, type: "local" | "photokit") {
               导入照片数据源
             </div>
             <div class="mt-0.5 text-[12px] text-[var(--ink-muted)]">
-              本机分析，按需获取预览图，支持 HEIC / RAW / 视频与 iCloud 零原图下载分析
+              {{ settingsStore.supportsSystemPhotos ? "本机分析，按需获取预览图，支持 HEIC / RAW / 视频与 iCloud 零原图下载分析" : "本机离线分析，支持直接添加本地目录 / 移动硬盘 / NAS，自动生成预览图并跳过云端占位符" }}
             </div>
           </div>
           <button
@@ -77,7 +77,7 @@ async function handleRescanSource(path: string, type: "local" | "photokit") {
                 选择本地文件夹 / 移动硬盘 / NAS
               </div>
               <div class="mt-1 text-[12px] text-[var(--ink-muted)]">
-                Rust 多线程遍历 + ImageIO/AVFoundation 缩略图 + BLAKE3 / dHash 去重
+                {{ settingsStore.isWindows ? "Rust 多线程遍历 + EXIF/Shell 硬件缩略图 + BLAKE3 / dHash 去重" : "Rust 多线程遍历 + ImageIO/AVFoundation 缩略图 + BLAKE3 / dHash 去重" }}
               </div>
             </div>
             <span
@@ -87,8 +87,9 @@ async function handleRescanSource(path: string, type: "local" | "photokit") {
             </span>
           </button>
 
-          <!-- 系统“照片”图库（PhotoKit） -->
+          <!-- 系统“照片”图库（PhotoKit，仅 macOS） -->
           <button
+            v-if="settingsStore.supportsSystemPhotos"
             type="button"
             class="flex cursor-pointer items-center justify-between gap-4 rounded-[18px] border border-[var(--card-border)] bg-[var(--card-light)] p-4 text-left transition hover:border-[#C8B99D] hover:shadow-[0_6px_16px_rgba(45,38,26,0.07)]"
             @click="handlePhotoKitScan"

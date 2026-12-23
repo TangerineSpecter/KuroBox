@@ -1,4 +1,5 @@
 use crate::ffi::swift_bridge;
+use crate::platform;
 use crate::state::AppState;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -13,6 +14,20 @@ pub fn set_offline(offline: bool) {
 }
 pub fn offline() -> bool {
     OFFLINE.load(Ordering::Relaxed)
+}
+
+/// 生成跨平台自定义缩略图协议 URL：
+/// - macOS / WKWebView: `thumb://localhost/{id}`
+/// - Windows / WebView2: `http://thumb.localhost/{id}`
+pub fn thumb_url(id: i64) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        format!("http://thumb.localhost/{id}")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        format!("thumb://localhost/{id}")
+    }
 }
 
 const MAX_CONCURRENT_CLOUD_FETCHES: usize = 4;
@@ -56,6 +71,9 @@ const GIF_LIMIT: usize = 32 * 1024 * 1024;
 
 fn read_local_gif(path: &Path) -> Option<Vec<u8>> {
     if !path.extension()?.eq_ignore_ascii_case("gif") {
+        return None;
+    }
+    if platform::is_cloud_placeholder(path) {
         return None;
     }
     let file = std::fs::File::open(path).ok()?;
@@ -324,14 +342,19 @@ fn generate_and_cache_thumbnail_checked(
         }
     } else {
         if media_type == "video" {
-            // 本地视频使用 AVFoundation 截取单帧封面（绝不整片解码）
-            swift_bridge::decode_video_thumbnail(external_id, max_pixel_size)
+            // 本地视频使用平台原生引擎（macOS AVFoundation / Windows Shell）截取单帧封面
+            platform::decode_video_thumbnail(external_id, max_pixel_size)
                 .ok()
-                .or_else(|| swift_bridge::decode_local_thumbnail(external_id, max_pixel_size).ok())
+                .or_else(|| platform::decode_local_thumbnail(external_id, max_pixel_size).ok())
         } else {
-            swift_bridge::decode_local_thumbnail(external_id, max_pixel_size)
+            let path = Path::new(external_id);
+            platform::decode_local_thumbnail(external_id, max_pixel_size)
                 .ok()
-                .or_else(|| fallback_rust_decode_thumbnail(Path::new(external_id), max_pixel_size))
+                .or_else(|| {
+                    (!platform::is_cloud_placeholder(path))
+                        .then(|| platform::decode_thumbnail_rust_oriented(path, max_pixel_size).ok())
+                        .flatten()
+                })
         }
     }?;
 
@@ -369,16 +392,6 @@ fn is_thumb_undersized(bytes: &[u8], max_pixel_size: u32, asset_max_side: u32) -
         return false;
     };
     actual_max_side < min_acceptable_side(max_pixel_size, asset_max_side)
-}
-
-fn fallback_rust_decode_thumbnail(path: &Path, max_pixel_size: u32) -> Option<Vec<u8>> {
-    let img = image::open(path).ok()?;
-    let thumb = img.thumbnail(max_pixel_size, max_pixel_size);
-    let mut cursor = std::io::Cursor::new(Vec::new());
-    thumb
-        .write_to(&mut cursor, image::ImageFormat::Jpeg)
-        .ok()?;
-    Some(cursor.into_inner())
 }
 
 pub fn thumb_cache_file(cache_dir: &Path, asset_id: i64) -> PathBuf {

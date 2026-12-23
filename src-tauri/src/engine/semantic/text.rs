@@ -6,22 +6,48 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    process::Command,
     sync::{atomic::Ordering, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 use tauri::AppHandle;
 
+#[cfg(target_os = "windows")]
+pub const TEXT_RELEASE_TAG: &str = "siglip2-text-zh-en-onnx-v1";
+#[cfg(not(target_os = "windows"))]
 pub const TEXT_RELEASE_TAG: &str = "siglip2-text-zh-en-v1";
+
+#[cfg(target_os = "windows")]
+pub const TEXT_ARCHIVE_FILENAME: &str = "SigLIP2-text-zh-en-onnx-offline.zip";
+#[cfg(not(target_os = "windows"))]
 pub const TEXT_ARCHIVE_FILENAME: &str = "SigLIP2-text-zh-en-offline.zip";
+
+#[cfg(target_os = "windows")]
+const TEXT_ARCHIVE_SIZE: u64 = 115_307_261;
+#[cfg(not(target_os = "windows"))]
 const TEXT_ARCHIVE_SIZE: u64 = 114_803_368;
+
+#[cfg(target_os = "windows")]
+const TEXT_ARCHIVE_SHA: &str = "d0ec0c4293ba5118f2053e7d55cfb52bf07738513e9ed06864759f5b68446c46";
+#[cfg(not(target_os = "windows"))]
 const TEXT_ARCHIVE_SHA: &str = "47a99950188977dbffb40dddf9aec26e07bac150e2358c6ca89c354ed0d089ec";
-const TEXT_MAX_DOWNLOAD_BYTES: u64 = 160 * 1024 * 1024;
+
+#[cfg(target_os = "windows")]
+const TEXT_PKG_NAME: &str = "siglip2-text-zh-en.onnx";
+#[cfg(not(target_os = "windows"))]
 const TEXT_PKG_NAME: &str = "SigLIPText.mlpackage";
+
+#[cfg(target_os = "windows")]
+const TEXT_ONNX_DATA_NAME: &str = "siglip2-text-zh-en.onnx.data";
+#[cfg(target_os = "windows")]
+const WIN_TEXT_ONNX_SIZE: u64 = 126_680_876;
+#[cfg(target_os = "windows")]
+const WIN_TEXT_ONNX_SHA: &str = "b9c15e483ea60904259c404fe480fb06e152a2fe4c4f4caf4552d6ee89dddc56";
+
 const TEXT_VOCAB_NAME: &str = "vocab_zh_en.json";
 const IDLE_UNLOAD_SECS: u64 = 300;
 const MAX_SEQ_LEN: usize = 64;
 
+#[cfg(not(target_os = "windows"))]
 const PKG_FILES: &[(&str, u64, &str)] = &[
     (
         "Manifest.json",
@@ -226,6 +252,15 @@ pub fn text_vocab_path(model_dir: &Path) -> PathBuf {
     model_dir.join(TEXT_VOCAB_NAME)
 }
 
+#[cfg(target_os = "windows")]
+pub fn is_installed(model_dir: &Path) -> bool {
+    let model = text_package_dir(model_dir);
+    let vocab = text_vocab_path(model_dir);
+    fs::symlink_metadata(&model).is_ok_and(|m| m.is_file() && m.len() > 1024)
+        && fs::symlink_metadata(&vocab).is_ok_and(|m| m.is_file() && m.len() == VOCAB_SIZE_BYTES)
+}
+
+#[cfg(not(target_os = "windows"))]
 pub fn is_installed(model_dir: &Path) -> bool {
     let pkg = text_package_dir(model_dir);
     let vocab = text_vocab_path(model_dir);
@@ -311,7 +346,7 @@ pub fn status(state: &AppState) -> Result<TextModelStatus, String> {
 
 fn verify_sha(path: &Path, sha: &str) -> bool {
     if sha.is_empty() {
-        return true;
+        return false;
     }
     let Ok(mut input) = fs::File::open(path) else {
         return false;
@@ -320,7 +355,101 @@ fn verify_sha(path: &Path, sha: &str) -> bool {
     std::io::copy(&mut input, &mut digest).is_ok() && format!("{:x}", digest.finalize()) == sha
 }
 
+/// 从本地解压目录导入中英双语文本搜索模型包（强校验大小与 SHA-256，拒绝符号链接）。
+#[cfg(target_os = "windows")]
+pub fn import(state: &AppState, directory: &Path) -> Result<(), String> {
+    let root = if fs::symlink_metadata(directory.join(TEXT_PKG_NAME)).is_ok_and(|m| m.is_file()) {
+        directory.to_path_buf()
+    } else if fs::symlink_metadata(directory.join("SigLIP2-text-zh-en-onnx").join(TEXT_PKG_NAME))
+        .is_ok_and(|m| m.is_file())
+    {
+        directory.join("SigLIP2-text-zh-en-onnx")
+    } else if fs::symlink_metadata(directory.join("SigLIP2-text-zh-en").join(TEXT_PKG_NAME))
+        .is_ok_and(|m| m.is_file())
+    {
+        directory.join("SigLIP2-text-zh-en")
+    } else {
+        return Err(
+            "找不到完整的语义搜索模型包（需包含 siglip2-text-zh-en.onnx 与 vocab_zh_en.json）"
+                .into(),
+        );
+    };
+
+    let src_model = root.join(TEXT_PKG_NAME);
+    let src_vocab = root.join(TEXT_VOCAB_NAME);
+    if !fs::symlink_metadata(&src_model)
+        .is_ok_and(|m| m.is_file() && m.len() == WIN_TEXT_ONNX_SIZE)
+        || !verify_sha(&src_model, WIN_TEXT_ONNX_SHA)
+    {
+        return Err("语义搜索 ONNX 模型文件不完整或版本不匹配，请重新下载解压后重试".into());
+    }
+    if !fs::symlink_metadata(&src_vocab)
+        .is_ok_and(|m| m.is_file() && m.len() == VOCAB_SIZE_BYTES)
+        || !verify_sha(&src_vocab, VOCAB_SHA)
+    {
+        return Err("语义搜索词表文件不完整或版本不匹配，请重新下载解压后重试".into());
+    }
+
+    let parsed_tok = ZhEnTokenizer::load(&src_vocab)?;
+    let vocab_size = parsed_tok.vocab_size();
+
+    if !crate::commands::storage::safe_root(&state.model_dir) {
+        return Err("模型目录路径异常".into());
+    }
+    fs::create_dir_all(&state.model_dir).map_err(|e| e.to_string())?;
+    if !state.model_dir.join("LICENSE").is_file() {
+        let _ = fs::write(
+            state.model_dir.join("LICENSE"),
+            include_bytes!("../../../resources/SigLIP-LICENSE"),
+        );
+    }
+    if !state.model_dir.join("NOTICE").is_file() {
+        let _ = fs::write(
+            state.model_dir.join("NOTICE"),
+            include_bytes!("../../../resources/SigLIP-NOTICE"),
+        );
+    }
+    if state.scan_cancel.load(Ordering::Relaxed) {
+        return Err("已取消".into());
+    }
+
+    let staging = crate::commands::storage::work(&state.model_dir)?;
+    let staged_model = staging.path().join(TEXT_PKG_NAME);
+    fs::copy(&src_model, &staged_model).map_err(|e| e.to_string())?;
+    if !verify_sha(&staged_model, WIN_TEXT_ONNX_SHA) {
+        return Err("导入模型文件校验失败".into());
+    }
+    if state.scan_cancel.load(Ordering::Relaxed) {
+        return Err("已取消".into());
+    }
+    let staged_vocab = staging.path().join(TEXT_VOCAB_NAME);
+    fs::copy(&src_vocab, &staged_vocab).map_err(|e| e.to_string())?;
+    if !verify_sha(&staged_vocab, VOCAB_SHA) {
+        return Err("导入词表文件校验失败".into());
+    }
+    if state.scan_cancel.load(Ordering::Relaxed) {
+        return Err("已取消".into());
+    }
+
+    unload_cached_encoder();
+    let dst_model = text_package_dir(&state.model_dir);
+    let dst_vocab = text_vocab_path(&state.model_dir);
+    let _ = fs::remove_file(&dst_model);
+    fs::rename(&staged_model, &dst_model).map_err(|e| e.to_string())?;
+    let stale_data = state.model_dir.join(TEXT_ONNX_DATA_NAME);
+    if fs::symlink_metadata(&stale_data).is_ok_and(|m| m.is_file()) {
+        let _ = fs::remove_file(stale_data);
+    }
+    let _ = fs::remove_file(&dst_vocab);
+    fs::rename(&staged_vocab, &dst_vocab).map_err(|e| e.to_string())?;
+    if let Ok(mut cache) = CACHED_VOCAB_SIZE.lock() {
+        *cache = Some((dst_vocab, VOCAB_SIZE_BYTES, vocab_size));
+    }
+    Ok(())
+}
+
 /// 从本地解压目录导入中英双语文本搜索模型包（白名单校验大小与 SHA-256，拒绝符号链接并原子切换）。
+#[cfg(not(target_os = "windows"))]
 pub fn import(state: &AppState, directory: &Path) -> Result<(), String> {
     let root = if directory.join(TEXT_PKG_NAME).is_dir() {
         directory.to_path_buf()
@@ -431,8 +560,8 @@ pub fn download_and_install(state: &AppState, app: Option<&AppHandle>) -> Result
     if is_installed(&state.model_dir) {
         return Ok(());
     }
-    if !cfg!(target_os = "macos") {
-        return Err("仅支持 macOS Apple Silicon".into());
+    if !cfg!(any(target_os = "macos", target_os = "windows")) {
+        return Err("当前系统暂不支持在线下载自然语言搜图包".into());
     }
     if !crate::commands::storage::safe_root(&state.model_dir) {
         return Err("模型目录路径异常".into());
@@ -442,64 +571,37 @@ pub fn download_and_install(state: &AppState, app: Option<&AppHandle>) -> Result
     let archive = temp.path().join("text-model.zip");
     let url = text_archive_url();
 
-    let mut child = Command::new("/usr/bin/curl")
-        .args([
-            "-q",
-            "-fsSL",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--connect-timeout",
-            "20",
-            "--max-time",
-            "600",
-            "--retry",
-            "2",
-            "--retry-all-errors",
-            "--max-filesize",
-            &TEXT_MAX_DOWNLOAD_BYTES.to_string(),
-            "-o",
-        ])
-        .arg(&archive)
-        .arg(&url)
-        .spawn()
-        .map_err(|e| e.to_string())?;
+    let download_res = crate::platform::net::download_file(
+        &url,
+        &archive,
+        TEXT_ARCHIVE_SIZE,
+        |downloaded| {
+            if state.scan_cancel.load(Ordering::Relaxed) {
+                return false;
+            }
+            progress(
+                state,
+                app,
+                "正在下载自然语言搜图包",
+                downloaded as usize,
+                TEXT_ARCHIVE_SIZE as usize,
+            );
+            true
+        },
+    );
 
-    let status = loop {
-        if state.scan_cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("已取消下载".into());
-        }
-        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
-            break s;
-        }
-        let downloaded = fs::metadata(&archive).map(|m| m.len()).unwrap_or(0) as usize;
-        progress(state, app, "正在下载自然语言搜图包", downloaded, TEXT_ARCHIVE_SIZE as usize);
-        std::thread::sleep(Duration::from_millis(250));
-    };
-
-    if !status.success() {
-        return Err("自然语言搜图包下载失败，请检查网络或使用离线导入".into());
-    }
     if state.scan_cancel.load(Ordering::Relaxed) {
         return Err("已取消下载".into());
     }
+    download_res.map_err(|_| "自然语言搜图包下载失败，请检查网络或使用离线导入".to_string())?;
+
+    progress(state, app, "正在检查自然语言搜图包", 0, 0);
     if !verify_sha(&archive, TEXT_ARCHIVE_SHA) {
         return Err("自然语言搜图包校验失败，请重新下载".into());
     }
     progress(state, app, "正在解压自然语言搜图包", 0, 0);
-    let unzip_status = Command::new("/usr/bin/unzip")
-        .args(["-qq", "-n"])
-        .arg(&archive)
-        .arg("-d")
-        .arg(temp.path())
-        .status()
-        .map_err(|e| e.to_string())?;
-    if !unzip_status.success() {
-        return Err("自然语言搜图包解压失败，请检查磁盘空间".into());
-    }
+    crate::platform::net::extract_zip(&archive, temp.path())
+        .map_err(|_| "自然语言搜图包解压失败，请检查磁盘空间".to_string())?;
     if state.scan_cancel.load(Ordering::Relaxed) {
         return Err("已取消下载".into());
     }
@@ -529,7 +631,7 @@ pub fn unload_cached_encoder() {
     }
 }
 
-/// 将自然语言查询编码为 768 维 L2 归一化向量（懒加载 CoreML 文本塔，5 分钟闲置自动释放）。
+/// 将自然语言查询编码为 768 维 L2 归一化向量（懒加载文本塔，5 分钟闲置自动释放）。
 pub fn encode_query(state: &AppState, query: &str) -> Result<Option<[f32; DIM]>, String> {
     if !is_installed(&state.model_dir) {
         return Ok(None);
@@ -618,12 +720,24 @@ mod native {
 #[cfg(target_os = "macos")]
 use native::TextEncoder;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+struct TextEncoder(crate::platform::windows::siglip::TextOnnxEncoder);
+#[cfg(target_os = "windows")]
+impl TextEncoder {
+    fn open(model_path: &Path) -> Result<Self, String> {
+        crate::platform::windows::siglip::TextOnnxEncoder::open(model_path).map(Self)
+    }
+    fn encode(&self, token_ids: &[i32]) -> Option<[f32; DIM]> {
+        self.0.encode(token_ids)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 struct TextEncoder;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 impl TextEncoder {
     fn open(_: &Path) -> Result<Self, String> {
-        Err("仅支持 macOS".into())
+        Err("当前系统暂不支持该文本搜图模型".into())
     }
     fn encode(&self, _: &[i32]) -> Option<[f32; DIM]> {
         None
@@ -697,14 +811,7 @@ mod tests {
         );
 
         let dir = tempfile::tempdir().unwrap();
-        let unzip_status = Command::new("/usr/bin/unzip")
-            .args(["-qq", "-n"])
-            .arg(&archive)
-            .arg("-d")
-            .arg(dir.path())
-            .status()
-            .unwrap();
-        assert!(unzip_status.success(), "unzip failed");
+        crate::platform::net::extract_zip(&archive, dir.path()).unwrap();
 
         let state = AppState::new(
             Database::open(Path::new(":memory:")).unwrap(),

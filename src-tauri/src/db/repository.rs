@@ -1063,10 +1063,14 @@ impl Database {
                 "UPDATE assets SET media_subtypes = (media_subtypes & ~1) WHERE id = ?1",
                 params![asset_id],
             )?;
+            let mov_filename = std::path::Path::new(mov_path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|s| !s.trim().is_empty());
             tx.execute(
-                "INSERT INTO cleanup_logs (asset_id, external_id, source_type, file_size, is_cloud_only, category, cleaned_at)
-                 VALUES (?1, ?2, 'local', ?3, 0, 'livephotos_slim', ?4)",
-                params![asset_id, mov_path, mov_size, now],
+                "INSERT INTO cleanup_logs (asset_id, external_id, filename, source_type, file_size, is_cloud_only, category, cleaned_at)
+                 VALUES (?1, ?2, ?3, 'local', ?4, 0, 'livephotos_slim', ?5)",
+                params![asset_id, mov_path, mov_filename, mov_size, now],
             )?;
             tx.commit()?;
             Ok(())
@@ -1076,27 +1080,43 @@ impl Database {
     pub fn list_cleanup_logs(&self, limit: usize) -> Result<Vec<CleanupLogDto>, String> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, external_id, source_type, file_size, is_cloud_only, COALESCE(category, 'cleanup'), cleaned_at
-                 FROM cleanup_logs
-                 ORDER BY cleaned_at DESC, id DESC
+                "SELECT l.id,
+                        l.external_id,
+                        COALESCE(NULLIF(TRIM(l.filename), ''), NULLIF(TRIM(a.filename), '')),
+                        l.source_type,
+                        l.file_size,
+                        l.is_cloud_only,
+                        COALESCE(l.category, 'cleanup'),
+                        l.cleaned_at
+                 FROM cleanup_logs l
+                 LEFT JOIN assets a ON a.id = l.asset_id
+                 ORDER BY l.cleaned_at DESC, l.id DESC
                  LIMIT ?1",
             )?;
             let rows = stmt
                 .query_map(params![limit.min(200) as i64], |r| {
                     let external_id: String = r.get(1)?;
-                    let filename = std::path::Path::new(&external_id)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| external_id.clone());
+                    let stored_filename: Option<String> = r.get(2)?;
+                    let source_type: String = r.get(3)?;
+                    let filename = stored_filename.unwrap_or_else(|| {
+                        if source_type == "photokit" {
+                            "系统相册照片".to_string()
+                        } else {
+                            std::path::Path::new(&external_id)
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| external_id.clone())
+                        }
+                    });
                     Ok(CleanupLogDto {
                         id: r.get(0)?,
                         external_id,
                         filename,
-                        source_type: r.get(2)?,
-                        file_size: r.get(3)?,
-                        is_cloud_only: r.get::<_, i32>(4)? != 0,
-                        category: r.get(5)?,
-                        cleaned_at: r.get(6)?,
+                        source_type,
+                        file_size: r.get(4)?,
+                        is_cloud_only: r.get::<_, i32>(5)? != 0,
+                        category: r.get(6)?,
+                        cleaned_at: r.get(7)?,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -2143,8 +2163,8 @@ impl Database {
             {
                 let mut upd = tx.prepare_cached("UPDATE assets SET deleted_at = ?2 WHERE id = ?1")?;
                 let mut log = tx.prepare_cached(
-                    "INSERT INTO cleanup_logs (asset_id, external_id, source_type, file_size, is_cloud_only, category, cleaned_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    "INSERT INTO cleanup_logs (asset_id, external_id, filename, source_type, file_size, is_cloud_only, category, cleaned_at)
+                     VALUES (?1, ?2, (SELECT filename FROM assets WHERE id = ?1), ?3, ?4, ?5, ?6, ?7)",
                 )?;
                 for (id, external_id, source_type, file_size, is_cloud_only) in entries {
                     upd.execute(params![id, now])?;
@@ -2407,7 +2427,7 @@ fn map_asset_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaAssetDto> {
             Ok(index) => serde_json::from_str(&row.get::<_, String>(index)?).unwrap_or_default(),
             Err(_) => Vec::new(),
         },
-        thumb_url: format!("thumb://localhost/{id}"),
+        thumb_url: crate::protocol::thumb::thumb_url(id),
         recommend_score: None,
         recommend_reasons: None,
         recommend_mode: None,
@@ -2514,5 +2534,41 @@ mod tests {
             .expect("query sat 19");
         assert_eq!(combined.total_count, 1);
         assert_eq!(combined.items[0].id, 2);
+    }
+
+    #[test]
+    fn cleanup_logs_preserve_photokit_filename_and_avoid_001_fallback() {
+        let db = Database::open(std::path::Path::new(":memory:")).expect("open db");
+        let ext_id = "A1B2C3D4-E5F6-7890-ABCD-EF1234567890/L0/001".to_string();
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO assets (id, source_type, external_id, filename, format_ext, media_type, file_size, mtime)
+                 VALUES (10, 'photokit', ?1, 'IMG_2048.HEIC', 'heic', 'image', 133120, 1700000000)",
+                params![ext_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        db.mark_assets_deleted(&[(10, ext_id.clone(), "photokit".into(), 133120, false)], "swipe")
+            .unwrap();
+
+        // 即使清空 assets 表，cleanup_logs 仍保留真实文件名
+        db.with_conn(|conn| {
+            conn.execute("DELETE FROM assets", [])?;
+            // 模拟一条历史无 filename 且无 assets 关联的 PhotoKit 记录
+            conn.execute(
+                "INSERT INTO cleanup_logs (asset_id, external_id, source_type, file_size, is_cloud_only, category, cleaned_at)
+                 VALUES (999, 'DEAD-BEEF/L0/001', 'photokit', 4096, 0, 'swipe', 1699999999)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let logs = db.list_cleanup_logs(10).unwrap();
+        assert_eq!(logs.len(), 2);
+        assert_eq!(logs[0].filename, "IMG_2048.HEIC");
+        assert_eq!(logs[1].filename, "系统相册照片");
     }
 }
