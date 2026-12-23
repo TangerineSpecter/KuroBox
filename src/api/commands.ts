@@ -14,8 +14,7 @@ import type {
   ScanProgress,
   ScanSourceDto,
   SemanticGraphDto,
-  SystemCapabilities,
-  ThumbCacheStatsDto
+  SystemCapabilities
 } from "@/types/media";
 import {
   buildDemoOverviewGraph,
@@ -253,21 +252,6 @@ export async function fetchSystemCapabilities(): Promise<SystemCapabilities> {
     };
   }
   return tauriInvoke<SystemCapabilities>("get_system_capabilities");
-}
-
-export async function fetchThumbCacheStats(): Promise<ThumbCacheStatsDto> {
-  if (!isTauriRuntime()) return { fileCount: 0, totalBytes: 0 };
-  return tauriInvoke<ThumbCacheStatsDto>("get_thumb_cache_stats");
-}
-
-export async function invokeClearThumbCache(): Promise<ThumbCacheStatsDto> {
-  if (!isTauriRuntime()) return { fileCount: 0, totalBytes: 0 };
-  return tauriInvoke<ThumbCacheStatsDto>("clear_thumb_cache");
-}
-
-export async function invokeResetLibraryIndex(): Promise<void> {
-  if (!isTauriRuntime()) return;
-  await tauriInvoke<void>("reset_library_index");
 }
 
 export function previewAlbumDeletion(albumLocalId: string) {

@@ -50,24 +50,41 @@ pub fn import(state: &AppState, directory: &Path) -> Result<(), String> {
             return Err("找不到完整的分类包，请选择解压得到的文件夹".into());
         }
     }
+    fs::create_dir_all(&state.model_dir).map_err(|e| e.to_string())?;
+    if FILES
+        .iter()
+        .all(|(file, _, sha)| verify(&target.join(file), sha))
+    {
+        return Ok(());
+    }
+    let staging = crate::commands::storage::work(&state.model_dir)?;
+    let next = staging.path().join("model");
     for &(file, _, sha) in FILES {
-        let path = target.join(file);
-        if verify(&path, sha) {
-            continue;
+        if state.scan_cancel.load(Ordering::Relaxed) {
+            return Err("已取消".into());
         }
-        fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-        let part = path.with_extension("part");
+        let part = next.join(file);
+        fs::create_dir_all(part.parent().unwrap()).map_err(|e| e.to_string())?;
         fs::copy(source.join(file), &part).map_err(|e| e.to_string())?;
         if !verify(&part, sha) {
             return Err("导入文件校验失败".into());
         }
-        fs::rename(part, path).map_err(|e| e.to_string())?;
     }
-    Ok(())
+    if state.scan_cancel.load(Ordering::Relaxed) {
+        return Err("已取消".into());
+    }
+    crate::commands::storage::publish_package(
+        &next,
+        &target,
+        &FILES.iter().map(|f| f.0).collect::<Vec<_>>(),
+    )
 }
 
 pub fn prepare(state: &AppState, app: Option<&AppHandle>, download: bool) -> Result<(), String> {
     let target = state.model_dir.join("SigLIPImage.mlpackage");
+    if !crate::commands::storage::safe_root(&target) {
+        return Err("模型路径异常".into());
+    }
     if download {
         fs::create_dir_all(&state.model_dir).map_err(|e| e.to_string())?;
         fs::write(
@@ -94,7 +111,7 @@ pub fn prepare(state: &AppState, app: Option<&AppHandle>, download: bool) -> Res
     if !cfg!(target_os = "macos") {
         return Err("仅支持 macOS".into());
     }
-    let temp = tempfile::tempdir_in(&state.model_dir).map_err(|e| e.to_string())?;
+    let temp = crate::commands::storage::work(&state.model_dir)?;
     let part = temp.path().join("download.zip");
     let mut child = Command::new("/usr/bin/curl")
         .args([

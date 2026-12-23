@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { useStudio, type Action } from "@/api/studio";
 import { useSettingsStore } from "@/stores/settings";
-import { formatBytes } from "@/utils/format";
+const emit = defineEmits<{ changed: [] }>();
 import { openExternalUrl } from "@/api/tauri";
 import type { AppSettings } from "@/types/media";
 
@@ -19,26 +19,11 @@ const originalPolicyOptions: Array<{
   { value: "offline", label: "仅本地资源" }
 ];
 
-const cacheSizeOptions = [
-  { value: 512, label: "512 MB" },
-  { value: 1024, label: "1 GB" },
-  { value: 4096, label: "4 GB" }
-];
-
-const cacheDaysOptions = [
-  { value: 1, label: "1 天" },
-  { value: 7, label: "7 天" },
-  { value: 30, label: "30 天" }
-];
-
 const store = useSettingsStore();
 const { refresh, status, message, run, busy, cancel } = useStudio(null);
 const reference = ref(true);
 const confirmRemove = ref(false);
 const activeScope = ref<"model" | "cache" | null>(null);
-
-const currentCacheMb = computed(() => store.settings.studioCacheMb || 1024);
-const currentCacheDays = computed(() => store.settings.studioDays || 7);
 
 const progressPercent = computed<number | null>(() => {
   const match = /(\d+)%$/.exec(message.value.trim());
@@ -55,21 +40,12 @@ async function runAction(
 ) {
   activeScope.value = scope;
   await run(action, args);
+  emit("changed");
 }
 
 function setOriginalPolicy(value: AppSettings["originalPolicy"]) {
   if (store.settings.originalPolicy === value) return;
   void store.updateSettings({ originalPolicy: value });
-}
-
-function setCacheMb(value: number) {
-  if (currentCacheMb.value === value) return;
-  void store.updateSettings({ studioCacheMb: value });
-}
-
-function setCacheDays(value: number) {
-  if (currentCacheDays.value === value) return;
-  void store.updateSettings({ studioDays: value });
 }
 
 function openModelPage() {
@@ -112,7 +88,7 @@ function openModelPage() {
     </section>
 
     <!-- 漫画上色 · ColorUNet -->
-    <section class="rounded-[14px] border border-[var(--card-border)] bg-[var(--card-light)] px-3.5 py-3">
+    <section id="paint-settings" tabindex="-1" class="rounded-[14px] border border-[var(--card-border)] bg-[var(--card-light)] px-3.5 py-3">
       <div class="flex items-start justify-between gap-3">
         <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-2">
@@ -285,91 +261,6 @@ function openModelPage() {
       </p>
     </section>
 
-    <!-- 高清与上色缓存 -->
-    <section class="rounded-[14px] border border-[var(--card-border)] bg-[var(--card-light)] px-3.5 py-3">
-      <div class="flex items-center justify-between gap-3">
-        <div class="min-w-0">
-          <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">高清与上色缓存</div>
-          <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
-            当前占用
-            <strong class="serif-num font-bold text-[var(--accent-red)]">
-              {{ formatBytes(status?.bytes ?? 0) }}
-            </strong>
-            · 超出上限或过期后自动清理
-          </div>
-        </div>
-        <button
-          type="button"
-          class="shrink-0 cursor-pointer whitespace-nowrap rounded-[9px] border border-[var(--card-border)] bg-[#FAF6EC] px-3 py-1.5 text-[11.5px] font-semibold text-[var(--ink-primary)] transition hover:border-[#D9B8AE] hover:bg-[#FAF0EC] hover:text-[var(--accent-red)] disabled:cursor-not-allowed disabled:opacity-45"
-          :disabled="busy"
-          @click="runAction('cache', 'clear')"
-        >
-          清理缓存
-        </button>
-      </div>
-
-      <div class="mt-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-[var(--divider-light)] pt-2.5">
-        <div class="flex items-center gap-2">
-          <span class="shrink-0 text-[11.5px] font-semibold text-[var(--ink-secondary)]">容量上限</span>
-          <div
-            class="inline-flex shrink-0 rounded-full border border-[var(--card-border)] bg-[#F4EFE2] p-0.5"
-            role="radiogroup"
-            aria-label="缓存容量"
-          >
-            <button
-              v-for="opt in cacheSizeOptions"
-              :key="opt.value"
-              type="button"
-              role="radio"
-              :aria-checked="currentCacheMb === opt.value"
-              class="cursor-pointer whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition"
-              :class="
-                currentCacheMb === opt.value
-                  ? 'bg-[var(--card-dark)] text-[var(--ink-on-dark)]'
-                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-              "
-              @click="setCacheMb(opt.value)"
-            >
-              {{ opt.label }}
-            </button>
-          </div>
-        </div>
-
-        <div class="flex items-center gap-2">
-          <span class="shrink-0 text-[11.5px] font-semibold text-[var(--ink-secondary)]">保留时长</span>
-          <div
-            class="inline-flex shrink-0 rounded-full border border-[var(--card-border)] bg-[#F4EFE2] p-0.5"
-            role="radiogroup"
-            aria-label="缓存天数"
-          >
-            <button
-              v-for="opt in cacheDaysOptions"
-              :key="opt.value"
-              type="button"
-              role="radio"
-              :aria-checked="currentCacheDays === opt.value"
-              class="cursor-pointer whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition"
-              :class="
-                currentCacheDays === opt.value
-                  ? 'bg-[var(--card-dark)] text-[var(--ink-on-dark)]'
-                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-              "
-              @click="setCacheDays(opt.value)"
-            >
-              {{ opt.label }}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <p
-        v-if="message && activeScope === 'cache'"
-        role="status"
-        class="mt-2 rounded-[9px] border border-[var(--divider-light)] bg-[#F7F2E7] px-2.5 py-1.5 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]"
-      >
-        {{ message }}
-      </p>
-    </section>
   </div>
 </template>
 

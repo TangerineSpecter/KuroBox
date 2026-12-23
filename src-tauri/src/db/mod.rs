@@ -39,6 +39,17 @@ impl Database {
         })
     }
 
+    pub fn detach(&self) -> Result<(), String> {
+        self.with_conn(|conn| {
+            let old = std::mem::replace(conn, Connection::open_in_memory()?);
+            if let Err((old, e)) = old.close() {
+                *conn = old;
+                return Err(e);
+            }
+            Ok(())
+        })
+    }
+
     pub fn with_conn<T, F>(&self, f: F) -> Result<T, String>
     where
         F: FnOnce(&mut Connection) -> rusqlite::Result<T>,

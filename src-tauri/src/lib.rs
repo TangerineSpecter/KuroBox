@@ -50,7 +50,14 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol("thumb", handle_thumb_protocol)
         .setup(|app| {
             let (db_path, thumb_cache_dir) = resolve_data_dirs(app);
-            let db = Database::open(&db_path)
+            // Prevent a second KuroBox process writing during a reset or model switch.
+            let app_root = db_path.parent().ok_or("应用目录无效")?;
+            std::fs::create_dir_all(app_root)?;
+            let instance = std::fs::File::open(app_root)?;
+            instance.try_lock().map_err(|_| "无法独占应用目录，请关闭其他 KuroBox 实例")?;
+            app.manage(instance);
+            let recovering = db_path.with_file_name(".cleanup-pending").exists();
+            let db = Database::open(if recovering { std::path::Path::new(":memory:") } else { &db_path })
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
             let saved_settings = db
                 .get_setting("app_settings_v1")
@@ -65,10 +72,15 @@ pub fn run() {
             );
             let mut state = AppState::new(db, thumb_cache_dir);
             state.model_dir = db_path.with_file_name("siglip2");
+            if !recovering { commands::storage::schedule(&state, false); }
             app.manage(state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::storage::storage_report,
+            commands::storage::storage_pending,
+            commands::storage::dismiss_cleanup,
+            commands::storage::clean_storage,
             commands::studio::studio_run,
             commands::studio::studio_cancel,
             commands::studio::studio_status,
@@ -112,9 +124,6 @@ pub fn run() {
             commands::settings::get_app_settings,
             commands::settings::save_app_settings,
             commands::settings::get_system_capabilities,
-            commands::settings::get_thumb_cache_stats,
-            commands::settings::clear_thumb_cache,
-            commands::settings::reset_library_index,
         ])
         .run(tauri::generate_context!())
         .expect("error while running KuroBox macOS desktop application");

@@ -88,6 +88,7 @@ fn build_and_link_swift_bridge() {
     for framework in [
         "Foundation",
         "AppKit",
+        "WebKit",
         "CoreGraphics",
         "ImageIO",
         "CoreImage",

@@ -11,8 +11,9 @@ use crate::{
 };
 use half::f16;
 use serde::Serialize;
+#[cfg(test)]
+use std::fs;
 use std::{
-    fs,
     sync::{atomic::Ordering, LazyLock},
 };
 use tauri::{AppHandle, Emitter, State};
@@ -256,9 +257,7 @@ pub async fn manage_semantic(
                 .db
                 .with_conn(|c| c.execute("DELETE FROM semantic_vectors", []))?;
             worker.db.refresh_content_tags(|| false)?;
-            if worker.model_dir.exists() {
-                fs::remove_dir_all(&worker.model_dir).map_err(|e| e.to_string())?;
-            }
+            crate::commands::storage::remove_kind(&worker, crate::commands::storage::Kind::Classifier)?;
             Ok(())
         }
         _ => Err("无法识别的分类操作".into()),
@@ -366,11 +365,10 @@ mod tests {
     #[ignore = "需要设置 KURO_SIGLIP_FIXTURE 指向已下载的图像包所在目录"]
     fn native_image_encoder() {
         let root = std::path::PathBuf::from(std::env::var("KURO_SIGLIP_FIXTURE").unwrap());
+        let temp = tempfile::tempdir().unwrap();
         let state = AppState::new(
             Database::open(Path::new(":memory:")).unwrap(),
-            std::env::temp_dir()
-                .join(format!("kuro-native-{}", std::process::id()))
-                .join("test-cache"),
+            temp.path().join("test-cache"),
         );
         model::import(&state, &root).unwrap();
         let paths = [
@@ -448,6 +446,5 @@ mod tests {
                 .modified()
                 .unwrap()
         );
-        fs::remove_dir_all(state.model_dir.parent().unwrap()).unwrap();
     }
 }

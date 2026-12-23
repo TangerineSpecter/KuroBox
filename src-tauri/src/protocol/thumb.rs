@@ -110,6 +110,10 @@ pub fn handle_thumb_protocol<R: Runtime>(
         };
 
         let state = app.state::<AppState>();
+        let Ok(_guard) = state.begin_task() else {
+            responder.respond(build_error_response(StatusCode::SERVICE_UNAVAILABLE, "storage busy"));
+            return;
+        };
         if let Some(key) = studio {
             let data = crate::commands::studio::read_preview(&state, asset_id, &key);
             responder.respond(match data {
@@ -200,6 +204,7 @@ pub fn handle_thumb_protocol<R: Runtime>(
             &cache_file,
             true,
         ) {
+            crate::commands::storage::schedule(&state, false);
             if is_hd {
                 prune_hd_cache_if_needed(&state.thumb_cache_dir.join("hd"), 400);
             }

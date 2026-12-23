@@ -39,6 +39,8 @@ impl Default for ScanProgress {
 
 #[derive(Clone)]
 pub struct AppState {
+    pub maintenance: Arc<AtomicBool>,
+    pub orphans: Arc<AtomicBool>,
     pub tasks: Arc<tokio::sync::RwLock<()>>,
     pub db: Database,
     pub thumb_cache_dir: PathBuf,
@@ -52,6 +54,8 @@ impl AppState {
         let _ = std::fs::create_dir_all(&thumb_cache_dir);
         ensure_thumb_cache_version(&thumb_cache_dir);
         Self {
+            maintenance: Default::default(),
+            orphans: Default::default(),
             tasks: Default::default(),
             db,
             model_dir: thumb_cache_dir.with_file_name("siglip2"),
@@ -65,7 +69,7 @@ impl AppState {
         self.tasks
             .clone()
             .try_read_owned()
-            .map_err(|_| "正在安装更新，请稍后再试".into())
+            .map_err(|_| "正在清理数据或更新应用，请稍后再试".into())
     }
 
     pub fn thumb_cache_path(&self, asset_id: i64) -> PathBuf {
@@ -105,19 +109,8 @@ fn ensure_thumb_cache_version(cache_dir: &Path) {
     if marker.exists() {
         return;
     }
-    // 升级到高质量预览缓存 v2 时自动清理旧版 fastFormat 模糊缓存
-    if let Ok(entries) = std::fs::read_dir(cache_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("jpg") {
-                let _ = std::fs::remove_file(&path);
-            }
-        }
-    }
-    let hd_dir = cache_dir.join("hd");
-    if hd_dir.exists() {
-        let _ = std::fs::remove_dir_all(&hd_dir);
-    }
+    // Never recursively remove an unverified legacy cache during app initialization.
+    if !crate::commands::storage::safe_root(&marker) { return; }
     write_thumb_cache_marker(cache_dir);
 }
 
@@ -127,7 +120,8 @@ mod tests {
 
     #[test]
     fn installing_excludes_library_tasks_in_both_directions() {
-        let root = std::env::temp_dir().join(format!("kurobox-update-{}", std::process::id()));
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("thumbs");
         let state = AppState::new(Database::open(Path::new(":memory:")).unwrap(), root);
         let task = state.clone().begin_task().unwrap();
         assert!(state.tasks.try_write().is_err());

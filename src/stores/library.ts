@@ -17,7 +17,6 @@ import {
   invokeReclusterGroups,
   invokeRemoveScanSource,
   invokeRescanAllSources,
-  invokeResetLibraryIndex,
   invokeRevealInFinder,
   invokeSetAssetLocked,
   invokeSlimLivePhotos,
@@ -490,22 +489,6 @@ export const useLibraryStore = defineStore("library", () => {
     }
   }
 
-  async function resetLibraryIndex() {
-    if (!isTauriRuntime()) {
-      resetDemoData();
-      return;
-    }
-    try {
-      await invokeResetLibraryIndex();
-      await refreshFromBackend(true);
-      const cleanup = useCleanupStore();
-      await cleanup.refreshSwipeDeck();
-      showToast("已清空扫描记录和缩略图缓存，原文件已保留");
-    } catch (err) {
-      showToast(`清空扫描记录失败：${String(err)}`);
-    }
-  }
-
   async function cancelActiveScan() {
     await invokeCancelScan();
     showToast("正在取消当前扫描任务…");
@@ -862,7 +845,6 @@ export const useLibraryStore = defineStore("library", () => {
     rescanAllSources,
     removeScanSource,
     reclusterWithCurrentSettings,
-    resetLibraryIndex,
     cancelActiveScan,
     createAssetPager,
     markAssetsReviewed,

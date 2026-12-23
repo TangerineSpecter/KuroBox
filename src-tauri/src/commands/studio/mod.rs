@@ -1,5 +1,4 @@
 mod export;
-use super::settings::AppSettingsDto;
 use crate::{
     engine::{
         colorunet::{self, Model},
@@ -152,48 +151,14 @@ fn models(s: &AppState) -> PathBuf {
     s.model_dir.with_file_name("colorunet")
 }
 pub(super) fn clear_cache(s: &AppState) -> Result<(), String> {
-    let dir = cache(s);
-    if dir.exists() {
-        fs::remove_dir_all(dir).map_err(err)?
-    }
+    super::storage::remove_kind(s, super::storage::Kind::Studio)
+}
+pub(crate) fn release_model() -> Result<(), String> {
+    *MODEL.lock().map_err(err)? = None;
     Ok(())
 }
 fn prune(s: &AppState) {
-    let settings =
-        s.db.get_setting("app_settings_v1")
-            .ok()
-            .flatten()
-            .and_then(|v| serde_json::from_str::<AppSettingsDto>(&v).ok())
-            .unwrap_or_default();
-    let days = match settings.studio_days {
-        0 => 7,
-        n => n.min(365),
-    };
-    let mut budget = match settings.studio_cache_mb {
-        0 => 1024,
-        n => n.min(16384),
-    } as u64
-        * 1024
-        * 1024;
-    let mut files: Vec<_> = fs::read_dir(cache(s))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let m = e.metadata().ok()?;
-            Some((m.modified().ok()?, m.len(), e.path()))
-        })
-        .collect();
-    files.sort_unstable_by_key(|file| std::cmp::Reverse(file.0));
-    for (mtime, size, path) in files {
-        if size > budget
-            || mtime.elapsed().unwrap_or_default() > Duration::from_secs(days as u64 * 86400)
-        {
-            let _ = fs::remove_file(path);
-        } else {
-            budget -= size
-        }
-    }
+    super::storage::schedule(s, false);
 }
 struct Asset {
     id: i64,
@@ -265,9 +230,12 @@ pub fn read_preview(s: &AppState, id: i64, key: &str) -> Option<Vec<u8>> {
 #[tauri::command]
 pub async fn studio_status(state: State<'_, AppState>, id: Option<i64>) -> Result<Status, String> {
     let s = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || status(&s, id))
-        .await
-        .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || {
+        let _task = s.begin_task()?;
+        status(&s, id)
+    })
+    .await
+    .map_err(err)?
 }
 pub(crate) fn cached_original_path(
     s: &AppState,
@@ -417,9 +385,10 @@ fn original(s: &AppState, a: &Asset, r: &Request) -> Result<PathBuf, String> {
     a.verify()?;
     let dest = a.file(s, "original");
     if !dest.is_file() {
+        let staging = super::storage::work(&cache(s))?;
         let tmp = tempfile::Builder::new()
             .suffix(".png")
-            .tempfile_in(cache(s))
+            .tempfile_in(staging.path())
             .map_err(err)?;
         load(a, tmp.path(), r, false)?;
         tmp.persist(&dest).map_err(err)?;
@@ -513,7 +482,8 @@ fn render(s: &AppState, a: &Asset, r: &Request) -> Result<(String, PathBuf), Str
     notify("本地上色中", -1.);
     let rgb = m.paint(&gray, side, !refkey.is_empty(), strength, active)?;
     check()?;
-    let tmp = tempfile::NamedTempFile::new_in(cache(s)).map_err(err)?;
+    let staging = super::storage::work(&cache(s))?;
+    let tmp = tempfile::NamedTempFile::new_in(staging.path()).map_err(err)?;
     if let Some(mask) = alpha.filter(|m| m.iter().any(|&v| v < 255)) {
         let mut rgba = image::DynamicImage::ImageRgb8(rgb).into_rgba8();
         for (p, a) in rgba.pixels_mut().zip(mask) {
@@ -539,10 +509,8 @@ fn execute(s: &AppState, app: &AppHandle, r: &Request) -> Result<Reply, String> 
             out.message = "已清理预览缓存".into()
         }
         Action::Remove => {
-            *MODEL.lock().map_err(err)? = None;
-            if models(s).exists() {
-                fs::remove_dir_all(models(s)).map_err(err)?
-            }
+            release_model()?;
+            super::storage::remove_kind(s, super::storage::Kind::Paint)?;
             out.message = "已移除上色模型".into()
         }
         Action::Install | Action::Import => {
@@ -562,6 +530,7 @@ fn execute(s: &AppState, app: &AppHandle, r: &Request) -> Result<Reply, String> 
                 notify("下载上色模型", v);
                 active()
             })?;
+            release_model()?;
             out.message = "模型校验通过".into()
         }
         Action::Folder | Action::Adjacent | Action::Save | Action::Photos | Action::Raw => {

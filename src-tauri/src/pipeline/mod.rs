@@ -95,6 +95,9 @@ pub fn spawn_scan_pipeline(
             }
         });
 
+        if outcome.is_ok() && !state.scan_cancel.load(Ordering::SeqCst) {
+            crate::commands::storage::schedule(&state, true);
+        }
         let _ = app.emit(EVENT_SCAN_PROGRESS, &final_progress);
         let _ = app.emit(EVENT_SCAN_COMPLETED, &final_progress);
     });

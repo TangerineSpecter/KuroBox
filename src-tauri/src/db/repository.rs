@@ -432,13 +432,16 @@ impl Database {
 
     pub fn reset_library_index(&self) -> Result<(), String> {
         self.with_conn(|conn| {
-            conn.execute_batch(
-                "DELETE FROM ink_outputs;
+            let tx = conn.transaction()?;
+            tx.execute_batch(
+                "DELETE FROM app_settings WHERE key='siglip_snapshot';
+                 DELETE FROM ink_outputs;
                  DELETE FROM asset_groups;
                  DELETE FROM asset_analysis;
                  DELETE FROM assets;
                  DELETE FROM scan_sources;",
             )?;
+            tx.commit()?;
             Ok(())
         })
     }

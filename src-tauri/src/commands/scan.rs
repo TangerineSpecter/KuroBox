@@ -100,7 +100,10 @@ pub fn list_scan_sources(state: State<'_, AppState>) -> Result<Vec<ScanSourceDto
 
 #[tauri::command]
 pub fn remove_scan_source(state: State<'_, AppState>, source_id: i64) -> Result<(), String> {
-    state.db.remove_scan_source(source_id)
+    let _task = state.begin_task()?;
+    state.db.remove_scan_source(source_id)?;
+    super::storage::schedule(&state,true);
+    Ok(())
 }
 
 #[tauri::command]

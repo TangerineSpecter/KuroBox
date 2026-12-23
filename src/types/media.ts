@@ -341,10 +341,6 @@ export interface AssetPageDto {
   totalCount: number;
 }
 
-export interface ThumbCacheStatsDto {
-  fileCount: number;
-  totalBytes: number;
-}
 
 export interface PhotoKitAlbumDto {
   coverUrls: string[];

@@ -1,10 +1,10 @@
 <script setup lang="ts">
+import StorageSettings from "@/components/gallery/StorageSettings.vue";
 import StudioSettings from "@/components/gallery/StudioSettings.vue";
 import { computed, ref, watch } from "vue";
 import {
   fetchPreferenceModelStats,
-  invokeResetPreferenceModel,
-  invokeRevealInFinder
+  invokeResetPreferenceModel
 } from "@/api/commands";
 import { isTauriRuntime, openExternalUrl } from "@/api/tauri";
 import AppLogoIcon from "@/components/common/AppLogoIcon.vue";
@@ -21,6 +21,7 @@ import { useSettingsStore } from "@/stores/settings";
 import type { PreferenceModelStatsDto, SimilarityLevel } from "@/types/media";
 import { formatBytes, formatDateTime, photoKitStatusText } from "@/utils/format";
 
+const storageRevision = ref(0);
 const settingsStore = useSettingsStore();
 const library = useLibraryStore();
 const cleanup = useCleanupStore();
@@ -109,11 +110,6 @@ const semanticScanPercent = computed(() => {
   return Math.min(100, Math.round((processed / total) * 100));
 });
 
-const displayThumbCacheDir = computed(() => {
-  const dir = settingsStore.capabilities?.thumbCacheDir ?? "";
-  return dir.replace(/^\/Users\/[^/]+(?=\/|$)/, "~");
-});
-
 function swatchBackground(opt: AppIconBackdropOption): string {
   const stops = opt.stops.map((s) => `${s.color} ${s.offset}`).join(", ");
   return `linear-gradient(135deg, ${stops})`;
@@ -125,27 +121,6 @@ async function handleToggleSemantic() {
     await settingsStore.manageSemantic("disable");
   } else {
     await settingsStore.manageSemantic("enable");
-  }
-}
-
-async function handleCopyCacheDir() {
-  const dir = settingsStore.capabilities?.thumbCacheDir;
-  if (!dir) return;
-  try {
-    await navigator.clipboard.writeText(dir);
-    library.showToast("已复制缓存目录路径");
-  } catch (err) {
-    library.showToast(`复制失败：${String(err)}`);
-  }
-}
-
-async function handleRevealCacheDir() {
-  const dir = settingsStore.capabilities?.thumbCacheDir;
-  if (!dir) return;
-  try {
-    await invokeRevealInFinder(dir);
-  } catch (err) {
-    library.showToast(`无法打开访达：${String(err)}`);
   }
 }
 
@@ -190,13 +165,8 @@ async function handleRequestPhotoKit() {
   library.showToast(`系统“照片”图库权限：${photoKitStatusText(status)}`);
 }
 
-async function handleClearCache() {
-  await settingsStore.clearThumbCache();
-  library.showToast("已清空缩略图缓存");
-}
-
 async function handleResetIndex() {
-  await library.resetLibraryIndex();
+  library.resetDemoData();
   await cleanup.refreshSwipeDeck();
   settingsStore.closeSettings();
 }
@@ -426,7 +396,8 @@ async function openLink(url: string) {
             </div>
           </div>
 
-          <StudioSettings v-if="inTauri" />
+          <StorageSettings v-if="inTauri" :revision="storageRevision" />
+          <StudioSettings v-if="inTauri" @changed="storageRevision++" />
           <div class="setting-row">
             <div>
               <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">
@@ -449,7 +420,7 @@ async function openLink(url: string) {
             ></button>
           </div>
 
-          <section v-if="inTauri" class="rounded-[14px] border border-[var(--card-border)] bg-[var(--card-light)] px-3.5 py-3">
+          <section id="classification-settings" tabindex="-1" v-if="inTauri" class="rounded-[14px] border border-[var(--card-border)] bg-[var(--card-light)] px-3.5 py-3">
             <!-- 标题与开关 -->
             <div class="flex items-start justify-between gap-3">
               <div class="min-w-0">
@@ -551,7 +522,7 @@ async function openLink(url: string) {
                 class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#E5C8BE] bg-[#FAF0EC] px-3 py-2 text-[11.5px]"
               >
                 <span class="font-medium text-[var(--accent-red)]">
-                  移除分类包并清除增强分类结果？（原图保留）
+                  移除照片分类模型及增强分类、相似搜索数据？原图保留。如需暂停，可只关闭分类。
                 </span>
                 <div class="flex shrink-0 items-center gap-1.5">
                   <button
@@ -718,74 +689,6 @@ async function openLink(url: string) {
             ></button>
           </div>
 
-          <!-- 缩略图缓存管理 -->
-          <section v-if="inTauri" class="rounded-[14px] border border-[var(--card-border)] bg-[var(--card-light)] px-3.5 py-3">
-            <div class="flex items-center justify-between gap-3">
-              <div class="min-w-0">
-                <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">缩略图缓存</div>
-                <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
-                  已缓存
-                  <strong class="serif-num font-bold text-[var(--ink-primary)]">
-                    {{ settingsStore.thumbCacheStats.fileCount.toLocaleString() }}
-                  </strong>
-                  张 · 占用
-                  <strong class="serif-num font-bold text-[var(--accent-red)]">
-                    {{ formatBytes(settingsStore.thumbCacheStats.totalBytes) }}
-                  </strong>
-                </div>
-              </div>
-              <button
-                type="button"
-                class="shrink-0 whitespace-nowrap cursor-pointer rounded-[9px] border border-[var(--card-border)] bg-[#FAF6EC] px-3 py-1.5 text-[11.5px] font-semibold text-[var(--ink-primary)] transition hover:border-[#D9B8AE] hover:bg-[#FAF0EC] hover:text-[var(--accent-red)] disabled:cursor-not-allowed disabled:opacity-45"
-                :disabled="settingsStore.thumbCacheStats.fileCount === 0 && settingsStore.thumbCacheStats.totalBytes === 0"
-                @click="handleClearCache"
-              >
-                清空缓存
-              </button>
-            </div>
-
-            <div
-              v-if="settingsStore.capabilities?.thumbCacheDir"
-              class="mt-2.5 flex items-center justify-between gap-2 rounded-[10px] border border-[var(--divider-light)] bg-[#F7F2E7] px-2.5 py-1.5"
-            >
-              <div class="flex min-w-0 flex-1 items-center gap-1.5" :title="settingsStore.capabilities.thumbCacheDir">
-                <svg
-                  class="shrink-0 text-[var(--ink-muted)]"
-                  width="13"
-                  height="13"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-                </svg>
-                <span class="truncate font-mono text-[11px] text-[var(--ink-secondary)] select-all">
-                  {{ displayThumbCacheDir }}
-                </span>
-              </div>
-              <div class="flex shrink-0 items-center gap-1">
-                <button
-                  type="button"
-                  class="cursor-pointer rounded-[6px] px-2 py-0.5 text-[11px] font-semibold text-[var(--ink-secondary)] transition hover:bg-[#EAE2D1] hover:text-[var(--ink-primary)]"
-                  @click="handleCopyCacheDir"
-                >
-                  复制
-                </button>
-                <button
-                  type="button"
-                  class="cursor-pointer rounded-[6px] px-2 py-0.5 text-[11px] font-semibold text-[var(--ink-secondary)] transition hover:bg-[#EAE2D1] hover:text-[var(--ink-primary)]"
-                  @click="handleRevealCacheDir"
-                >
-                  打开目录
-                </button>
-              </div>
-            </div>
-          </section>
-
           <!-- 最近安全清理历史 -->
           <div
             v-if="library.cleanupLogs.length > 0"
@@ -835,9 +738,9 @@ async function openLink(url: string) {
             <button
               type="button"
               class="shrink-0 whitespace-nowrap cursor-pointer rounded-[12px] border border-[var(--card-border)] bg-transparent px-3.5 py-2 text-[13px] font-semibold text-[var(--ink-secondary)] hover:bg-[#F4EFE2]"
-              @click="handleResetIndex"
+              v-if="!inTauri" @click="handleResetIndex"
             >
-              {{ inTauri ? "清空扫描记录" : "恢复初始示例数据" }}
+              恢复初始示例数据
             </button>
             <button
               type="button"

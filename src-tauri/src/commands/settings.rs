@@ -1,7 +1,6 @@
 use crate::ffi::swift_bridge::{self, BridgeCapabilities};
-use crate::state::{write_thumb_cache_marker, AppState};
+use crate::state::AppState;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 use tauri::State;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -192,13 +191,6 @@ pub struct SystemCapabilitiesDto {
     pub os: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ThumbCacheStatsDto {
-    pub file_count: usize,
-    pub total_bytes: u64,
-}
-
 const SETTINGS_KEY: &str = "app_settings_v1";
 
 #[tauri::command]
@@ -217,12 +209,14 @@ pub fn save_app_settings(
     state: State<'_, AppState>,
     mut settings: AppSettingsDto,
 ) -> Result<AppSettingsDto, String> {
+    let _task = state.begin_task()?;
     settings.app_icon = normalize_app_icon(&settings.app_icon).into();
     settings.app_icon_backdrop = normalize_app_icon_backdrop(&settings.app_icon_backdrop).into();
     let json = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
     state.db.set_setting(SETTINGS_KEY, &json)?;
     crate::protocol::thumb::set_offline(settings.original_policy == OriginalPolicy::Offline);
     apply_app_icon(&settings.app_icon, &settings.app_icon_backdrop);
+    super::storage::schedule(&state,false);
     Ok(settings)
 }
 
@@ -242,65 +236,4 @@ pub fn get_system_capabilities(state: State<'_, AppState>) -> Result<SystemCapab
         arch: std::env::consts::ARCH.into(),
         os: std::env::consts::OS.into(),
     })
-}
-
-fn sum_jpg_dir_stats(dir: &Path) -> (usize, u64) {
-    let mut file_count = 0usize;
-    let mut total_bytes = 0u64;
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jpg") {
-                continue;
-            }
-            if let Ok(meta) = entry.metadata() {
-                if meta.is_file() {
-                    file_count += 1;
-                    total_bytes += meta.len();
-                }
-            }
-        }
-    }
-    (file_count, total_bytes)
-}
-
-#[tauri::command]
-pub fn get_thumb_cache_stats(state: State<'_, AppState>) -> Result<ThumbCacheStatsDto, String> {
-    let (base_count, base_bytes) = sum_jpg_dir_stats(&state.thumb_cache_dir);
-    let (hd_count, hd_bytes) = sum_jpg_dir_stats(&state.thumb_cache_dir.join("hd"));
-    Ok(ThumbCacheStatsDto {
-        file_count: base_count + hd_count,
-        total_bytes: base_bytes + hd_bytes,
-    })
-}
-
-#[tauri::command]
-pub fn clear_thumb_cache(state: State<'_, AppState>) -> Result<ThumbCacheStatsDto, String> {
-    if state.thumb_cache_dir.exists() {
-        let _ = std::fs::remove_dir_all(&state.thumb_cache_dir);
-    }
-    let _ = std::fs::create_dir_all(&state.thumb_cache_dir);
-    write_thumb_cache_marker(&state.thumb_cache_dir);
-    Ok(ThumbCacheStatsDto {
-        file_count: 0,
-        total_bytes: 0,
-    })
-}
-
-#[tauri::command]
-pub fn reset_library_index(state: State<'_, AppState>) -> Result<(), String> {
-    let _task = state.begin_task()?;
-    if state.current_progress().is_running {
-        return Err("请等待当前扫描结束后再重置索引".into());
-    }
-    let _studio = super::studio::exclusive()?;
-    super::studio::clear_cache(&state)?;
-    state.db.reset_library_index()?;
-    crate::engine::semantic::clear_index(&state)?;
-    if state.thumb_cache_dir.exists() {
-        let _ = std::fs::remove_dir_all(&state.thumb_cache_dir);
-    }
-    let _ = std::fs::create_dir_all(&state.thumb_cache_dir);
-    write_thumb_cache_marker(&state.thumb_cache_dir);
-    Ok(())
 }

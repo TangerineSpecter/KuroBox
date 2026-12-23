@@ -145,6 +145,7 @@ pub fn cleanup_assets(
             tracing::warn!(%err, "记录清理偏好反馈失败");
         }
         state.db.mark_assets_deleted(&succeeded, &category)?;
+        super::storage::schedule(&state,true);
     }
 
     Ok(CleanupResult {

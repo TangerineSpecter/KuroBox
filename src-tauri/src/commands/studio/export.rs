@@ -118,7 +118,7 @@ pub(super) fn one(
     };
     if r.action == Action::Photos {
         let (_, png) = render(s, a, r)?;
-        let tmp = tempfile::tempdir_in(cache(s)).map_err(err)?;
+        let tmp = crate::commands::storage::work(&cache(s))?;
         let file = tmp.path().join(filename);
         encode(&png, &file, format, r.quality.unwrap_or(95))?;
         let path = CString::new(file.as_os_str().as_encoded_bytes()).map_err(err)?;
@@ -176,7 +176,7 @@ pub(super) fn run(s: &AppState, app: &AppHandle, r: &Request) -> Result<Reply, S
         None
     };
     let staging = if r.zip {
-        Some(tempfile::tempdir().map_err(err)?)
+        Some(crate::commands::storage::work(&cache(s))?)
     } else {
         None
     };

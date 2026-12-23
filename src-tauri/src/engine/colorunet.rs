@@ -57,11 +57,10 @@ pub fn prepare(
     {
         return Ok(());
     }
-    let staging;
+    let staging = crate::commands::storage::work(dir.parent().ok_or("模型路径异常")?)?;
     let source = if let Some(from) = import {
         from.to_path_buf()
     } else {
-        staging = tempfile::tempdir_in(dir).map_err(err)?;
         let archive = staging.path().join("download.zip");
         let mut child = Command::new("/usr/bin/curl")
             .args([
@@ -116,20 +115,34 @@ pub fn prepare(
         }
         staging.path().join("ColorUNet")
     };
-    for &(name, _, sha) in files {
-        let dest = dir.join(name);
-        if !valid(&dest, sha) {
-            if !progress(if import.is_some() { 0.0 } else { 0.99 }) {
-                return Err("已取消".into());
-            }
-            let temp = tempfile::NamedTempFile::new_in(dir).map_err(err)?;
-            fs::copy(source.join(name), temp.path()).map_err(err)?;
-            if !valid(temp.path(), sha) {
-                return Err(format!("{name} 校验失败，请重新获取模型"));
-            }
-            temp.persist(dest).map_err(err)?;
+    let next = staging.path().join("model");
+    fs::create_dir(&next).map_err(err)?;
+    for &(name, _, sha) in &FILES {
+        if !progress(if import.is_some() { 0.0 } else { 0.99 }) {
+            return Err("已取消".into());
+        }
+        let existing = dir.join(name);
+        let src = if valid(&existing, sha) {
+            existing
+        } else if !reference && name == FILES[2].0 {
+            continue;
+        } else {
+            source.join(name)
+        };
+        let temp = next.join(name);
+        fs::copy(src, &temp).map_err(err)?;
+        if !valid(&temp, sha) {
+            return Err(format!("{name} 校验失败，请重新获取模型"));
         }
     }
+    if !progress(0.99) {
+        return Err("已取消".into());
+    }
+    crate::commands::storage::publish_package(
+        &next,
+        dir,
+        &[FILES[0].0, FILES[1].0, FILES[2].0, "meta.json"],
+    )?;
     progress(1.0);
     Ok(())
 }

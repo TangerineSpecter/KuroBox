@@ -1,8 +1,16 @@
 import { createPinia } from "pinia";
 import { createApp } from "vue";
 import App from "@/App.vue";
+import StorageRecovery from "@/components/common/StorageRecovery.vue";
+import { isTauriRuntime, tauriInvoke } from "@/api/tauri";
 import "@/styles/theme.css";
 
-const app = createApp(App);
-app.use(createPinia());
-app.mount("#app");
+async function start() {
+  const pending = isTauriRuntime() && await tauriInvoke<boolean>("storage_pending");
+  const app = createApp(pending ? StorageRecovery : App);
+  app.use(createPinia());
+  app.mount("#app");
+}
+void start().catch(e => {
+  document.querySelector("#app")!.textContent = "无法检查应用数据，请重新启动。" + String(e);
+});
