@@ -98,6 +98,8 @@ pub struct PhotoKitAssetRecord {
     pub media_subtypes: u32,
     pub content_id: Option<String>,
     pub filename: String,
+    #[serde(default)]
+    pub resource_skipped: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -128,7 +130,11 @@ extern "C" {
 
     fn mac_request_photokit_auth() -> i32;
 
-    fn mac_enumerate_photokit_assets(limit: u32, out_json_ptr: *mut *mut c_char) -> i32;
+    fn mac_enumerate_photokit_assets(
+        limit: u32,
+        known_mtimes_json: *const c_char,
+        out_json_ptr: *mut *mut c_char,
+    ) -> i32;
 
     fn mac_enumerate_photokit_albums(out_json_ptr: *mut *mut c_char) -> i32;
 
@@ -357,9 +363,20 @@ pub fn enumerate_photokit_album_asset_ids(_album_local_id: &str) -> Result<Vec<S
 }
 
 #[cfg(target_os = "macos")]
-pub fn enumerate_photokit_assets(limit: u32) -> Result<Vec<PhotoKitAssetRecord>, String> {
+pub fn enumerate_photokit_assets(
+    limit: u32,
+    known_mtimes: &std::collections::HashMap<&str, i64>,
+) -> Result<Vec<PhotoKitAssetRecord>, String> {
+    let known_c_str = if known_mtimes.is_empty() {
+        None
+    } else {
+        let json = serde_json::to_string(known_mtimes)
+            .map_err(|e| format!("failed to encode known PhotoKit mtimes: {e}"))?;
+        Some(CString::new(json).map_err(|e| format!("invalid known mtimes JSON: {e}"))?)
+    };
+    let known_ptr = known_c_str.as_ref().map_or(ptr::null(), |c| c.as_ptr());
     let mut ptr_out: *mut c_char = ptr::null_mut();
-    let rc = unsafe { mac_enumerate_photokit_assets(limit, &mut ptr_out) };
+    let rc = unsafe { mac_enumerate_photokit_assets(limit, known_ptr, &mut ptr_out) };
     if rc == -10 {
         return Err("尚未获得系统“照片”访问权限，请在系统设置中授权后重试".into());
     }
@@ -375,7 +392,10 @@ pub fn enumerate_photokit_assets(limit: u32) -> Result<Vec<PhotoKitAssetRecord>,
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn enumerate_photokit_assets(_limit: u32) -> Result<Vec<PhotoKitAssetRecord>, String> {
+pub fn enumerate_photokit_assets(
+    _limit: u32,
+    _known_mtimes: &std::collections::HashMap<&str, i64>,
+) -> Result<Vec<PhotoKitAssetRecord>, String> {
     Err("PhotoKit is only available on macOS".into())
 }
 

@@ -16,6 +16,7 @@ private struct PhotoKitAssetDTO: Encodable {
     let mediaSubtypes: UInt32
     let contentId: String?
     let filename: String
+    let resourceSkipped: Bool
 }
 
 private struct PhotoKitAlbumDTO: Encodable {
@@ -66,9 +67,11 @@ public func mac_request_photokit_auth() -> Int32 {
 }
 
 /// 枚举系统“照片”图库资产元数据（严禁下载原文件，仅读取本地索引及 dataSize/fileSize）。
+/// 当传入 knownMtimesJsonPtr（localId -> mtime 秒）且 modificationDate 未变化时，跳过耗时的 PHAssetResource IPC 查询。
 @_cdecl("mac_enumerate_photokit_assets")
 public func mac_enumerate_photokit_assets(
     _ limit: UInt32,
+    _ knownMtimesJsonPtr: UnsafePointer<CChar>?,
     _ outJsonPtr: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
 ) -> Int32 {
     guard let outJsonPtr else { return -1 }
@@ -80,6 +83,20 @@ public func mac_enumerate_photokit_assets(
     }
     guard status == .authorized || status == .limited else {
         return -10
+    }
+
+    var knownMtimes: [String: Int64] = [:]
+    if let knownMtimesJsonPtr {
+        let jsonStr = String(cString: knownMtimesJsonPtr)
+        if let data = jsonStr.data(using: .utf8),
+           let rawDict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            knownMtimes.reserveCapacity(rawDict.count)
+            for (k, v) in rawDict {
+                if let num = v as? NSNumber {
+                    knownMtimes[k] = num.int64Value
+                }
+            }
+        }
     }
 
     let options = PHFetchOptions()
@@ -94,6 +111,38 @@ public func mac_enumerate_photokit_assets(
 
     result.enumerateObjects { asset, _, _ in
         autoreleasepool {
+            // 位掩码：bit0=LivePhoto, bit1=Screenshot, bit2=Burst, bit3=RAW, bit4=Favorite, bit5=ScreenRecording
+            var subtypesMask: UInt32 = 0
+            if asset.mediaSubtypes.contains(.photoLive) { subtypesMask |= (1 << 0) }
+            if asset.mediaSubtypes.contains(.photoScreenshot) { subtypesMask |= (1 << 1) }
+            if asset.burstIdentifier != nil { subtypesMask |= (1 << 2) }
+            if asset.isFavorite { subtypesMask |= (1 << 4) }
+
+            let takenTs = Int64(asset.creationDate?.timeIntervalSince1970 ?? 0)
+            let modTs = Int64(asset.modificationDate?.timeIntervalSince1970 ?? Double(takenTs))
+            let mediaType = asset.mediaType == .video ? "video" : "image"
+
+            if let knownMtime = knownMtimes[asset.localIdentifier], knownMtime == modTs {
+                items.append(
+                    PhotoKitAssetDTO(
+                        localId: asset.localIdentifier,
+                        mediaType: mediaType,
+                        isCloudOnly: false,
+                        fileSize: 0,
+                        duration: asset.duration,
+                        takenAt: takenTs,
+                        mtime: modTs,
+                        width: asset.pixelWidth,
+                        height: asset.pixelHeight,
+                        mediaSubtypes: subtypesMask,
+                        contentId: asset.burstIdentifier,
+                        filename: "",
+                        resourceSkipped: true
+                    )
+                )
+                return
+            }
+
             let resources = PHAssetResource.assetResources(for: asset)
             var totalSize: Int64 = 0
             var primaryFilename = asset.localIdentifier
@@ -119,13 +168,7 @@ public func mac_enumerate_photokit_assets(
                 }
             }
 
-            // 位掩码：bit0=LivePhoto, bit1=Screenshot, bit2=Burst, bit3=RAW, bit4=Favorite, bit5=ScreenRecording
-            var subtypesMask: UInt32 = 0
-            if asset.mediaSubtypes.contains(.photoLive) { subtypesMask |= (1 << 0) }
-            if asset.mediaSubtypes.contains(.photoScreenshot) { subtypesMask |= (1 << 1) }
-            if asset.burstIdentifier != nil { subtypesMask |= (1 << 2) }
             if hasRaw { subtypesMask |= (1 << 3) }
-            if asset.isFavorite { subtypesMask |= (1 << 4) }
 
             let lowerName = primaryFilename.lowercased()
             if asset.mediaType == .video && (
@@ -136,10 +179,6 @@ public func mac_enumerate_photokit_assets(
             ) {
                 subtypesMask |= (1 << 5)
             }
-
-            let takenTs = Int64(asset.creationDate?.timeIntervalSince1970 ?? 0)
-            let modTs = Int64(asset.modificationDate?.timeIntervalSince1970 ?? Double(takenTs))
-            let mediaType = asset.mediaType == .video ? "video" : "image"
 
             items.append(
                 PhotoKitAssetDTO(
@@ -154,7 +193,8 @@ public func mac_enumerate_photokit_assets(
                     height: asset.pixelHeight,
                     mediaSubtypes: subtypesMask,
                     contentId: asset.burstIdentifier,
-                    filename: primaryFilename
+                    filename: primaryFilename,
+                    resourceSkipped: false
                 )
             )
         }

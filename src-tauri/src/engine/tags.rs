@@ -177,8 +177,10 @@ impl Database {
                             tags.extend(serde_json::from_str::<Vec<String>>(&json).unwrap_or_default());
                         }
                         if let Some(tone) = row.get::<_, Option<String>>(8)? {
-                            if tone != "monochrome" { tags.remove("manga_bw"); }
-                            tags.insert(tone);
+                            if tone != "unknown" {
+                                if tone != "monochrome" { tags.remove("manga_bw"); }
+                                tags.insert(tone);
+                            }
                         }
                         if row.get::<_, bool>(10)? {
                             tags.insert("colorized".into());

@@ -6,7 +6,7 @@ mod model;
 use crate::{
     db::repository::{AssetQueryFilter, MediaAssetDto},
     pipeline::{EVENT_SCAN_COMPLETED, EVENT_SCAN_PROGRESS},
-    protocol::thumb::generate_and_cache_thumbnail,
+    protocol::thumb::generate_and_cache_local_thumbnail,
     state::{AppState, ScanProgress},
 };
 use half::f16;
@@ -147,7 +147,7 @@ pub fn analyze(state: &AppState, app: Option<&AppHandle>, install: bool) -> Resu
                     model::prepare(state, app, false)?;
                     encoder = Some(model::Encoder::open(&state.model_dir)?);
                 }
-                let vector = generate_and_cache_thumbnail(
+                let vector = generate_and_cache_local_thumbnail(
                     &source,
                     &external,
                     "image",
@@ -178,7 +178,7 @@ pub fn analyze(state: &AppState, app: Option<&AppHandle>, install: bool) -> Resu
         return Ok(());
     }
     if install {
-        crate::engine::ink::backfill(state)?;
+        crate::engine::ink::backfill_with_progress(state, app, 3, "正在补全画面色彩属性")?;
     }
     state.db.refresh_content_tags(cancelled)?;
     index::sync(state, app)?;

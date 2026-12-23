@@ -225,6 +225,99 @@ pub fn cluster_by_phash(
     output
 }
 
+/// 基于 USearch HNSW 的向量近似相似聚类（异常时自动回退内存余弦检索），返回 len >= 2 的连通分组。
+pub fn cluster_by_feature_vectors(
+    candidates: &[(i64, Vec<f32>)],
+    level: SimilarityLevel,
+) -> Vec<Vec<i64>> {
+    use usearch::{Index, IndexOptions, MetricKind, ScalarKind};
+
+    let Some(dim) = candidates
+        .iter()
+        .find(|(_, vec)| !vec.is_empty())
+        .map(|(_, vec)| vec.len())
+    else {
+        return Vec::new();
+    };
+
+    let valid: Vec<(i64, &[f32])> = candidates
+        .iter()
+        .filter(|(_, vec)| {
+            vec.len() == dim && vec.iter().map(|v| v * v).sum::<f32>() > f32::EPSILON
+        })
+        .map(|(id, vec)| (*id, vec.as_slice()))
+        .collect();
+
+    if valid.len() < 2 {
+        return Vec::new();
+    }
+
+    let min_cosine = match level {
+        SimilarityLevel::Strict => 0.94,
+        SimilarityLevel::Standard => 0.89,
+        SimilarityLevel::Loose => 0.84,
+    };
+    let max_distance = (1.0 - min_cosine) + 1e-5;
+
+    let mut dsu = DisjointSet::new(valid.len());
+    let hnsw_ok = (|| -> Result<(), String> {
+        let index = Index::new(&IndexOptions {
+            dimensions: dim,
+            metric: MetricKind::Cos,
+            quantization: ScalarKind::F32,
+            ..Default::default()
+        })
+        .map_err(|e| e.to_string())?;
+        index.reserve(valid.len()).map_err(|e| e.to_string())?;
+
+        for (i, (_, vec)) in valid.iter().enumerate() {
+            index.add(i as u64, vec).map_err(|e| e.to_string())?;
+        }
+
+        let k = 9.min(valid.len());
+        for (i, (_, vec)) in valid.iter().enumerate() {
+            let matches = index.search(vec, k).map_err(|e| e.to_string())?;
+            for (key, dist) in matches.keys.into_iter().zip(matches.distances) {
+                let j = key as usize;
+                if j != i && j < valid.len() && dist <= max_distance {
+                    dsu.union(i, j);
+                }
+            }
+        }
+        Ok(())
+    })();
+
+    if hnsw_ok.is_err() {
+        let mut fallback = InMemoryCosineIndex::default();
+        for (id, vec) in &valid {
+            fallback.insert(*id, (*vec).to_vec());
+        }
+        let id_to_idx: HashMap<i64, usize> = valid
+            .iter()
+            .enumerate()
+            .map(|(i, (id, _))| (*id, i))
+            .collect();
+        for (i, (id, vec)) in valid.iter().enumerate() {
+            for (hit_id, _sim) in fallback.search_similar(vec, 8, min_cosine) {
+                if hit_id != *id {
+                    if let Some(&j) = id_to_idx.get(&hit_id) {
+                        dsu.union(i, j);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut clusters: HashMap<usize, Vec<i64>> = HashMap::new();
+    for (i, (id, _)) in valid.iter().enumerate() {
+        clusters.entry(dsu.find(i)).or_default().push(*id);
+    }
+    clusters
+        .into_values()
+        .filter(|member_ids| member_ids.len() >= 2)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,6 +371,21 @@ mod tests {
         assert_eq!(clusters.len(), 1);
         assert_eq!(clusters[0].0, "burst");
         assert_eq!(clusters[0].1, vec![10, 11]);
+    }
+
+    #[test]
+    fn clusters_similar_feature_vectors_via_hnsw() {
+        let candidates = vec![
+            (1, vec![1.0, 0.0, 0.0, 0.0]),
+            (2, vec![0.99, 0.14, 0.0, 0.0]), // 与 1 高度相似（cos > 0.98）
+            (3, vec![0.0, 1.0, 0.0, 0.0]),   // 正交
+            (4, vec![0.0, 0.0, 0.0, 0.0]),   // 零向量，应忽略
+            (5, vec![1.0, 0.0]),             // 异维向量，应忽略
+        ];
+        let mut groups = cluster_by_feature_vectors(&candidates, SimilarityLevel::Standard);
+        assert_eq!(groups.len(), 1);
+        groups[0].sort();
+        assert_eq!(groups[0], vec![1, 2]);
     }
 }
 

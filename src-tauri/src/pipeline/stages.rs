@@ -1,7 +1,6 @@
 use crate::db::repository::{AssetScanRow, SUBTYPE_SCREENSHOT};
 use crate::engine::cluster::{
-    cluster_by_phash, DisjointSet, HashCandidate, InMemoryCosineIndex, SimilarityLevel,
-    VectorIndex,
+    cluster_by_feature_vectors, cluster_by_phash, DisjointSet, HashCandidate, SimilarityLevel,
 };
 use crate::engine::dedup::{
     compute_dhash_64, compute_full_blake3, compute_partial_hash, compute_quality_metrics,
@@ -13,7 +12,9 @@ use crate::engine::scoring::{
 use crate::engine::utility::{classify_utility, UtilitySignals};
 use crate::ffi::swift_bridge;
 use crate::pipeline::{EVENT_LIBRARY_UPDATED, EVENT_SCAN_PROGRESS};
-use crate::protocol::thumb::generate_and_cache_thumbnail;
+use crate::protocol::thumb::{
+    generate_and_cache_local_thumbnail, generate_and_cache_thumbnail,
+};
 use crate::scanner::MediaSource;
 use crate::state::AppState;
 use rayon::prelude::*;
@@ -24,6 +25,9 @@ use tauri::{AppHandle, Emitter};
 
 /// 严格控制并发窗口（架构方案 6.3 节：防止内存峰值与 NPU 发热降频）
 const THUMB_BATCH_SIZE: usize = 32;
+/// Stage 3B Apple Vision 轻量并发参数（兼顾 NPU 吞吐与发热控制）
+const VISION_CONCURRENCY: usize = 3;
+const VISION_BATCH_SIZE: usize = 6;
 
 pub fn run_all_stages(
     app: Option<&AppHandle>,
@@ -42,7 +46,8 @@ pub fn run_all_stages(
 
     // ==================== Stage 0：极速资产建库 + 失效文件修剪 ====================
     emit_stage(app, state, 0, "Stage 0 · 极速资产建库", 0, 0);
-    let descriptors = source.enumerate()?;
+    let known_snapshots = state.db.load_source_asset_snapshots(&source_id)?;
+    let descriptors = source.enumerate(&known_snapshots)?;
     let total_found = descriptors.len();
     let (_updated, _skipped) = state.db.upsert_assets_batch(&descriptors)?;
 
@@ -152,7 +157,9 @@ pub fn run_all_stages(
             if let Some((dhash, w, h, blur, exposure, tone)) = computed {
                 if asset.media_type == "image" {
                     state.db.with_conn(|c| c.execute(
-                        "INSERT OR IGNORE INTO ink_analysis(asset_id,tone,tone_version) VALUES (?1,?2,2)",
+                        "INSERT INTO ink_analysis(asset_id,tone,tone_version) VALUES (?1,?2,2)
+                         ON CONFLICT(asset_id) DO UPDATE SET tone=excluded.tone, tone_version=2
+                         WHERE ink_analysis.tone='unknown'",
                         (asset.id, tone),
                     ))?;
                 }
@@ -203,12 +210,13 @@ pub fn run_all_stages(
         return Ok(());
     }
 
-    crate::engine::ink::backfill(state)?;
+    crate::engine::ink::backfill_with_progress(state, app, 2, "Stage 2 · 画面色彩属性分析")?;
 
     // ==================== Stage 3：本地规则废片判定 + 可选 Vision AI NPU 复合分析 ====================
     let refreshed_assets = state.db.load_active_assets_for_pipeline()?;
 
     // 3A. 始终先执行确定性本地规则废片识别（极快，覆盖短视频、严重模糊、过曝、低清小图）
+    let mut utility_rules: Vec<(i64, bool, String, String)> = Vec::new();
     for asset in &refreshed_assets {
         if cancelled(state) {
             return Ok(());
@@ -232,158 +240,131 @@ pub fn run_all_stages(
             exposure_score: asset.exposure_score,
             ocr_summary: None,
         }) {
-            let _ = state.db.upsert_asset_utility(
-                asset.id,
-                u.is_utility,
-                Some(&u.category),
-                Some(&u.reason),
-                None,
-                false,
-                None,
-                None,
-                None,
-                false,
-            );
+            utility_rules.push((asset.id, u.is_utility, u.category, u.reason));
         }
+    }
+    if !utility_rules.is_empty() {
+        let batch_refs: Vec<(i64, bool, &str, &str)> = utility_rules
+            .iter()
+            .map(|(id, is_util, cat, reason)| (*id, *is_util, cat.as_str(), reason.as_str()))
+            .collect();
+        let _ = state.db.upsert_asset_utility_rules_batch(&batch_refs);
     }
 
     // 3B. 开启 Vision AI 时执行 NPU 复合推理（FeaturePrint + 美学 + isUtility + 分类 + 二维码 + 按需 OCR）
     if enable_vision_ai {
         let enhanced = crate::engine::semantic::enabled(state);
         let missing = state.db.missing_classifications(enhanced)?;
-        // 保留原有的每轮 600 项复合分析预算，其余图片只补标签和 OCR。
-        let mut full_budget = 600;
-        let need_vision: Vec<_> = refreshed_assets
-            .iter()
-            .filter(|a| a.media_type == "image")
-            .filter_map(|a| {
-                if a.scan_stage < 3 && full_budget > 0 {
-                    full_budget -= 1;
-                    Some((a, false))
-                } else {
-                    let needs_ocr = a.media_subtypes & SUBTYPE_SCREENSHOT != 0
-                        || (1..600).contains(&a.width.max(a.height));
-                    (missing.contains(&a.id) && (!enhanced || needs_ocr)).then_some((a, true))
-                }
-            })
-            .collect();
-        let vision_total = need_vision.len();
-        emit_stage(
-            app,
-            state,
-            3,
-            "Stage 3 · Apple Silicon Vision 视觉分析",
-            0,
-            vision_total,
+        // 保留原有的每轮 600 项复合分析预算，其余图片只补标签和 OCR；优先本地可用图避免云端霸占队首。
+        let need_vision = select_vision_candidates(
+            &refreshed_assets,
+            &missing,
+            enhanced,
+            600,
+            |a| {
+                a.source_type == "local"
+                    || !a.is_cloud_only
+                    || state.thumb_cache_path(a.id).is_file()
+            },
         );
+        let vision_total = need_vision.len();
+        if vision_total > 0 {
+            emit_stage(
+                app,
+                state,
+                3,
+                "Stage 3 · Apple Silicon Vision 视觉分析",
+                0,
+                vision_total,
+            );
 
-        for (idx, (asset, tags_only)) in need_vision.into_iter().enumerate() {
-            if cancelled(state) {
-                return Ok(());
-            }
-            let cache_file = state.thumb_cache_path(asset.id);
-            if let Some(bytes) = generate_and_cache_thumbnail(
-                &asset.source_type, &asset.external_id, &asset.media_type, &cache_file,
-            ) {
-                let is_screenshot = (asset.media_subtypes & SUBTYPE_SCREENSHOT) != 0;
-                let small = (1..600).contains(&asset.width.max(asset.height));
-                let analysis = swift_bridge::analyze_image_vision(
-                    &bytes, is_screenshot || small, tags_only, !enhanced,
-                );
-                if tags_only {
-                    if let Ok(vision) = &analysis {
-                        state.db.save_classification(asset.id, vision, !enhanced)?;
-                    }
-                } else if let Ok(vision) = analysis {
-                    let labels_json = if enhanced { None } else { serde_json::to_string(&vision.labels).ok() };
-                    let util_class = classify_utility(&UtilitySignals {
-                        media_type: &asset.media_type,
-                        filename: &asset.filename,
-                        format_ext: &asset.format_ext,
-                        duration: asset.duration,
-                        width: asset.width,
-                        height: asset.height,
-                        taken_at: asset.taken_at,
-                        media_subtypes: asset.media_subtypes,
-                        is_vision_utility: vision.is_utility,
-                        has_barcode: vision.has_barcode,
-                        has_face: asset.has_face,
-                        blur_score: asset.blur_score,
-                        exposure_score: asset.exposure_score,
-                        ocr_summary: vision.ocr_text.as_deref(),
-                    });
+            let vision_pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(VISION_CONCURRENCY)
+                .build()
+                .ok();
+            let mut processed = 0usize;
 
-                    let (is_util, util_cat, mut util_reason) = match util_class {
-                        Some(u) => (u.is_utility, Some(u.category), Some(u.reason)),
-                        None => (vision.is_utility, None, None),
-                    };
+            for chunk in need_vision.chunks(VISION_BATCH_SIZE) {
+                if cancelled(state) {
+                    return Ok(());
+                }
 
-                    if is_util && util_cat.as_deref() == Some("document") {
-                        let ctx = serde_json::json!({
-                            "filename": asset.filename,
-                            "ocrSummary": vision.ocr_text,
-                            "isUtility": vision.is_utility,
-                            "hasBarcode": vision.has_barcode,
-                        });
-                        if let Ok(ai_summary) = swift_bridge::foundation_review_utility(&ctx.to_string()) {
-                            util_reason = Some(ai_summary);
+                let outcomes: Vec<Option<VisionWorkOutcome<'_>>> = match &vision_pool {
+                    Some(pool) => pool.install(|| {
+                        chunk
+                            .par_iter()
+                            .map(|&(asset, tags_only)| {
+                                run_vision_item(state, asset, tags_only, enhanced)
+                            })
+                            .collect()
+                    }),
+                    None => chunk
+                        .iter()
+                        .map(|&(asset, tags_only)| {
+                            run_vision_item(state, asset, tags_only, enhanced)
+                        })
+                        .collect(),
+                };
+
+                if cancelled(state) {
+                    return Ok(());
+                }
+
+                for outcome in outcomes.into_iter().flatten() {
+                    match outcome {
+                        VisionWorkOutcome::TagsOnly { asset, vision } => {
+                            state.db.save_classification(asset.id, &vision, !enhanced)?;
+                        }
+                        VisionWorkOutcome::Full {
+                            asset,
+                            vision,
+                            is_screenshot_or_small,
+                            labels_json,
+                            is_util,
+                            util_cat,
+                            util_reason,
+                            overall,
+                        } => {
+                            let vec_slice = if vision.feature_vec.is_empty() {
+                                None
+                            } else {
+                                Some(vision.feature_vec.as_slice())
+                            };
+                            let _ = state.db.upsert_asset_utility(
+                                asset.id,
+                                is_util,
+                                util_cat.as_deref(),
+                                util_reason.as_deref(),
+                                Some(vision.aesthetic_score),
+                                vision.has_barcode,
+                                labels_json.as_deref(),
+                                if is_screenshot_or_small {
+                                    Some(vision.ocr_text.as_deref().unwrap_or(""))
+                                } else {
+                                    None
+                                },
+                                vec_slice,
+                                true,
+                            );
+                            let _ = state.db.update_asset_aesthetics_and_score(
+                                asset.id,
+                                vision.aesthetic_score,
+                                vision.is_utility,
+                                asset.blur_score,
+                                asset.exposure_score,
+                                overall,
+                            );
                         }
                     }
-
-                    let vec_slice = if vision.feature_vec.is_empty() {
-                        None
-                    } else {
-                        Some(vision.feature_vec.as_slice())
-                    };
-
-                    let _ = state.db.upsert_asset_utility(
-                        asset.id,
-                        is_util,
-                        util_cat.as_deref(),
-                        util_reason.as_deref(),
-                        Some(vision.aesthetic_score),
-                        vision.has_barcode,
-                        labels_json.as_deref(),
-                        if is_screenshot || small { Some(vision.ocr_text.as_deref().unwrap_or("")) } else { None },
-                        vec_slice,
-                        true,
-                    );
-                    let ext = Path::new(&asset.filename)
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .map(|s| s.to_ascii_lowercase())
-                        .unwrap_or_default();
-                    let overall = compute_asset_overall_score(&SingleAssetScoreInput {
-                        width: asset.width,
-                        height: asset.height,
-                        format_ext: &ext,
-                        media_subtypes: asset.media_subtypes,
-                        aesthetic_score: Some(vision.aesthetic_score),
-                        blur_score: asset.blur_score,
-                        exposure_score: asset.exposure_score,
-                        has_face: asset.has_face,
-                        face_quality: asset.face_quality,
-                        has_closed_eye: asset.has_closed_eye,
-                        has_smile: asset.has_smile,
-                        is_utility: is_util,
-                    });
-                    let _ = state.db.update_asset_aesthetics_and_score(
-                        asset.id,
-                        vision.aesthetic_score,
-                        vision.is_utility,
-                        asset.blur_score,
-                        asset.exposure_score,
-                        overall,
-                    );
                 }
-            }
-            if (idx + 1) % 8 == 0 || idx + 1 == vision_total {
+
+                processed = (processed + chunk.len()).min(vision_total);
                 emit_stage(
                     app,
                     state,
                     3,
                     "Stage 3 · Apple Silicon Vision 视觉分析",
-                    idx + 1,
+                    processed,
                     vision_total,
                 );
             }
@@ -404,7 +385,9 @@ pub fn run_all_stages(
         refreshed_assets.len(),
     );
 
-    let (groups_count, dup_count) = run_clustering_and_scoring(state, similarity_level)?;
+    let (groups_count, dup_count) =
+        run_clustering_and_scoring_with_progress(app, state, similarity_level)?;
+    emit_stage(app, state, 4, "Stage 4 · 生成分组与刷新标签", 0, 0);
     state.db.refresh_content_tags(|| cancelled(state))?;
     state.update_progress(|p| {
         p.similar_groups_found = groups_count;
@@ -425,6 +408,14 @@ pub fn run_all_stages(
 
 /// 独立可复用的 Stage 4 & 5 聚类打分引擎：支持在切换相似度档位时秒级重算。
 pub fn run_clustering_and_scoring(
+    state: &AppState,
+    similarity_level: &str,
+) -> Result<(usize, usize), String> {
+    run_clustering_and_scoring_with_progress(None, state, similarity_level)
+}
+
+pub fn run_clustering_and_scoring_with_progress(
+    app: Option<&AppHandle>,
     state: &AppState,
     similarity_level: &str,
 ) -> Result<(usize, usize), String> {
@@ -510,41 +501,11 @@ pub fn run_clustering_and_scoring(
         .collect();
 
     if vec_candidates.len() >= 2 {
-        let min_cosine = match level {
-            SimilarityLevel::Strict => 0.94,
-            SimilarityLevel::Standard => 0.89,
-            SimilarityLevel::Loose => 0.84,
-        };
-        let mut index = InMemoryCosineIndex::default();
-        for (id, vec) in &vec_candidates {
-            index.insert(*id, vec.clone());
-        }
-        let id_to_idx: HashMap<i64, usize> = vec_candidates
-            .iter()
-            .enumerate()
-            .map(|(i, (id, _))| (*id, i))
-            .collect();
-        let mut dsu = DisjointSet::new(vec_candidates.len());
-        for (i, (id, vec)) in vec_candidates.iter().enumerate() {
-            for (hit_id, _sim) in index.search_similar(vec, 8, min_cosine) {
-                if hit_id != *id {
-                    if let Some(&j) = id_to_idx.get(&hit_id) {
-                        dsu.union(i, j);
-                    }
-                }
+        for member_ids in cluster_by_feature_vectors(&vec_candidates, level) {
+            for &id in &member_ids {
+                grouped_member_ids.insert(id);
             }
-        }
-        let mut clusters: HashMap<usize, Vec<i64>> = HashMap::new();
-        for (i, (id, _)) in vec_candidates.iter().enumerate() {
-            clusters.entry(dsu.find(i)).or_default().push(*id);
-        }
-        for member_ids in clusters.into_values() {
-            if member_ids.len() >= 2 {
-                for &id in &member_ids {
-                    grouped_member_ids.insert(id);
-                }
-                raw_groups.push(("similar".into(), member_ids));
-            }
+            raw_groups.push(("similar".into(), member_ids));
         }
     }
 
@@ -566,6 +527,7 @@ pub fn run_clustering_and_scoring(
 
     // Stage 5: 对已成组相似/连拍/重复候选图片精准运行 Apple Vision 美学与人脸质量检测
     let mut need_face_ids: Vec<i64> = Vec::new();
+    let mut seen_faces: HashSet<i64> = HashSet::new();
     let mut need_aesthetics_rows: Vec<AssetScanRow> = Vec::new();
     let mut seen_aesthetics: HashSet<i64> = HashSet::new();
     let asset_lookup: HashMap<i64, &AssetScanRow> = assets.iter().map(|a| (a.id, a)).collect();
@@ -584,52 +546,139 @@ pub fn run_clustering_and_scoring(
             {
                 need_aesthetics_rows.push((*a).clone());
             }
-            if (gt == "burst" || gt == "similar") && a.face_quality.is_none() {
+            if (gt == "burst" || gt == "similar")
+                && a.face_quality.is_none()
+                && seen_faces.insert(id)
+            {
                 need_face_ids.push(id);
             }
         }
     }
 
     let mut refreshed_needed = false;
+    let stage5_pool = if !need_aesthetics_rows.is_empty() || !need_face_ids.is_empty() {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(VISION_CONCURRENCY)
+            .build()
+            .ok()
+    } else {
+        None
+    };
 
     if !need_aesthetics_rows.is_empty() {
         let batch_rows: Vec<AssetScanRow> = need_aesthetics_rows.into_iter().take(600).collect();
-        for chunk in batch_rows.chunks(16) {
-            let scored_chunk: Vec<_> = chunk
-                .par_iter()
-                .filter_map(|row| score_single_row_with_vision(state, row))
-                .collect();
+        let total = batch_rows.len();
+        let mut done = 0usize;
+        if app.is_some() {
+            emit_stage(app, state, 4, "Stage 4 · 候选组美学评分", 0, total);
+        }
+        for chunk in batch_rows.chunks(8) {
+            if cancelled(state) {
+                break;
+            }
+            let scored_chunk: Vec<_> = match &stage5_pool {
+                Some(pool) => pool.install(|| {
+                    chunk
+                        .par_iter()
+                        .filter_map(|row| {
+                            if cancelled(state) {
+                                return None;
+                            }
+                            score_single_row_with_vision(state, row)
+                        })
+                        .collect()
+                }),
+                None => chunk
+                    .iter()
+                    .filter_map(|row| {
+                        if cancelled(state) {
+                            return None;
+                        }
+                        score_single_row_with_vision(state, row)
+                    })
+                    .collect(),
+            };
+            if cancelled(state) {
+                break;
+            }
             for (row, aes, is_vis_util, blur, exposure, overall) in scored_chunk {
                 if state
                     .db
-                    .update_asset_aesthetics_and_score(row.id, aes, is_vis_util, blur, exposure, overall)
+                    .update_asset_aesthetics_and_score(
+                        row.id, aes, is_vis_util, blur, exposure, overall,
+                    )
                     .is_ok()
                 {
                     refreshed_needed = true;
                 }
             }
+            done = (done + chunk.len()).min(total);
+            if app.is_some() {
+                emit_stage(app, state, 4, "Stage 4 · 候选组美学评分", done, total);
+            }
         }
     }
 
-    if !need_face_ids.is_empty() {
-        for id in need_face_ids.into_iter().take(240) {
-            let cache_file = state.thumb_cache_path(id);
-            if let Ok(bytes) = std::fs::read(&cache_file) {
-                if let Ok(face) = swift_bridge::analyze_faces(&bytes) {
-                    if state
-                        .db
-                        .update_asset_face_analysis(
-                            id,
-                            face.has_face,
-                            face.face_quality,
-                            face.has_closed_eye,
-                            face.has_smile,
-                        )
-                        .is_ok()
-                    {
-                        refreshed_needed = true;
-                    }
+    if !need_face_ids.is_empty() && !cancelled(state) {
+        let batch_ids: Vec<i64> = need_face_ids.into_iter().take(240).collect();
+        let total = batch_ids.len();
+        let mut done = 0usize;
+        if app.is_some() {
+            emit_stage(app, state, 4, "Stage 4 · 候选组人脸质量分析", 0, total);
+        }
+        for chunk in batch_ids.chunks(8) {
+            if cancelled(state) {
+                break;
+            }
+            let analyzed_chunk: Vec<(i64, swift_bridge::FaceAnalysis)> = match &stage5_pool {
+                Some(pool) => pool.install(|| {
+                    chunk
+                        .par_iter()
+                        .filter_map(|&id| {
+                            if cancelled(state) {
+                                return None;
+                            }
+                            let cache_file = state.thumb_cache_path(id);
+                            let bytes = std::fs::read(&cache_file).ok()?;
+                            let face = swift_bridge::analyze_faces(&bytes).ok()?;
+                            Some((id, face))
+                        })
+                        .collect()
+                }),
+                None => chunk
+                    .iter()
+                    .filter_map(|&id| {
+                        if cancelled(state) {
+                            return None;
+                        }
+                        let cache_file = state.thumb_cache_path(id);
+                        let bytes = std::fs::read(&cache_file).ok()?;
+                        let face = swift_bridge::analyze_faces(&bytes).ok()?;
+                        Some((id, face))
+                    })
+                    .collect(),
+            };
+            if cancelled(state) {
+                break;
+            }
+            for (id, face) in analyzed_chunk {
+                if state
+                    .db
+                    .update_asset_face_analysis(
+                        id,
+                        face.has_face,
+                        face.face_quality,
+                        face.has_closed_eye,
+                        face.has_smile,
+                    )
+                    .is_ok()
+                {
+                    refreshed_needed = true;
                 }
+            }
+            done = (done + chunk.len()).min(total);
+            if app.is_some() {
+                emit_stage(app, state, 4, "Stage 4 · 候选组人脸质量分析", done, total);
             }
         }
     }
@@ -653,12 +702,160 @@ pub fn run_clustering_and_scoring(
     Ok((groups_count, dup_extra_count))
 }
 
+enum VisionWorkOutcome<'a> {
+    TagsOnly {
+        asset: &'a AssetScanRow,
+        vision: swift_bridge::VisionAnalysis,
+    },
+    Full {
+        asset: &'a AssetScanRow,
+        vision: swift_bridge::VisionAnalysis,
+        is_screenshot_or_small: bool,
+        labels_json: Option<String>,
+        is_util: bool,
+        util_cat: Option<String>,
+        util_reason: Option<String>,
+        overall: f32,
+    },
+}
+
+fn run_vision_item<'a>(
+    state: &AppState,
+    asset: &'a AssetScanRow,
+    tags_only: bool,
+    enhanced: bool,
+) -> Option<VisionWorkOutcome<'a>> {
+    if cancelled(state) {
+        return None;
+    }
+    let cache_file = state.thumb_cache_path(asset.id);
+    let bytes = generate_and_cache_local_thumbnail(
+        &asset.source_type,
+        &asset.external_id,
+        &asset.media_type,
+        &cache_file,
+    )?;
+    let is_screenshot = (asset.media_subtypes & SUBTYPE_SCREENSHOT) != 0;
+    let small = (1..600).contains(&asset.width.max(asset.height));
+    let is_screenshot_or_small = is_screenshot || small;
+    let vision = swift_bridge::analyze_image_vision(
+        &bytes,
+        is_screenshot_or_small,
+        tags_only,
+        !enhanced,
+    )
+    .ok()?;
+
+    if tags_only {
+        return Some(VisionWorkOutcome::TagsOnly { asset, vision });
+    }
+
+    let labels_json = if enhanced {
+        None
+    } else {
+        serde_json::to_string(&vision.labels).ok()
+    };
+    let util_class = classify_utility(&UtilitySignals {
+        media_type: &asset.media_type,
+        filename: &asset.filename,
+        format_ext: &asset.format_ext,
+        duration: asset.duration,
+        width: asset.width,
+        height: asset.height,
+        taken_at: asset.taken_at,
+        media_subtypes: asset.media_subtypes,
+        is_vision_utility: vision.is_utility,
+        has_barcode: vision.has_barcode,
+        has_face: asset.has_face,
+        blur_score: asset.blur_score,
+        exposure_score: asset.exposure_score,
+        ocr_summary: vision.ocr_text.as_deref(),
+    });
+
+    let (is_util, util_cat, mut util_reason) = match util_class {
+        Some(u) => (u.is_utility, Some(u.category), Some(u.reason)),
+        None => (vision.is_utility, None, None),
+    };
+
+    if is_util && util_cat.as_deref() == Some("document") {
+        let ctx = serde_json::json!({
+            "filename": asset.filename,
+            "ocrSummary": vision.ocr_text,
+            "isUtility": vision.is_utility,
+            "hasBarcode": vision.has_barcode,
+        });
+        if let Ok(ai_summary) = swift_bridge::foundation_review_utility(&ctx.to_string()) {
+            util_reason = Some(ai_summary);
+        }
+    }
+
+    let ext = Path::new(&asset.filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let overall = compute_asset_overall_score(&SingleAssetScoreInput {
+        width: asset.width,
+        height: asset.height,
+        format_ext: &ext,
+        media_subtypes: asset.media_subtypes,
+        aesthetic_score: Some(vision.aesthetic_score),
+        blur_score: asset.blur_score,
+        exposure_score: asset.exposure_score,
+        has_face: asset.has_face,
+        face_quality: asset.face_quality,
+        has_closed_eye: asset.has_closed_eye,
+        has_smile: asset.has_smile,
+        is_utility: is_util,
+    });
+
+    Some(VisionWorkOutcome::Full {
+        asset,
+        vision,
+        is_screenshot_or_small,
+        labels_json,
+        is_util,
+        util_cat,
+        util_reason,
+        overall,
+    })
+}
+
+fn select_vision_candidates<'a>(
+    assets: &'a [AssetScanRow],
+    missing: &HashSet<i64>,
+    enhanced: bool,
+    full_budget: usize,
+    is_locally_ready: impl Fn(&AssetScanRow) -> bool,
+) -> Vec<(&'a AssetScanRow, bool)> {
+    let mut images: Vec<&'a AssetScanRow> = assets
+        .iter()
+        .filter(|a| a.media_type == "image")
+        .collect();
+    images.sort_by_key(|a| (!is_locally_ready(a), a.id));
+
+    let mut remaining_budget = full_budget;
+    images
+        .into_iter()
+        .filter_map(|a| {
+            if a.scan_stage < 3 && remaining_budget > 0 {
+                remaining_budget -= 1;
+                Some((a, false))
+            } else {
+                let needs_ocr = a.media_subtypes & SUBTYPE_SCREENSHOT != 0
+                    || (1..600).contains(&a.width.max(a.height));
+                (missing.contains(&a.id) && (!enhanced || needs_ocr)).then_some((a, true))
+            }
+        })
+        .collect()
+}
+
 fn score_single_row_with_vision(
     state: &AppState,
     row: &AssetScanRow,
 ) -> Option<(AssetScanRow, f32, bool, Option<f32>, Option<f32>, f32)> {
     let cache_file = state.thumb_cache_path(row.id);
-    let bytes = generate_and_cache_thumbnail(
+    let bytes = generate_and_cache_local_thumbnail(
         &row.source_type,
         &row.external_id,
         &row.media_type,
@@ -745,7 +942,7 @@ pub fn run_batch_vision_scoring(
     }
 
     if updated_any && !cancelled(state) {
-        return run_clustering_and_scoring(state, similarity_level);
+        return run_clustering_and_scoring_with_progress(app, state, similarity_level);
     }
 
     let groups_count = state.db.query_asset_groups(None, 500).map(|g| g.len()).unwrap_or(0);
@@ -1083,5 +1280,80 @@ mod tests {
         assert_eq!(groups.len(), 1);
         groups[0].sort();
         assert_eq!(groups[0], vec![1, 2]);
+    }
+
+    #[test]
+    fn vision_candidate_selection_prioritizes_locally_ready_assets() {
+        let make_row = |id: i64, is_cloud_only: bool, scan_stage: i32| AssetScanRow {
+            id,
+            source_type: "photokit".into(),
+            source_root: "macos-photos-library".into(),
+            external_id: format!("id-{id}"),
+            filename: format!("IMG_{id}.HEIC"),
+            format_ext: "heic".into(),
+            media_type: "image".into(),
+            is_cloud_only,
+            file_size: 1024,
+            duration: 0.0,
+            taken_at: 0,
+            width: 1200,
+            height: 900,
+            media_subtypes: 0,
+            content_id: None,
+            phash: Some(id),
+            scan_stage,
+            aesthetic_score: None,
+            blur_score: None,
+            exposure_score: None,
+            has_face: false,
+            face_quality: None,
+            has_closed_eye: false,
+            has_smile: false,
+            is_utility: false,
+            overall_score: None,
+        };
+
+        let assets = vec![
+            make_row(1, true, 2),
+            make_row(2, true, 2),
+            make_row(3, false, 2),
+            make_row(4, false, 2),
+        ];
+        let missing = HashSet::new();
+        let selected = select_vision_candidates(&assets, &missing, true, 2, |a| !a.is_cloud_only);
+        let ids: Vec<(i64, bool)> = selected.into_iter().map(|(a, t)| (a.id, t)).collect();
+        assert_eq!(ids, vec![(3, false), (4, false)]);
+    }
+
+    #[test]
+    fn upsert_asset_utility_rules_batch_skips_missing_asset_fk() {
+        let db = Database::open(Path::new(":memory:")).expect("open memory db");
+        db.with_conn(|c| {
+            c.execute(
+                "INSERT INTO assets(id,source_type,external_id,filename,mtime,file_size)
+                 VALUES (1,'local','/tmp/a.jpg','a.jpg',1,100)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let batch = vec![
+            (999_999, true, "blurry", "不存在的资产"),
+            (1, true, "blurry", "有效资产"),
+        ];
+        db.upsert_asset_utility_rules_batch(&batch)
+            .expect("batch should skip missing fk without rolling back valid rows");
+
+        let cat: String = db
+            .with_conn(|c| {
+                c.query_row(
+                    "SELECT utility_category FROM asset_analysis WHERE asset_id = 1",
+                    [],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(cat, "blurry");
     }
 }

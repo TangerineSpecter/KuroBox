@@ -432,6 +432,45 @@ impl Database {
         })
     }
 
+    /// Stage 0 增量枚举快照：一次索引查询读出当前数据源已入库资产的关键元数据。
+    pub fn load_source_asset_snapshots(
+        &self,
+        source_root: &str,
+    ) -> Result<std::collections::HashMap<String, crate::scanner::CachedAssetSnapshot>, String> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT external_id, filename, COALESCE(format_ext, ''), is_cloud_only,
+                        file_size, duration, mtime, COALESCE(taken_at, mtime),
+                        width, height, COALESCE(media_subtypes, 0)
+                 FROM assets
+                 WHERE source_root = ?1 AND deleted_at IS NULL",
+            )?;
+            let mut map = std::collections::HashMap::new();
+            let rows = stmt.query_map(params![source_root], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    crate::scanner::CachedAssetSnapshot {
+                        filename: r.get(1)?,
+                        format_ext: r.get(2)?,
+                        is_cloud_only: r.get::<_, i32>(3)? != 0,
+                        file_size: r.get(4)?,
+                        duration: r.get(5)?,
+                        mtime: r.get(6)?,
+                        taken_at: r.get(7)?,
+                        width: r.get(8)?,
+                        height: r.get(9)?,
+                        media_subtypes: r.get::<_, i64>(10)? as u32,
+                    },
+                ))
+            })?;
+            for row in rows {
+                let (ext_id, snap) = row?;
+                map.insert(ext_id, snap);
+            }
+            Ok(map)
+        })
+    }
+
     /// Stage 0 批量增量入库：相同 (external_id, file_size, mtime) 跳过，同时确保 source_root 补齐。
     pub fn upsert_assets_batch(&self, items: &[MediaDescriptor]) -> Result<(usize, usize), String> {
         self.with_conn(|conn| {
@@ -795,6 +834,35 @@ impl Database {
                     params![asset_id],
                 )?;
             }
+            Ok(())
+        })
+    }
+
+    pub fn upsert_asset_utility_rules_batch(
+        &self,
+        items: &[(i64, bool, &str, &str)],
+    ) -> Result<(), String> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "INSERT INTO asset_analysis (
+                        asset_id, is_utility, has_barcode, utility_category, utility_reason
+                     )
+                     SELECT id, ?2, 0, ?3, ?4 FROM assets WHERE id = ?1 AND deleted_at IS NULL
+                     ON CONFLICT(asset_id) DO UPDATE SET
+                        is_utility = excluded.is_utility,
+                        utility_category = excluded.utility_category,
+                        utility_reason = excluded.utility_reason",
+                )?;
+                for &(asset_id, is_utility, category, reason) in items {
+                    stmt.execute(params![asset_id, i32::from(is_utility), category, reason])?;
+                }
+            }
+            tx.commit()?;
             Ok(())
         })
     }

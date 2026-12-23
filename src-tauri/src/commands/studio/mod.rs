@@ -269,12 +269,38 @@ pub async fn studio_status(state: State<'_, AppState>, id: Option<i64>) -> Resul
         .await
         .map_err(err)?
 }
+pub(crate) fn cached_original_path(
+    s: &AppState,
+    id: i64,
+    source: &str,
+    path: &str,
+    mtime: i64,
+    file_size: i64,
+) -> Result<PathBuf, ()> {
+    if source == "local" {
+        let meta = fs::metadata(path).map_err(|_| ())?;
+        let disk_mtime = meta
+            .modified()
+            .map_err(|_| ())?
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        if !meta.is_file() || disk_mtime != mtime as u64 || meta.len() != file_size as u64 {
+            return Err(());
+        }
+    }
+    let version = blake3::hash(format!("{path}:{mtime}:{file_size}").as_bytes())
+        .to_hex()
+        .to_string();
+    Ok(cache(s).join(format!("{id}-{version}-original.png")))
+}
+
 // 旧版仅四个轻微偏色像素就会拦截。优先复查已缓存的原图，不触发 iCloud 下载。
 pub(crate) fn recheck_cached_tone(s: &AppState, id: i64) -> Result<bool, String> {
     let stale: bool = s.db.with_conn(|c| {
         c.query_row(
             "SELECT EXISTS(SELECT 1 FROM ink_analysis WHERE asset_id=?1
-             AND tone='low_saturation' AND tone_version=1)",
+             AND (tone='unknown' OR (tone='low_saturation' AND tone_version=1)))",
             [id],
             |r| r.get(0),
         )
@@ -296,7 +322,7 @@ pub(crate) fn recheck_cached_tone(s: &AppState, id: i64) -> Result<bool, String>
         s.db.with_conn(|c| {
             c.execute(
                 "UPDATE ink_analysis SET tone=?2,tone_version=2 WHERE asset_id=?1
-             AND tone='low_saturation' AND tone_version=1",
+             AND (tone='unknown' OR (tone='low_saturation' AND tone_version=1))",
                 (id, tone),
             )
         })?;

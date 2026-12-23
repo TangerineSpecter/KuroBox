@@ -152,22 +152,24 @@ public func mac_score_image_aesthetics(
         return -10
     }
 
-    let data = Data(bytes: imageBytes, count: imageLen)
-    let handler = VNImageRequestHandler(data: data, options: [:])
-    let aestheticsRequest = VNCalculateImageAestheticsScoresRequest()
+    return autoreleasepool {
+        let data = Data(bytes: imageBytes, count: imageLen)
+        let handler = VNImageRequestHandler(data: data, options: [:])
+        let aestheticsRequest = VNCalculateImageAestheticsScoresRequest()
 
-    do {
-        try handler.perform([aestheticsRequest])
-    } catch {
-        return -2
-    }
+        do {
+            try handler.perform([aestheticsRequest])
+        } catch {
+            return -2
+        }
 
-    guard let aesthetics = aestheticsRequest.results?.first else {
-        return -3
+        guard let aesthetics = aestheticsRequest.results?.first else {
+            return -3
+        }
+        outScore.pointee = aesthetics.overallScore
+        outIsUtility.pointee = aesthetics.isUtility
+        return 0
     }
-    outScore.pointee = aesthetics.overallScore
-    outIsUtility.pointee = aesthetics.isUtility
-    return 0
 }
 
 /// 仅对相似组候选图执行人脸质量评分（Vision）与闭眼/微笑检测（Core Image）。
@@ -189,47 +191,49 @@ public func mac_analyze_faces(
         status_code: 0
     )
 
-    let data = Data(bytes: imageBytes, count: imageLen)
-    let handler = VNImageRequestHandler(data: data, options: [:])
-    let faceQualityRequest = VNDetectFaceCaptureQualityRequest()
+    return autoreleasepool {
+        let data = Data(bytes: imageBytes, count: imageLen)
+        let handler = VNImageRequestHandler(data: data, options: [:])
+        let faceQualityRequest = VNDetectFaceCaptureQualityRequest()
 
-    do {
-        try handler.perform([faceQualityRequest])
-    } catch {
-        outResult.pointee.status_code = -2
-        return -2
-    }
-
-    if let faces = faceQualityRequest.results, !faces.isEmpty {
-        outResult.pointee.has_face = true
-        let qualities = faces.compactMap { $0.faceCaptureQuality }
-        if !qualities.isEmpty {
-            let avg = qualities.reduce(0, +) / Float(qualities.count)
-            outResult.pointee.face_quality = avg
+        do {
+            try handler.perform([faceQualityRequest])
+        } catch {
+            outResult.pointee.status_code = -2
+            return -2
         }
-    }
 
-    if let ciImage = CIImage(data: data) {
-        let detector = CIDetector(
-            ofType: CIDetectorTypeFace,
-            context: nil,
-            options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]
-        )
-        let features = detector?.features(
-            in: ciImage,
-            options: [
-                CIDetectorEyeBlink: true,
-                CIDetectorSmile: true
-            ]
-        ) as? [CIFaceFeature] ?? []
-
-        if !features.isEmpty {
+        if let faces = faceQualityRequest.results, !faces.isEmpty {
             outResult.pointee.has_face = true
-            outResult.pointee.has_closed_eye = features.contains { $0.leftEyeClosed || $0.rightEyeClosed }
-            outResult.pointee.has_smile = features.contains { $0.hasSmile }
+            let qualities = faces.compactMap { $0.faceCaptureQuality }
+            if !qualities.isEmpty {
+                let avg = qualities.reduce(0, +) / Float(qualities.count)
+                outResult.pointee.face_quality = avg
+            }
         }
-    }
 
-    outResult.pointee.status_code = 0
-    return 0
+        // 仅当 Vision 检测到人脸时再运行高开销的 CIDetector 提取闭眼/微笑属性
+        if outResult.pointee.has_face, let ciImage = CIImage(data: data) {
+            let detector = CIDetector(
+                ofType: CIDetectorTypeFace,
+                context: nil,
+                options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]
+            )
+            let features = detector?.features(
+                in: ciImage,
+                options: [
+                    CIDetectorEyeBlink: true,
+                    CIDetectorSmile: true
+                ]
+            ) as? [CIFaceFeature] ?? []
+
+            if !features.isEmpty {
+                outResult.pointee.has_closed_eye = features.contains { $0.leftEyeClosed || $0.rightEyeClosed }
+                outResult.pointee.has_smile = features.contains { $0.hasSmile }
+            }
+        }
+
+        outResult.pointee.status_code = 0
+        return 0
+    }
 }

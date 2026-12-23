@@ -38,3 +38,21 @@ half = "2"
 sha2 = "0.10"
 tempfile = "3"
 ort = { version = "=2.0.0-rc.15", features = ["coreml"] }
+
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.flate2]
+opt-level = 3
+
+[profile.dev.package.fdeflate]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3

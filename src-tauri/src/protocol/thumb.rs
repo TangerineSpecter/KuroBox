@@ -198,6 +198,7 @@ pub fn handle_thumb_protocol<R: Runtime>(
             max_pixel_size,
             asset_max_side,
             &cache_file,
+            true,
         ) {
             if is_hd {
                 prune_hd_cache_if_needed(&state.thumb_cache_dir.join("hd"), 400);
@@ -252,6 +253,25 @@ pub fn generate_and_cache_thumbnail(
     generate_and_cache_thumbnail_with_size(source_type, external_id, media_type, 384, cache_file)
 }
 
+/// 供后台 AI 批量分析阶段（Stage 3 Vision / SigLIP 2 / Stage 5）复用：
+/// 仅读取磁盘缓存、本地文件解码或零流量 PhotoKit 本地代理，绝不因弱网触发 8 秒 iCloud 超时阻塞。
+pub fn generate_and_cache_local_thumbnail(
+    source_type: &str,
+    external_id: &str,
+    media_type: &str,
+    cache_file: &Path,
+) -> Option<Vec<u8>> {
+    generate_and_cache_thumbnail_checked(
+        source_type,
+        external_id,
+        media_type,
+        384,
+        0,
+        cache_file,
+        false,
+    )
+}
+
 /// 支持自定义像素上限的缩略图/预览图解码与落盘缓存逻辑。
 pub fn generate_and_cache_thumbnail_with_size(
     source_type: &str,
@@ -267,6 +287,7 @@ pub fn generate_and_cache_thumbnail_with_size(
         max_pixel_size,
         0,
         cache_file,
+        true,
     )
 }
 
@@ -277,6 +298,7 @@ fn generate_and_cache_thumbnail_checked(
     max_pixel_size: u32,
     asset_max_side: u32,
     cache_file: &Path,
+    allow_cloud: bool,
 ) -> Option<Vec<u8>> {
     if let Ok(existing) = std::fs::read(cache_file) {
         if !is_thumb_undersized(&existing, max_pixel_size, asset_max_side) {
@@ -286,10 +308,10 @@ fn generate_and_cache_thumbnail_checked(
     }
 
     let bytes = if source_type == "photokit" {
-        // 两阶段拉取：阶段 1 严格 0 流量本地 proxy；仅缺失或降质时受 4 路并发门控限制拉取轻量预览
+        // 两阶段拉取：阶段 1 严格 0 流量本地 proxy；仅 allow_cloud=true 且非离线时受 4 路并发门控限制拉取轻量预览
         match swift_bridge::fetch_photokit_thumbnail(external_id, max_pixel_size, false) {
             Ok(b) => Some(b),
-            Err(-20) if !offline() => {
+            Err(-20) if allow_cloud && !offline() => {
                 let _guard = CloudFetchGuard::acquire();
                 swift_bridge::fetch_photokit_thumbnail(external_id, max_pixel_size, true).ok()
             }
@@ -458,5 +480,25 @@ mod tests {
         assert!(is_thumb_undersized(&small_360, 1024, 3207));
         assert!(!is_thumb_undersized(&crisp_1024, 1024, 3207));
         assert!(!is_thumb_undersized(&genuine_small_200, 1024, 200));
+    }
+
+    #[test]
+    fn local_thumbnail_helper_caches_local_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("source.jpg");
+        let cache = dir.path().join("thumbs").join("1.jpg");
+        let img = image::RgbImage::from_pixel(640, 480, image::Rgb([90, 120, 150]));
+        img.save(&src).unwrap();
+
+        let bytes = generate_and_cache_local_thumbnail(
+            "local",
+            src.to_str().unwrap(),
+            "image",
+            &cache,
+        )
+        .expect("should generate local thumbnail");
+        assert!(!bytes.is_empty());
+        assert!(cache.is_file());
+        assert_eq!(std::fs::read(&cache).unwrap(), bytes);
     }
 }

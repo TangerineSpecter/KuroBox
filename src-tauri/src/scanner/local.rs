@@ -2,10 +2,10 @@ use crate::db::repository::{
     SUBTYPE_LIVE_PHOTO, SUBTYPE_RAW, SUBTYPE_SCREENSHOT, SUBTYPE_SCREEN_RECORDING,
 };
 use crate::ffi::swift_bridge;
-use crate::scanner::{MediaDescriptor, MediaSource};
+use crate::scanner::{CachedAssetSnapshot, MediaDescriptor, MediaSource};
 use jwalk::WalkDir;
 use rayon::prelude::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -41,7 +41,10 @@ impl MediaSource for LocalDirectorySource {
             .unwrap_or_else(|| self.source_id())
     }
 
-    fn enumerate(&self) -> Result<Vec<MediaDescriptor>, String> {
+    fn enumerate(
+        &self,
+        known: &HashMap<String, CachedAssetSnapshot>,
+    ) -> Result<Vec<MediaDescriptor>, String> {
         if !self.root.exists() {
             return Err(format!("目录不存在: {}", self.root.display()));
         }
@@ -146,33 +149,60 @@ impl MediaSource for LocalDirectorySource {
                 let media_type = if is_video { "video" } else { "image" }.to_string();
 
                 let ext_id = path.to_string_lossy().into_owned();
-                let native_meta = swift_bridge::read_media_metadata(&ext_id, is_video).unwrap_or_default();
-                let taken_at = if native_meta.taken_at > 0 {
-                    native_meta.taken_at
-                } else {
-                    fallback_ts
-                };
+                let (width, height, duration, taken_at, mut subtypes) = match known.get(&ext_id) {
+                    Some(snap)
+                        if snap.file_size == file_size
+                            && snap.mtime == mtime
+                            && (snap.width > 0 || (is_video && snap.duration > 0.0)) =>
+                    {
+                        (
+                            snap.width,
+                            snap.height,
+                            snap.duration,
+                            snap.taken_at,
+                            snap.media_subtypes & !SUBTYPE_LIVE_PHOTO,
+                        )
+                    }
+                    _ => {
+                        let native_meta =
+                            swift_bridge::read_media_metadata(&ext_id, is_video).unwrap_or_default();
+                        let taken_at = if native_meta.taken_at > 0 {
+                            native_meta.taken_at
+                        } else {
+                            fallback_ts
+                        };
 
-                let mut subtypes: u32 = if is_video { 0 } else {
-                    crate::engine::tags::device_type(
-                        native_meta.make.as_deref().unwrap_or_default(),
-                        native_meta.model.as_deref().unwrap_or_default(),
-                    )
+                        let mut subtypes: u32 = if is_video {
+                            0
+                        } else {
+                            crate::engine::tags::device_type(
+                                native_meta.make.as_deref().unwrap_or_default(),
+                                native_meta.model.as_deref().unwrap_or_default(),
+                            )
+                        };
+                        if is_raw {
+                            subtypes |= SUBTYPE_RAW;
+                        }
+                        if !is_video
+                            && (is_screenshot_filename(&lower_name, &ext)
+                                || (ext == "png"
+                                    && !native_meta.has_camera_exif
+                                    && is_screen_like_dims(native_meta.width, native_meta.height)))
+                        {
+                            subtypes |= SUBTYPE_SCREENSHOT;
+                        }
+                        if is_video && is_screen_recording_filename(&lower_name) {
+                            subtypes |= SUBTYPE_SCREEN_RECORDING;
+                        }
+                        (
+                            native_meta.width,
+                            native_meta.height,
+                            native_meta.duration,
+                            taken_at,
+                            subtypes,
+                        )
+                    }
                 };
-                if is_raw {
-                    subtypes |= SUBTYPE_RAW;
-                }
-                if !is_video
-                    && (is_screenshot_filename(&lower_name, &ext)
-                        || (ext == "png"
-                            && !native_meta.has_camera_exif
-                            && is_screen_like_dims(native_meta.width, native_meta.height)))
-                {
-                    subtypes |= SUBTYPE_SCREENSHOT;
-                }
-                if is_video && is_screen_recording_filename(&lower_name) {
-                    subtypes |= SUBTYPE_SCREEN_RECORDING;
-                }
 
                 // 同目录同名图片 + .mov 识别为本地 Live Photo；同目录同名 RAW + JPG/HEIC 记录配对标识
                 let mut content_id = None;
@@ -198,11 +228,11 @@ impl MediaSource for LocalDirectorySource {
                     media_type,
                     is_cloud_only: false,
                     file_size,
-                    duration: native_meta.duration,
+                    duration,
                     mtime,
                     taken_at,
-                    width: native_meta.width,
-                    height: native_meta.height,
+                    width,
+                    height,
                     media_subtypes: subtypes,
                     content_id,
                 })
@@ -247,4 +277,60 @@ fn is_screen_recording_filename(lower_name: &str) -> bool {
         || lower_name.starts_with("screen recording")
         || lower_name.contains("录屏")
         || lower_name.contains("屏幕录制")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_enumerate_reuses_snapshot_for_unchanged_file_and_refreshes_on_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let img_path = dir.path().join("sample.jpg");
+        let img = image::RgbImage::from_pixel(320, 240, image::Rgb([100, 120, 140]));
+        img.save(&img_path).unwrap();
+
+        let meta = std::fs::metadata(&img_path).unwrap();
+        let mtime = meta
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let ext_id = img_path.to_string_lossy().into_owned();
+
+        let mut known = HashMap::new();
+        known.insert(
+            ext_id.clone(),
+            CachedAssetSnapshot {
+                filename: "sample.jpg".into(),
+                format_ext: "jpg".into(),
+                is_cloud_only: false,
+                file_size: meta.len() as i64,
+                duration: 0.0,
+                mtime,
+                taken_at: 999_888,
+                width: 4000,
+                height: 3000,
+                media_subtypes: SUBTYPE_LIVE_PHOTO,
+            },
+        );
+
+        let src = LocalDirectorySource::new(dir.path().to_path_buf());
+        let first = src.enumerate(&known).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].width, 4000);
+        assert_eq!(first[0].height, 3000);
+        assert_eq!(first[0].taken_at, 999_888);
+        // 没有同名 .mov 文件，SUBTYPE_LIVE_PHOTO 应被实时清除
+        assert_eq!(first[0].media_subtypes & SUBTYPE_LIVE_PHOTO, 0);
+
+        // 文件尺寸变化后应重新读取真实元数据
+        let img2 = image::RgbImage::from_pixel(640, 480, image::Rgb([10, 20, 30]));
+        img2.save(&img_path).unwrap();
+        let second = src.enumerate(&known).unwrap();
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].width, 640);
+        assert_eq!(second[0].height, 480);
+    }
 }
