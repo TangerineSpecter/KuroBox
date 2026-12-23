@@ -135,6 +135,7 @@ END;
 CREATE TABLE IF NOT EXISTS ink_analysis (
     asset_id INTEGER PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
     tone TEXT NOT NULL,
+    tone_version INTEGER NOT NULL DEFAULT 1,
     manual INTEGER
 );
 CREATE TRIGGER IF NOT EXISTS invalidate_ink

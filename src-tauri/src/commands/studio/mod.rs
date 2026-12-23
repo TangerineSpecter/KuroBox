@@ -116,6 +116,8 @@ pub struct Request {
     #[serde(default)]
     copy_color: bool,
     #[serde(default)]
+    repaint_ids: std::collections::HashSet<i64>,
+    #[serde(default)]
     skip_done: bool,
     #[serde(default)]
     tree: bool,
@@ -267,7 +269,46 @@ pub async fn studio_status(state: State<'_, AppState>, id: Option<i64>) -> Resul
         .await
         .map_err(err)?
 }
+// 旧版仅四个轻微偏色像素就会拦截。优先复查已缓存的原图，不触发 iCloud 下载。
+pub(crate) fn recheck_cached_tone(s: &AppState, id: i64) -> Result<bool, String> {
+    let stale: bool = s.db.with_conn(|c| {
+        c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM ink_analysis WHERE asset_id=?1
+             AND tone='low_saturation' AND tone_version=1)",
+            [id],
+            |r| r.get(0),
+        )
+    })?;
+    if !stale {
+        return Ok(false);
+    }
+    let Ok(a) = asset(s, id) else { return Ok(true) };
+    if a.verify().is_err() {
+        return Ok(true);
+    }
+    let paths = [
+        a.file(s, "original"),
+        s.thumb_hd_cache_path(id),
+        s.thumb_cache_path(id),
+    ];
+    if let Some(img) = paths.iter().find_map(|p| image::open(p).ok()) {
+        let tone = ink::tone(&img.into_rgb8());
+        s.db.with_conn(|c| {
+            c.execute(
+                "UPDATE ink_analysis SET tone=?2,tone_version=2 WHERE asset_id=?1
+             AND tone='low_saturation' AND tone_version=1",
+                (id, tone),
+            )
+        })?;
+        s.db.refresh_one_tag_set(id)?;
+    }
+    Ok(true)
+}
+
 fn status(s: &AppState, id: Option<i64>) -> Result<Status, String> {
+    if let Some(id) = id {
+        recheck_cached_tone(s, id)?;
+    }
     let a = id.map(|i| asset(s, i)).transpose()?;
     if let Some(item) = &a {
         item.verify()?;
@@ -373,7 +414,9 @@ fn thumbnail(s: &AppState, a: &Asset) -> Result<Vec<u8>, String> {
         .ok_or_else(|| "没有可用的预览图".into())
 }
 fn render(s: &AppState, a: &Asset, r: &Request) -> Result<(String, PathBuf), String> {
-    if !a.has("colorable") {
+    // 只有自动批处理需要按颜色筛选，单张与逐页指定的上色遵循用户选择。
+    let automatic = r.action == Action::Folder && !r.repaint_ids.contains(&a.id);
+    if automatic && !a.has("colorable") {
         return Err("仅支持已确认的黑白漫画或线稿".into());
     }
     a.verify()?;
@@ -392,7 +435,7 @@ fn render(s: &AppState, a: &Asset, r: &Request) -> Result<(String, PathBuf), Str
         .to_hex()
         .to_string();
     let dest = a.file(s, &key);
-    if dest.is_file() {
+    if !automatic && dest.is_file() {
         return Ok((key, dest));
     }
     let img = if preview {
@@ -401,18 +444,22 @@ fn render(s: &AppState, a: &Asset, r: &Request) -> Result<(String, PathBuf), Str
         image::open(original(s, a, r)?)
     }
     .map_err(err)?;
-    let tone = ink::tone(&img.to_rgb8());
-    if tone != "monochrome" {
-        if !preview {
+    if automatic {
+        let tone = ink::tone(&img.to_rgb8());
+        if tone != "monochrome" {
             s.db.with_conn(|c| {
                 c.execute(
-                    "UPDATE ink_analysis SET tone=?2,manual=NULL WHERE asset_id=?1",
+                    "UPDATE ink_analysis SET tone=?2,tone_version=2,manual=NULL WHERE asset_id=?1",
                     (a.id, tone),
                 )
             })?;
             s.db.refresh_one_tag_set(a.id)?;
+            return Err("检测到已有颜色，已跳过。可在批量列表指定重新上色".into());
         }
-        return Err("检测到已有颜色，已跳过".into());
+        // 单张手动生成的缓存也需要经过批处理的原图检测。
+        if dest.is_file() {
+            return Ok((key, dest));
+        }
     }
     let alpha = img
         .color()
@@ -511,8 +558,8 @@ fn execute(s: &AppState, app: &AppHandle, r: &Request) -> Result<Reply, String> 
                         return Err("图片已有颜色".into());
                     }
                     s.db.with_conn(|c| c.execute(
-                        "INSERT INTO ink_analysis(asset_id,tone,manual) VALUES (?1,?2,?3)
-                         ON CONFLICT(asset_id) DO UPDATE SET tone=excluded.tone,manual=excluded.manual",
+                        "INSERT INTO ink_analysis(asset_id,tone,manual,tone_version) VALUES (?1,?2,?3,2)
+                         ON CONFLICT(asset_id) DO UPDATE SET tone=excluded.tone,tone_version=2,manual=excluded.manual",
                         (a.id,tone,r.manual),
                     ))?;
                     s.db.refresh_one_tag_set(a.id)?;
@@ -596,9 +643,28 @@ mod tests {
     }
 
     #[test]
+    fn reopen_recovers_legacy_false_positive() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = setup(d.path());
+        s.db.with_conn(|c| {
+            c.execute(
+                "UPDATE ink_analysis SET tone='low_saturation',tone_version=1 WHERE asset_id=1",
+                [],
+            )
+        })
+        .unwrap();
+        s.db.refresh_one_tag_set(1).unwrap();
+        assert!(!asset(&s, 1).unwrap().has("colorable"));
+        let tags = status(&s, Some(1)).unwrap().tags;
+        assert!(tags.iter().any(|t| t == "colorable"));
+        assert!(!recheck_cached_tone(&s, 1).unwrap());
+    }
+
+    #[test]
     fn original_and_color_gate() {
         let d = tempfile::tempdir().unwrap();
-        let (s, r) = setup(d.path());
+        let (s, mut r) = setup(d.path());
+        r.action = Action::Folder;
         let a = asset(&s, 1).unwrap();
         assert!(a.has("colorable"));
         assert!(read_preview(&s, 1, "../page").is_none());
@@ -623,6 +689,51 @@ mod tests {
         assert!(!asset(&s, 1).unwrap().has("colorable"));
         clear_cache(&s).unwrap();
         assert!(!full.exists());
+    }
+
+    #[test]
+    #[ignore = "requires verified ColorUNet files"]
+    fn manual_color_render_and_batch_selection() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, mut r) = setup(d.path());
+        let root = std::env::var("KURO_COLOR_DIR").unwrap();
+        colorunet::prepare(&models(&s), true, Some(Path::new(&root)), |_| true).unwrap();
+        let a = asset(&s, 1).unwrap();
+        let full = original(&s, &a, &r).unwrap();
+        let mut page = image::open(&full).unwrap().into_rgb8();
+        for x in 0..100 {
+            page.put_pixel(x, 1, Rgb([255, 0, 0]));
+        }
+        page.save(&full).unwrap();
+        fs::create_dir_all(s.thumb_hd_cache_path(1).parent().unwrap()).unwrap();
+        page.save(s.thumb_hd_cache_path(1)).unwrap();
+        let raw = fs::read(&full).unwrap();
+        render(&s, &a, &r).unwrap();
+        r.action = Action::Folder;
+        assert!(render(&s, &a, &r).unwrap_err().contains("已有颜色"));
+        let a = asset(&s, 1).unwrap();
+        assert!(a.has("partial_color"));
+        r.action = Action::Preview;
+        render(&s, &a, &r).unwrap();
+        r.action = Action::Adjacent;
+        assert!(export::one(&s, None, &r, &a, None).unwrap().is_some());
+        r.action = Action::Folder;
+        let folder = d.path().join("batch");
+        fs::create_dir(&folder).unwrap();
+        assert!(export::one(&s, None, &r, &a, Some(&folder))
+            .unwrap()
+            .is_none());
+        r.repaint_ids.insert(1);
+        r.copy_color = true;
+        r.skip_done = true;
+        let saved = export::one(&s, None, &r, &a, Some(&folder))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            fs::read(saved).unwrap(),
+            fs::read(d.path().join("page_上色.png")).unwrap()
+        );
+        assert_eq!(fs::read(full).unwrap(), raw);
     }
 
     #[test]

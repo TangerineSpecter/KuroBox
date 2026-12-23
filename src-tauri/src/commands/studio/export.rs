@@ -87,12 +87,13 @@ pub(super) fn one(
     base: Option<&Path>,
 ) -> Result<Option<String>, String> {
     let original = r.action == Action::Raw;
-    let copy = !original
+    let automatic = r.action == Action::Folder && !r.repaint_ids.contains(&a.id);
+    let copy = automatic
         && !a.has("colorable")
         && r.copy_color
         && base.is_some()
         && (a.has("color") || a.has("partial_color") || a.has("low_saturation"));
-    if !original && !copy && (!a.has("colorable") || r.skip_done && a.done) {
+    if automatic && !copy && (!a.has("colorable") || r.skip_done && a.done) {
         return Ok(None);
     }
     let name = Path::new(&a.name);
@@ -148,7 +149,7 @@ pub(super) fn one(
         encode(&png, tmp.path(), format, r.quality.unwrap_or(95))?;
     }
     let target = publish(tmp, &dest)?;
-    if !original && !copy && !r.zip {
+    if automatic && !copy && !r.zip {
         record(s, a, &target)?
     }
     Ok(Some(target))
@@ -161,7 +162,7 @@ pub(super) fn run(s: &AppState, app: &AppHandle, r: &Request) -> Result<Reply, S
     let mut out = Reply::default();
     if r.action != Action::Folder {
         let a = asset(s, r.ids[0])?;
-        let target = one(s, Some(app), r, &a, None)?.ok_or("未标记为可上色")?;
+        let target = one(s, Some(app), r, &a, None)?.ok_or("未生成导出文件")?;
         out.message = if r.action == Action::Photos {
             target
         } else {

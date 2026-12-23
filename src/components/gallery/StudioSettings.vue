@@ -171,7 +171,7 @@ function openModelPage() {
             <div class="min-w-0">
               <div class="text-[12px] font-semibold text-[var(--ink-primary)]">含封面编码器</div>
               <div class="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                支持参考彩色封面统一色调（含 <code class="studio-code">ref-encoder-fp16.onnx</code>）
+                支持参考彩色封面统一色调
               </div>
             </div>
             <button
@@ -185,14 +185,6 @@ function openModelPage() {
               @click="reference = !reference"
             ></button>
           </div>
-
-          <p class="mt-2 border-t border-[var(--divider-light)] pt-2 text-[11px] leading-relaxed text-[var(--ink-muted)]">
-            手动导入时，请将
-            <code class="studio-code">colorizer-ref-fp16.onnx</code>、<code class="studio-code">null-tokens.bin</code>
-            以及可选的
-            <code class="studio-code">ref-encoder-fp16.onnx</code>
-            放在同一目录后选择导入。
-          </p>
         </template>
       </div>
 
@@ -418,16 +410,6 @@ function openModelPage() {
 .studio-switch:disabled {
   opacity: 0.55;
   cursor: not-allowed;
-}
-
-.studio-code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 10.5px;
-  padding: 1px 5px;
-  border-radius: 5px;
-  background: #EDE6D6;
-  color: var(--ink-secondary);
-  overflow-wrap: anywhere;
 }
 
 .studio-details summary {

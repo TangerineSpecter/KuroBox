@@ -53,6 +53,12 @@ impl Database {
 
 /// 兼容旧版本已落盘数据库，按需补齐新增列（在创建新索引之前执行）。
 fn ensure_migrations(conn: &Connection) -> rusqlite::Result<()> {
+    if table_exists(conn, "ink_analysis")?
+        && !table_columns(conn, "ink_analysis")?.contains("tone_version")
+    {
+        conn.execute("ALTER TABLE ink_analysis ADD COLUMN tone_version INTEGER NOT NULL DEFAULT 1", [])?;
+    }
+
     if table_exists(conn, "assets")? {
         let cols = table_columns(conn, "assets")?;
         if !cols.contains("source_root") {

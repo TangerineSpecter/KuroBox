@@ -152,7 +152,7 @@ pub fn run_all_stages(
             if let Some((dhash, w, h, blur, exposure, tone)) = computed {
                 if asset.media_type == "image" {
                     state.db.with_conn(|c| c.execute(
-                        "INSERT OR IGNORE INTO ink_analysis(asset_id,tone) VALUES (?1,?2)",
+                        "INSERT OR IGNORE INTO ink_analysis(asset_id,tone,tone_version) VALUES (?1,?2,2)",
                         (asset.id, tone),
                     ))?;
                 }

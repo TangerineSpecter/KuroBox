@@ -29,6 +29,7 @@ const skipDone = ref(true);
 const reveal = ref(false);
 const zip = ref(false);
 const permit = ref(false);
+const repaint = ref(new Set<number>());
 const selected = ref(new Set<number>());
 const list = ref<MediaAssetDto[]>([]);
 const listing = ref(false);
@@ -47,7 +48,18 @@ const watchOptions = [side, strength, cover];
 const link = (key: string) => asset.thumbUrl + (asset.thumbUrl.includes("?") ? "&" : "?") + "studio=" + key;
 const allowed = (a: MediaAssetDto) => a.contentTags?.includes("colorable") ||
   (copyColor.value && a.contentTags?.some(t => ["color", "low_saturation", "partial_color"].includes(t)));
+const needsModel = computed(() => !batch.value || candidates.value.some(a =>
+  repaint.value.has(a.id) || a.contentTags?.includes("colorable")));
+function togglePage(a: MediaAssetDto) {
+  if (selected.value.delete(a.id)) {
+    repaint.value.delete(a.id);
+  } else {
+    selected.value.add(a.id);
+    if (!allowed(a)) repaint.value.add(a.id);
+  }
+}
 function selectAll() {
+  repaint.value.clear();
   selected.value = new Set(list.value.filter(allowed).map(a => a.id));
 }
 function loadList(items: MediaAssetDto[]) {
@@ -74,7 +86,7 @@ async function wholeFolder() {
 }
 watch(copyColor, enabled => {
   for (const item of list.value) {
-    if (item.contentTags?.includes("colorable")) continue;
+    if (repaint.value.has(item.id) || item.contentTags?.includes("colorable")) continue;
     if (enabled && allowed(item)) selected.value.add(item.id);
     else selected.value.delete(item.id);
   }
@@ -85,6 +97,7 @@ watch(busy, v => emit("lock", v), { flush: "sync" });
 async function act(action: Action, manual?: boolean | null) {
   const data = await run(action, {
     ids: action === "folder" ? candidates.value.map(a => a.id) : [asset.id],
+    repaintIds: action === "folder" ? candidates.value.filter(a => repaint.value.has(a.id)).map(a => a.id) : [],
     reference: !!cover.value, cover: cover.value, manual, side: side.value, strength: strength.value,
     quality: quality.value, format: format.value, copyColor: copyColor.value, tree: tree.value,
     skipDone: action === "folder" && skipDone.value, zip: action === "folder" && zip.value,
@@ -95,7 +108,7 @@ async function act(action: Action, manual?: boolean | null) {
     const current = list.value.find(row => row.id === asset.id);
     if (current) {
       current.contentTags = status.value.tags;
-      if (!allowed(current)) selected.value.delete(asset.id);
+      if (!allowed(current) && !repaint.value.has(asset.id)) selected.value.delete(asset.id);
       else if (action === "manual") selected.value.add(asset.id);
     }
   }
@@ -144,58 +157,65 @@ onMounted(async () => {
         <span v-if="!batch">{{ tags.map(t => contentTagLabels[t]).filter(Boolean).join(' · ') || '暂未分类' }}</span>
         <template v-if="!batch && !tags.includes('colorized')">
           <button v-if="!eligible && !tags.some(t=>['color','partial_color','low_saturation'].includes(t))" @click="act('manual', true)">确认为黑白线稿</button>
-          <button v-if="eligible" @click="act('manual', false)">排除上色</button>
+          <button v-if="eligible" @click="act('manual', false)">排除自动上色</button>
           <button v-if="status?.manual != null" @click="act('manual', null)">恢复识别</button>
         </template>
       </div>
-      <p v-if="!batch && !eligible">仅处理黑白漫画和线稿。可在偏好设置开启增强分类，已含颜色的图片将跳过。</p>
-      <template v-if="batch || eligible">
+      <p v-if="!batch && !eligible">可直接上色。模型会根据灰度重新配色，原图保持不变。</p>
+      <div class="tools">
+        <label>质量 <select v-model.number="side"><option :value="512">极速</option><option :value="768">标准</option><option :value="1024">超清分块</option></select></label>
+        <label>色彩 {{ strength }}% <input v-model.number="strength" type="range" min="1" max="100"></label>
+        <label>参考封面 <select v-model="cover"><option :value="null">不使用</option><option v-for="c in covers" :key="c.id" :value="c.id">{{ c.filename }}</option></select></label>
+        <select v-model="format" aria-label="输出格式"><option value="png">PNG</option><option value="jpg">JPEG</option><option value="webp">WebP 无损</option></select>
+        <label v-if="format === 'jpg'">质量 <input v-model.number="quality" type="number" min="1" max="100" class="w-12"></label>
+      </div>
+      <template v-if="batch">
         <div class="tools">
-          <label>质量 <select v-model.number="side"><option :value="512">极速</option><option :value="768">标准</option><option :value="1024">超清分块</option></select></label>
-          <label>色彩 {{ strength }}% <input v-model.number="strength" type="range" min="1" max="100"></label>
-          <label>参考封面 <select v-model="cover"><option :value="null">不使用</option><option v-for="c in covers" :key="c.id" :value="c.id">{{ c.filename }}</option></select></label>
-          <select v-model="format" aria-label="输出格式"><option value="png">PNG</option><option value="jpg">JPEG</option><option value="webp">WebP 无损</option></select>
-          <label v-if="format === 'jpg'">质量 <input v-model.number="quality" type="number" min="1" max="100" class="w-12"></label>
+          <button @click="selectAll">全选可处理项</button><button @click="selected.clear(); repaint.clear()">清空</button>
+          <button v-if="asset.sourceType === 'local' && asset.sourceRoot" :disabled="listing" @click="wholeFolder">{{ listing ? "正在加载…" : "加载整个扫描目录" }}</button>
+          <label><input type="checkbox" v-model="copyColor">原样复制彩页</label>
+          <label><input type="checkbox" v-model="skipDone">跳过已导出</label>
+          <label><input type="checkbox" v-model="tree">保留目录</label>
+          <label><input type="checkbox" v-model="zip">ZIP</label>
+          <label v-if="!zip"><input type="checkbox" v-model="reveal">完成后打开</label>
         </div>
-        <template v-if="batch">
-          <div class="tools">
-            <button @click="selectAll">全选可处理项</button><button @click="selected.clear()">清空</button>
-            <button v-if="asset.sourceType === 'local' && asset.sourceRoot" :disabled="listing" @click="wholeFolder">{{ listing ? "正在加载…" : "加载整个扫描目录" }}</button>
-            <label><input type="checkbox" v-model="copyColor">原样复制彩页</label>
-            <label><input type="checkbox" v-model="skipDone">跳过已导出</label>
-            <label><input type="checkbox" v-model="tree">保留目录</label>
-            <label><input type="checkbox" v-model="zip">ZIP</label>
-            <label v-if="!zip"><input type="checkbox" v-model="reveal">完成后打开</label>
-          </div>
-          <div class="pages">
-            <label v-for="a in shown" :key="a.id" :title="a.filename">
-              <input v-model="selected" type="checkbox" :value="a.id" :disabled="!allowed(a)">
+        <p>默认只上色可处理项。手动勾选跳过的图片可重新上色，忽略原配色和已导出标记。</p>
+        <div class="pages">
+          <div class="page" v-for="a in shown" :key="a.id" :title="a.filename">
+            <label class="min-w-0">
+              <input type="checkbox" :checked="selected.has(a.id)" @change="togglePage(a)">
               <span class="truncate">{{ a.filename }}</span>
-              <small>{{ allowed(a) ? a.contentTags?.includes('colorable') ? '上色' : '复制' : '跳过' }}</small>
             </label>
-            <button v-if="list.length > limit" @click="limit += 100">再显示 100 张</button>
+            <select v-if="selected.has(a.id) && allowed(a)" :aria-label="a.filename + ' 处理方式'"
+              :value="repaint.has(a.id) ? 'repaint' : 'auto'"
+              @change="($event.target as HTMLSelectElement).value === 'repaint' ? repaint.add(a.id) : repaint.delete(a.id)">
+              <option value="auto">{{ a.contentTags?.includes('colorable') ? '自动上色' : '复制原图' }}</option>
+              <option value="repaint">重新上色</option>
+            </select>
+            <small v-else>{{ selected.has(a.id) ? '重新上色' : '跳过' }}</small>
           </div>
-          <div class="tools">
-            已选 {{ candidates.length }} / 已加载 {{ list.length }} 张 · 云端 {{ downloads.length }} 张（{{ totalBytes }}）
-            <label v-if="policy !== 'offline' && candidates.some(a=>a.sourceType==='photokit')"><input type="checkbox" v-model="permit">允许按需下载 iCloud 原图</label>
-            <button v-if="ready || !candidates.some(a => a.contentTags?.includes('colorable'))" class="gold" :disabled="!selected.size || listing" @click="act('folder')">{{ zip ? '导出 ZIP' : '选择目录并导出' }}</button>
-          </div>
-        </template>
-        <div v-if="!ready && (!batch || candidates.some(a => a.contentTags?.includes('colorable')))" class="tools">
-          ColorUNet · 本地推理
-          <button class="gold" @click="act('install')">下载{{ status?.installed ? '封面编码器（56 MB）' : cover ? '完整模型（122 MB）' : '上色模型（66 MB）' }}</button>
-          <button @click="act('import')">导入离线包</button>
+          <button v-if="list.length > limit" @click="limit += 100">再显示 100 张</button>
         </div>
-        <div v-else-if="!batch" class="tools">
-          <button @click="act('preview')">快速预览</button>
-          <button class="gold" @click="act('paint')">高清上色</button>
-          <button @click="act('save')">另存为</button>
-          <button v-if="!cloud" @click="act('adjacent')">存到原图目录</button>
-          <button @click="act('photos')">保存副本到相册</button>
-          <span v-if="quick && result">保存时使用原图重新上色</span>
-          <span v-if="cloud && !original">{{ policy === "offline" ? '仅使用本地资源' : '高清上色与保存会按需下载原图' }}</span>
+        <div class="tools">
+          已选 {{ candidates.length }} / 已加载 {{ list.length }} 张 · 云端 {{ downloads.length }} 张（{{ totalBytes }}）
+          <label v-if="policy !== 'offline' && candidates.some(a=>a.sourceType==='photokit')"><input type="checkbox" v-model="permit">允许按需下载 iCloud 原图</label>
+          <button v-if="ready || !needsModel" class="gold" :disabled="!selected.size || listing" @click="act('folder')">{{ zip ? '导出 ZIP' : '选择目录并导出' }}</button>
         </div>
       </template>
+      <div v-if="!ready && needsModel" class="tools">
+        ColorUNet · 本地推理
+        <button class="gold" @click="act('install')">下载{{ status?.installed ? '封面编码器（56 MB）' : cover ? '完整模型（122 MB）' : '上色模型（66 MB）' }}</button>
+        <button @click="act('import')">导入离线包</button>
+      </div>
+      <div v-else-if="!batch" class="tools">
+        <button @click="act('preview')">快速预览</button>
+        <button class="gold" @click="act('paint')">高清上色</button>
+        <button @click="act('save')">另存为</button>
+        <button v-if="!cloud" @click="act('adjacent')">存到原图目录</button>
+        <button @click="act('photos')">保存副本到相册</button>
+        <span v-if="quick && result">保存时使用原图重新上色</span>
+        <span v-if="cloud && !original">{{ policy === "offline" ? '仅使用本地资源' : '高清上色与保存会按需下载原图' }}</span>
+      </div>
       <details v-if="errors.length"><summary>查看失败详情</summary><p v-for="(error, i) in errors" :key="i">{{ error }}</p></details>
     </fieldset>
   </div>
@@ -214,5 +234,6 @@ label { display:flex; align-items:center; gap:5px; }
 input { accent-color:var(--accent-gold); }
 input[type=range] { width:90px; }
 .pages { display:grid; grid-template-columns:repeat(auto-fill,minmax(180px,1fr)); gap:6px; max-height:95px; overflow:auto; text-align:left; }
-.pages small { margin-left:auto; }
+.page { display:flex; align-items:center; gap:5px; min-width:0; }
+.page small, .page select { margin-left:auto; flex-shrink:0; }
 </style>
