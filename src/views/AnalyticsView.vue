@@ -297,7 +297,7 @@ function hourBarHeight(count: number): string {
 
 function weekdayBarHeight(count: number): string {
   if (count <= 0) return "4px";
-  return `${Math.max(6, Math.round((count / maxWeekdayCount.value) * 62))}px`;
+  return `${Math.max(6, Math.round((count / maxWeekdayCount.value) * 54))}px`;
 }
 
 function heatmapCellColor(cell: HeatmapCell): string {
@@ -921,13 +921,13 @@ function openCat(cat: CategoryKey) {
 
       <!-- 月度柱状图（按张数 / 按体积，点击可查看当月照片） -->
       <div v-else class="flex flex-col gap-1.5 pt-1">
-        <div class="grid h-[106px] grid-cols-12 items-end gap-1.5">
+        <div class="grid grid-cols-12 items-end gap-1.5">
           <button
             v-for="m in activeMonths"
             :key="m.month"
             type="button"
             :disabled="m.count === 0"
-            class="group flex h-[102px] flex-col items-center justify-end gap-1 rounded-[10px] px-1 py-1 transition"
+            class="group flex flex-col items-center justify-end gap-1.5 rounded-[10px] px-1 py-1.5 transition"
             :class="
               m.count > 0
                 ? 'cursor-pointer hover:bg-[#F4EFE2]'
@@ -936,7 +936,7 @@ function openCat(cat: CategoryKey) {
             :title="`${activeYearEntry ? `${activeYearEntry.year}.` : ''}${String(m.month).padStart(2, '0')} · ${m.count} 项${(m.sizeBytes ?? 0) > 0 ? ` · ${formatBytes(m.sizeBytes ?? 0)}` : ''}${m.count > 0 ? '（点击查看当月照片）' : ''}`"
             @click="openMonthBucket(m.month, m.count, m.sizeBytes ?? 0)"
           >
-            <span class="serif-num truncate max-w-full text-[10px] text-[var(--ink-secondary)]">
+            <span class="serif-num shrink-0 max-w-full truncate text-[10px] leading-tight text-[var(--ink-secondary)]">
               {{
                 activityMode === "size"
                   ? m.count > 0
@@ -945,7 +945,7 @@ function openCat(cat: CategoryKey) {
                   : m.count
               }}
             </span>
-            <div class="flex h-[60px] w-full items-end justify-center">
+            <div class="flex h-[60px] w-full shrink-0 items-end justify-center">
               <div
                 class="w-full max-w-[24px] rounded-t-[6px] rounded-b-[3px] transition-all group-hover:opacity-90"
                 :class="
@@ -961,7 +961,7 @@ function openCat(cat: CategoryKey) {
               ></div>
             </div>
             <span
-              class="text-[10.5px]"
+              class="shrink-0 text-[10.5px] leading-tight"
               :class="
                 (activityMode === 'size' ? (m.sizeBytes ?? 0) : m.count) === maxMonthlyValue &&
                 m.count > 0
@@ -1193,14 +1193,14 @@ function openCat(cat: CategoryKey) {
             <span>星期活跃分布</span>
             <span class="font-normal text-[var(--ink-muted)]">周一 — 周日</span>
           </div>
-          <div class="grid h-[76px] grid-cols-7 items-end gap-2 pt-1">
+          <div class="grid grid-cols-7 items-end gap-2 pt-1">
             <div
               v-for="wd in weekdayDistribution"
               :key="wd.label"
-              class="flex h-[68px] flex-col items-center justify-end gap-1"
+              class="flex flex-col items-center justify-end gap-1.5"
               :title="`周${wd.label} · ${wd.count} 项`"
             >
-              <div class="flex h-[54px] w-full items-end justify-center">
+              <div class="flex h-[54px] w-full shrink-0 items-end justify-center">
                 <div
                   class="w-full max-w-[22px] rounded-t-[5px] rounded-b-[2px] transition-all"
                   :class="
@@ -1214,7 +1214,7 @@ function openCat(cat: CategoryKey) {
                 ></div>
               </div>
               <span
-                class="text-[10.5px]"
+                class="shrink-0 text-[10.5px] leading-tight"
                 :class="
                   wd.count === maxWeekdayCount && wd.count > 0
                     ? 'font-bold text-[var(--accent-red)]'
@@ -1275,13 +1275,13 @@ function openCat(cat: CategoryKey) {
         </button>
       </div>
 
-      <div class="grid h-[106px] grid-cols-10 items-end gap-2 pt-1">
+      <div class="grid grid-cols-10 items-end gap-2 pt-1">
         <button
           v-for="bucket in scoreDistribution"
           :key="bucket.label"
           type="button"
           :disabled="bucket.count === 0"
-          class="group flex h-[102px] flex-col items-center justify-end gap-1 rounded-[10px] px-1 py-1 transition"
+          class="group flex flex-col items-center justify-end gap-1.5 rounded-[10px] px-1 py-1.5 transition"
           :class="
             bucket.count > 0
               ? 'cursor-pointer hover:bg-[#F4EFE2]'
@@ -1290,10 +1290,10 @@ function openCat(cat: CategoryKey) {
           :title="`${bucket.label} 分 · ${bucket.count} 张${bucket.count > 0 ? '（点击从高到低查看）' : ''}`"
           @click="openScoreBucket(bucket)"
         >
-          <span class="serif-num text-[10px] text-[var(--ink-secondary)]">
+          <span class="serif-num shrink-0 max-w-full truncate text-[10px] leading-tight text-[var(--ink-secondary)]">
             {{ bucket.count }}
           </span>
-          <div class="flex h-[64px] w-full items-end justify-center">
+          <div class="flex h-[64px] w-full shrink-0 items-end justify-center">
             <div
               class="w-full max-w-[26px] rounded-t-[6px] rounded-b-[3px] transition-all group-hover:opacity-90"
               :class="
@@ -1308,7 +1308,7 @@ function openCat(cat: CategoryKey) {
               :style="{ height: scoreBarHeight(bucket.count) }"
             ></div>
           </div>
-          <span class="serif-num text-[10px] text-[var(--ink-muted)]">
+          <span class="serif-num shrink-0 text-[10px] leading-tight text-[var(--ink-muted)]">
             {{ bucket.label }}
           </span>
         </button>
