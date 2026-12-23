@@ -107,7 +107,8 @@ export const useSettingsStore = defineStore("settings", () => {
   }
 
   async function updateSettings(patch: Partial<AppSettings>) {
-    const prevThreshold = settings.value.largeVideoThresholdMb;
+    const previous = settings.value;
+    const prevThreshold = previous.largeVideoThresholdMb;
     const nextPatch: Partial<AppSettings> = { ...patch };
     if (nextPatch.appIcon !== undefined) {
       nextPatch.appIcon = normalizeAppIcon(nextPatch.appIcon);
@@ -116,6 +117,7 @@ export const useSettingsStore = defineStore("settings", () => {
       nextPatch.appIconBackdrop = normalizeAppIconBackdrop(nextPatch.appIconBackdrop);
     }
     settings.value = { ...settings.value, ...nextPatch };
+    const changed = settings.value;
     if (nextPatch.appIcon !== undefined || nextPatch.appIconBackdrop !== undefined) {
       syncDocumentFavicon(settings.value.appIcon, settings.value.appIconBackdrop);
       if (!isTauriRuntime()) {
@@ -136,8 +138,11 @@ export const useSettingsStore = defineStore("settings", () => {
         const library = useLibraryStore();
         await library.refreshFromBackend(true);
       }
-    } catch {
-      // 非 Tauri 环境下忽略持久化错误
+    } catch (e) {
+      if (isTauriRuntime() && (patch.studioCacheMb !== undefined || patch.studioDays !== undefined)) {
+        if (settings.value === changed) settings.value = previous;
+        useLibraryStore().showToast("缓存设置未保存，请重试。" + String(e));
+      }
     }
   }
 

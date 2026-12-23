@@ -12,6 +12,8 @@ interface Report {
   classifier: number;
   paint: number;
   cache: number;
+  managed: number;
+  search: number;
   released: number;
   reset: boolean;
   details: { label: string; bytes: number; path: string }[];
@@ -73,8 +75,9 @@ async function clean() {
     if (action === "wipe") return;
     report.value = result;
     confirm.value = undefined;
-    notice.value = (result.warnings.length ? "部分项目需核对" : "清理完成") +
-      " · 已释放约 " + formatBytes(result.released) + " · 剩余 " + formatBytes(result.total);
+    notice.value = result.warnings.length
+      ? "部分项目需核对，请查看上方提示。"
+      : "清理完成 · 已释放约 " + formatBytes(result.released) + " · 剩余 " + formatBytes(result.total);
     if (result.reset) {
       await library.refreshFromBackend(true);
       await cleanup.refreshSwipeDeck();
@@ -83,7 +86,7 @@ async function clean() {
   } catch (e) {
     notice.value = String(e);
     if (action === "wipe" && await tauriInvoke<boolean>("storage_pending").catch(() => false)) {
-      location.reload();
+      window.dispatchEvent(new CustomEvent("kurobox-cleanup-interrupted", { detail: notice.value }));
       return;
     }
   } finally { busy.value = false; }
@@ -139,6 +142,10 @@ async function reveal(path: string) {
       </div>
       <div v-if="confirm" class="detail" role="group" :aria-label="actions[confirm][0]">
         <strong>确认{{ actions[confirm][0] }}？</strong>
+        <p v-if="!report.warnings.length">
+          {{ confirm === 'reset' ? '缓存和搜索数据约' : '预计释放约' }}
+          {{ formatBytes(confirm === 'wipe' ? report.managed : report.cache + (confirm === 'reset' ? report.search : 0)) }}
+        </p>
         <p>{{ actions[confirm][1] }}原照片和已保存的副本不受影响。</p>
         <div class="row">
           <button type="button" :disabled="busy" @click="confirm = undefined">取消</button>

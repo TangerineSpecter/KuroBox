@@ -48,6 +48,8 @@ impl Kind {
 pub struct Report {
     total: u64,
     cache: u64,
+    managed: u64,
+    search: u64,
     classifier: u64,
     paint: u64,
     details: Vec<Detail>,
@@ -303,6 +305,12 @@ impl Inventory {
                 continue;
             }
             r.total += f.bytes;
+            if !matches!(f.kind, Unknown | Web) {
+                r.managed += f.bytes;
+            }
+            if f.kind == Index {
+                r.search += f.bytes;
+            }
             if f.kind.cache() {
                 r.cache += f.bytes
             }
@@ -564,7 +572,7 @@ pub fn storage_pending(state: State<'_, AppState>) -> bool {
 pub fn dismiss_cleanup(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let _g = state.tasks.try_write().map_err(|_| "请稍后重试")?;
     let marker = pending(&state);
-    if fs::read(&marker).map_err(err)? != b"KuroBox cleanup v1" {
+    if !safe_root(&marker) || fs::read(&marker).map_err(err)? != b"KuroBox cleanup v1" {
         return Err("清理状态异常".into());
     }
     fs::remove_file(marker).map_err(err)?;
@@ -602,17 +610,19 @@ fn clear_web(window: tauri::WebviewWindow, full: bool) -> Result<(), String> {
         .map_err(|_| "未能确认网页数据清理结果，请重试".to_string())
 }
 
-fn reset(s: &AppState) -> Result<(), String> {
+fn reset(s: &AppState) -> Result<Option<String>, String> {
     s.db.reset_library_index()?;
-    s.db.with_conn(|conn| {
+    let compact = s.db.with_conn(|conn| {
         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         let free: i64 = conn.query_row("PRAGMA freelist_count", [], |row| row.get(0))?;
         if free >= 256 {
             conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
         }
         Ok(())
-    })
-    .map_err(|e| format!("记录已清空，数据库空间回收延后 · {e}"))
+    });
+    Ok(compact
+        .err()
+        .map(|e| format!("记录已清空，数据库空间回收延后 · {e}")))
 }
 
 fn mark_pending(s: &AppState) -> Result<(), String> {
@@ -622,9 +632,12 @@ fn mark_pending(s: &AppState) -> Result<(), String> {
     }
     if !marker.exists() {
         use std::io::Write;
-        let mut file = fs::File::create_new(&marker).map_err(err)?;
+        // A crash or ENOSPC must never leave a partial marker that blocks startup.
+        let staging = work(marker.parent().ok_or("清理路径异常")?)?;
+        let mut file = tempfile::NamedTempFile::new_in(staging.path()).map_err(err)?;
         file.write_all(b"KuroBox cleanup v1").map_err(err)?;
-        file.sync_all().map_err(err)?;
+        file.as_file().sync_all().map_err(err)?;
+        file.persist_noclobber(&marker).map_err(err)?;
     } else if fs::read(&marker).map_err(err)? != b"KuroBox cleanup v1" {
         return Err("清理状态异常".into());
     }
@@ -701,20 +714,27 @@ pub async fn clean_storage(
         }
         let resetting = action == "reset";
         if resetting {
-            if let Err(e) = reset(&s) {
-                if e.starts_with("记录已清空") {
-                    errors.push(e)
-                } else {
-                    return Err(e);
-                }
+            if let Some(warning) = reset(&s)? {
+                errors.push(warning);
             }
         }
         let inv = Inventory::scan(&s, false);
         errors.extend(inv.remove(|f| f.kind.cache() || (resetting && f.kind == Index), false));
         let mut after = Inventory::scan(&s, true).report();
         after.reset = resetting;
-        after.released = before.total.saturating_sub(after.total);
-        after.warnings.extend(errors);
+        if !inv.warnings.is_empty() {
+            errors.extend(inv.warnings);
+        }
+        if before.warnings.is_empty() && after.warnings.is_empty() {
+            after.released = before.total.saturating_sub(after.total);
+        } else {
+            errors.extend(before.warnings);
+        }
+        for error in errors {
+            if !after.warnings.contains(&error) {
+                after.warnings.push(error);
+            }
+        }
         drop(guard);
         Ok(after)
     })

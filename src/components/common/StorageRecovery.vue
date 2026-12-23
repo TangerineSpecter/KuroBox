@@ -2,7 +2,8 @@
 import { ref } from "vue";
 import { tauriInvoke } from "@/api/tauri";
 const busy = ref(false);
-const error = ref("");
+const props = defineProps<{ reason?: string }>();
+const error = ref(props.reason || "");
 async function resume(wipe: boolean) {
   busy.value = true;
   try {
