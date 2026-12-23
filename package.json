@@ -1,6 +1,6 @@
 {
   "name": "kurobox-desktop",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "type": "module",
   "description": "黑猫相册 (KuroBox) — macOS 本地离线智能照片清理桌面端",
