@@ -131,3 +131,20 @@ AFTER DELETE ON semantic_vectors
 BEGIN
     DELETE FROM app_settings WHERE key='siglip_snapshot';
 END;
+
+CREATE TABLE IF NOT EXISTS ink_analysis (
+    asset_id INTEGER PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+    tone TEXT NOT NULL,
+    manual INTEGER
+);
+CREATE TRIGGER IF NOT EXISTS invalidate_ink
+AFTER UPDATE OF file_size, mtime, deleted_at ON assets
+WHEN OLD.file_size <> NEW.file_size OR OLD.mtime <> NEW.mtime OR NEW.deleted_at IS NOT NULL
+BEGIN
+    DELETE FROM ink_analysis WHERE asset_id = NEW.id;
+END;
+-- 输出可位于尚未扫描的目录或 Photos 中，独立记录外部标识。
+CREATE TABLE IF NOT EXISTS ink_outputs (
+    target TEXT PRIMARY KEY, source TEXT NOT NULL, version TEXT NOT NULL, created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ink_source ON ink_outputs(source, version);

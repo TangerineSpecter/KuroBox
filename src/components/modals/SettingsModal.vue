@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StudioSettings from "@/components/gallery/StudioSettings.vue";
 import { computed, ref } from "vue";
 import { invokeRevealInFinder } from "@/api/commands";
 import { isTauriRuntime, openExternalUrl } from "@/api/tauri";
@@ -380,6 +381,7 @@ async function openLink(url: string) {
             </div>
           </div>
 
+          <StudioSettings v-if="inTauri" />
           <div class="setting-row">
             <div>
               <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">

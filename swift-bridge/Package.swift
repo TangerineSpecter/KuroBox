@@ -34,6 +34,7 @@ let package = Package(
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("UniformTypeIdentifiers")
             ]
-        )
+        ),
+        .testTarget(name: "MacBridgeTests", dependencies: ["MacBridge"])
     ]
 )

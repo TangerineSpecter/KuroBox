@@ -27,6 +27,8 @@ export type CategoryKey =
 export type SimilarityLevel = "strict" | "standard" | "loose";
 
 export const basicTagLabels = {
+  colorable: "可上色", colorized: "上色成品", monochrome: "黑白", low_saturation: "低饱和度",
+  partial_color: "局部彩色", color: "彩色",
   cat: "猫咪", dog: "狗狗", people: "人物", scenery: "风景", food: "美食", building: "建筑",
   game: "游戏", illustration: "插画", meme: "疑似表情包", shopping: "电商",
   chat: "聊天", payment: "支付", document: "文档", camera: "相机拍摄", phone: "手机拍摄", raw: "RAW"
@@ -365,6 +367,9 @@ export interface AppSettings {
   safeDeleteToTrash: boolean;
   similarityLevel: SimilarityLevel;
   enableVisionAi: boolean;
+  originalPolicy: "manual" | "view" | "zoom" | "offline";
+  studioCacheMb: number;
+  studioDays: number;
   appIcon: AppIconKey;
   appIconBackdrop: AppIconBackdropKey;
 }

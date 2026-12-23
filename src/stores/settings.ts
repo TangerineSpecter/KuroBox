@@ -33,6 +33,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   safeDeleteToTrash: true,
   similarityLevel: "standard",
   enableVisionAi: false,
+  originalPolicy: "manual",
+  studioCacheMb: 1024,
+  studioDays: 7,
   appIcon: DEFAULT_APP_ICON,
   appIconBackdrop: DEFAULT_APP_ICON_BACKDROP
 };

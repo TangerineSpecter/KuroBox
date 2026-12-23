@@ -6,6 +6,15 @@ use std::sync::{Condvar, Mutex, OnceLock};
 use tauri::http::{header, Response, StatusCode};
 use tauri::{Manager, Runtime, UriSchemeContext, UriSchemeResponder};
 
+use std::sync::atomic::{AtomicBool, Ordering};
+static OFFLINE: AtomicBool = AtomicBool::new(false);
+pub fn set_offline(offline: bool) {
+    OFFLINE.store(offline, Ordering::Relaxed);
+}
+pub fn offline() -> bool {
+    OFFLINE.load(Ordering::Relaxed)
+}
+
 const MAX_CONCURRENT_CLOUD_FETCHES: usize = 4;
 const CACHE_CONTROL_IMMUTABLE: &str = "public, max-age=86400";
 const CACHE_CONTROL_NO_STORE: &str = "no-store";
@@ -84,6 +93,10 @@ pub fn handle_thumb_protocol<R: Runtime>(
     let uri_path = request.uri().path().trim_start_matches('/').to_string();
     let query = request.uri().query().unwrap_or("");
     let has = |key| query.split('&').any(|kv| kv == key);
+    let studio = query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("studio="))
+        .map(str::to_owned);
     let is_hd = has("size=hd");
     let strict = has("preview=1");
     let local_base = strict && !is_hd && !query.split('&').any(|kv| kv.starts_with("retry="));
@@ -97,11 +110,19 @@ pub fn handle_thumb_protocol<R: Runtime>(
         };
 
         let state = app.state::<AppState>();
+        if let Some(key) = studio {
+            let data = crate::commands::studio::read_preview(&state, asset_id, &key);
+            responder.respond(match data {
+                Some(bytes) => build_image_response("image/png", bytes, CACHE_CONTROL_NO_STORE),
+                None => build_error_response(StatusCode::NOT_FOUND, "preview unavailable"),
+            });
+            return;
+        }
         // 动图只响应当前预览的独立请求，绝不读写 JPEG 缓存。
         if gif {
             let bytes = match state.db.get_asset_source_info(asset_id) {
                 Ok(Some((source, id, media, _, _))) if media == "image" => {
-                    gif_preview(&source, &id, cloud_gif)
+                    gif_preview(&source, &id, cloud_gif && !offline())
                 }
                 _ => None,
             };
@@ -268,7 +289,7 @@ fn generate_and_cache_thumbnail_checked(
         // 两阶段拉取：阶段 1 严格 0 流量本地 proxy；仅缺失或降质时受 4 路并发门控限制拉取轻量预览
         match swift_bridge::fetch_photokit_thumbnail(external_id, max_pixel_size, false) {
             Ok(b) => Some(b),
-            Err(-20) => {
+            Err(-20) if !offline() => {
                 let _guard = CloudFetchGuard::acquire();
                 swift_bridge::fetch_photokit_thumbnail(external_id, max_pixel_size, true).ok()
             }

@@ -422,7 +422,8 @@ impl Database {
     pub fn reset_library_index(&self) -> Result<(), String> {
         self.with_conn(|conn| {
             conn.execute_batch(
-                "DELETE FROM asset_groups;
+                "DELETE FROM ink_outputs;
+                 DELETE FROM asset_groups;
                  DELETE FROM asset_analysis;
                  DELETE FROM assets;
                  DELETE FROM scan_sources;",
@@ -440,7 +441,7 @@ impl Database {
 
             {
                 let mut select_stmt = tx.prepare_cached(
-                    "SELECT file_size, mtime, deleted_at, source_root, width, height, taken_at, media_subtypes
+                    "SELECT file_size, mtime, deleted_at, source_root, width, height, taken_at, media_subtypes, is_cloud_only
                      FROM assets WHERE external_id = ?1",
                 )?;
                 let mut fix_root_stmt = tx.prepare_cached(
@@ -450,7 +451,7 @@ impl Database {
                          height = CASE WHEN height = 0 THEN ?4 ELSE height END,
                          duration = CASE WHEN duration = 0 THEN ?5 ELSE duration END,
                          taken_at = CASE WHEN ?6 > 0 THEN ?6 ELSE taken_at END,
-                         media_subtypes = ?7
+                         media_subtypes = ?7, is_cloud_only = ?8
                      WHERE external_id = ?1",
                 )?;
                 let mut insert_stmt = tx.prepare_cached(
@@ -477,8 +478,9 @@ impl Database {
                         deleted_at = NULL",
                 )?;
 
+                type Existing = (i64, i64, Option<i64>, String, i32, i32, Option<i64>, u32, bool);
                 for item in items {
-                    let existing: Option<(i64, i64, Option<i64>, String, i32, i32, Option<i64>, u32)> =
+                    let existing: Option<Existing> =
                         select_stmt
                             .query_row(params![item.external_id], |r| {
                                 Ok((
@@ -490,11 +492,12 @@ impl Database {
                                     r.get(5)?,
                                     r.get(6)?,
                                     r.get(7)?,
+                                    r.get(8)?,
                                 ))
                             })
                             .optional()?;
 
-                    if let Some((old_size, old_mtime, deleted_at, old_root, old_w, old_h, old_taken, old_types)) =
+                    if let Some((old_size, old_mtime, deleted_at, old_root, old_w, old_h, old_taken, old_types, old_cloud)) =
                         existing
                     {
                         if old_size == item.file_size
@@ -502,6 +505,7 @@ impl Database {
                             && deleted_at.is_none()
                         {
                             if old_root != item.source_root
+                                || old_cloud != item.is_cloud_only
                                 || old_types != item.media_subtypes
                                 || (old_w == 0 && item.width > 0)
                                 || (old_h == 0 && item.height > 0)
@@ -515,6 +519,7 @@ impl Database {
                                     item.duration,
                                     item.taken_at,
                                     item.media_subtypes as i64,
+                                    item.is_cloud_only,
                                 ])?;
                             }
                             skipped += 1;
@@ -1289,7 +1294,8 @@ impl Database {
                         a.media_type, a.is_cloud_only, a.file_size, a.duration, COALESCE(a.taken_at, a.mtime),
                         a.width, a.height, a.media_subtypes, a.scan_stage, a.reviewed,
                         an.aesthetic_score, an.blur_score, COALESCE(an.is_utility, 0),
-                        an.utility_category, an.utility_reason, an.ocr_summary, an.overall_score
+                        an.utility_category, an.utility_reason, an.ocr_summary, an.overall_score,
+                        (SELECT json_group_array(tag) FROM asset_tags WHERE asset_id=a.id) AS content_tags
                  FROM assets a
                  LEFT JOIN asset_analysis an ON an.asset_id = a.id
                  WHERE a.deleted_at IS NULL
@@ -1855,7 +1861,8 @@ impl Database {
                             a.media_subtypes, a.scan_stage, a.reviewed,
                             an.aesthetic_score, an.blur_score, COALESCE(an.is_utility, 0),
                             an.utility_category, an.utility_reason, an.ocr_summary,
-                            an.overall_score
+                            an.overall_score,
+                        (SELECT json_group_array(tag) FROM asset_tags WHERE asset_id=a.id) AS content_tags
                      FROM assets a
                      LEFT JOIN asset_analysis an ON an.asset_id = a.id
                      WHERE a.deleted_at IS NULL
@@ -1918,7 +1925,8 @@ impl Database {
                         an.aesthetic_score, an.blur_score, COALESCE(an.is_utility, 0),
                         an.utility_category, an.utility_reason, an.ocr_summary,
                         an.overall_score,
-                        g.best_score, g.is_recommended, g.reason_tags
+                        g.best_score, g.is_recommended, g.reason_tags,
+                        (SELECT json_group_array(tag) FROM asset_tags WHERE asset_id=a.id) AS content_tags
                  FROM asset_groups g
                  JOIN assets a ON a.id = g.asset_id
                  LEFT JOIN asset_analysis an ON an.asset_id = a.id

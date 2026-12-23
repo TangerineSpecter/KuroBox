@@ -12,10 +12,26 @@ pub struct AppSettingsDto {
     pub safe_delete_to_trash: bool,
     pub similarity_level: String, // "strict" | "standard" | "loose"
     pub enable_vision_ai: bool,
+    #[serde(default)]
+    pub original_policy: OriginalPolicy,
+    #[serde(default)]
+    pub studio_cache_mb: u32,
+    #[serde(default)]
+    pub studio_days: u32,
     #[serde(default = "default_app_icon")]
     pub app_icon: String,
     #[serde(default = "default_app_icon_backdrop")]
     pub app_icon_backdrop: String,
+}
+
+#[derive(Debug, Copy, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum OriginalPolicy {
+    #[default]
+    Manual,
+    Zoom,
+    View,
+    Offline,
 }
 
 pub const DEFAULT_APP_ICON: &str = "polaroid-mist";
@@ -158,6 +174,9 @@ impl Default for AppSettingsDto {
             safe_delete_to_trash: true,
             similarity_level: "standard".into(),
             enable_vision_ai: false,
+            original_policy: OriginalPolicy::Manual,
+            studio_cache_mb: 1024,
+            studio_days: 7,
             app_icon: default_app_icon(),
             app_icon_backdrop: default_app_icon_backdrop(),
         }
@@ -202,6 +221,7 @@ pub fn save_app_settings(
     settings.app_icon_backdrop = normalize_app_icon_backdrop(&settings.app_icon_backdrop).into();
     let json = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
     state.db.set_setting(SETTINGS_KEY, &json)?;
+    crate::protocol::thumb::set_offline(settings.original_policy == OriginalPolicy::Offline);
     apply_app_icon(&settings.app_icon, &settings.app_icon_backdrop);
     Ok(settings)
 }
@@ -273,6 +293,8 @@ pub fn reset_library_index(state: State<'_, AppState>) -> Result<(), String> {
     if state.current_progress().is_running {
         return Err("请等待当前扫描结束后再重置索引".into());
     }
+    let _studio = super::studio::exclusive()?;
+    super::studio::clear_cache(&state)?;
     state.db.reset_library_index()?;
     crate::engine::semantic::clear_index(&state)?;
     if state.thumb_cache_dir.exists() {

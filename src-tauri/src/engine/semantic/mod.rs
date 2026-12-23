@@ -177,6 +177,9 @@ pub fn analyze(state: &AppState, app: Option<&AppHandle>, install: bool) -> Resu
     if cancelled() {
         return Ok(());
     }
+    if install {
+        crate::engine::ink::backfill(state)?;
+    }
     state.db.refresh_content_tags(cancelled)?;
     index::sync(state, app)?;
     if failed > 0 && install {

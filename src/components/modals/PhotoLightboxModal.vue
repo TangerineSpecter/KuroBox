@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { isTauriRuntime } from "@/api/tauri";
 import { useCleanupStore } from "@/stores/cleanup";
 import ReviewGrid from "@/components/gallery/ReviewGrid.vue";
+import StudioTools from "@/components/gallery/StudioTools.vue";
 import AssetPreview from "@/components/gallery/AssetPreview.vue";
 import ThumbImage from "@/components/gallery/ThumbImage.vue";
 import { useLibraryStore } from "@/stores/library";
@@ -66,6 +67,24 @@ function closePreview() {
 }
 
 const zoomed = ref(false);
+const original = ref("");
+const painted = ref("");
+const split = ref(100);
+const working = ref(false);
+const studioEntries = computed(() => lightbox.entries.map(e => e.asset));
+const studioAsset = computed(() => {
+  const a = lightbox.currentEntry?.asset;
+  return nativeWindow && !grid.value && a && a.mediaType === "image" && a.sourceType !== "demo" && !/\.gif$/i.test(a.filename) ? a : null;
+});
+watch(studioAsset, () => {
+  original.value = painted.value = "";
+  working.value = false;
+}, { flush: "sync" });
+function display(base: string, result: string, percent: number) {
+  original.value = base;
+  painted.value = result;
+  split.value = percent;
+}
 const pan = ref({ x: 0, y: 0 });
 const dragging = ref(false);
 const dragStart = ref({ x: 0, y: 0, originX: 0, originY: 0 });
@@ -165,6 +184,8 @@ watch(
 
 function onKeyDown(e: KeyboardEvent) {
   if (!lightbox.isOpen || e.isComposing) return;
+  if (working.value && e.key !== "Escape") return;
+  if (e.target instanceof Element && e.target.closest(".studio")) return;
   if (cleanup.savingReview || e.metaKey || e.ctrlKey || e.altKey) return;
   if (confirming.value) {
     if (e.key === "Escape") {
@@ -341,6 +362,7 @@ onBeforeUnmount(() => {
           @click.self="zoomed ? handleStageImageClick() : !cleanup.reviewActive && lightbox.close()"
         >
           <AssetPreview
+            v-if="!original && !painted"
             :key="lightbox.currentEntry.asset.id"
             :asset="lightbox.currentEntry.asset"
             lightbox
@@ -348,6 +370,13 @@ onBeforeUnmount(() => {
             :transform="zoomed ? `translate(${pan.x}px, ${pan.y}px) scale(2)` : 'translate(0px, 0px) scale(1)'"
             @zoom="handleStageImageClick"
           />
+          <div v-if="original || painted" class="relative h-full w-full" @click.stop="handleStageImageClick">
+            <img v-for="(url, index) in [original || toHdThumbUrl(lightbox.currentEntry.asset.thumbUrl), painted].filter(Boolean)"
+              :key="url" :src="url" draggable="false" :alt="index ? '上色预览' : '原图'"
+              class="absolute inset-0 h-full w-full object-contain"
+              :style="{ transform: zoomed ? `translate(${pan.x}px, ${pan.y}px) scale(2)` : '', clipPath: index ? `inset(0 ${100 - split}% 0 0)` : '' }"
+              @error="index ? painted = '' : original = ''" />
+          </div>
         </div>
 
         <button
@@ -368,6 +397,8 @@ onBeforeUnmount(() => {
       <footer
         class="flex shrink-0 flex-col gap-2.5 border-t border-white/10 bg-black/35 px-5 py-3"
       >
+        <StudioTools v-if="studioAsset" v-show="!confirming" :key="studioAsset.id" :asset="studioAsset"
+          :entries="studioEntries" :zoomed="zoomed" @display="display" @lock="working = $event" />
         <div v-if="cleanup.reviewActive && cleanup.modalError" class="text-center text-xs">
           后续项目加载失败
           <button class="cursor-pointer text-[var(--accent-gold)]" @click="cleanup.loadModalPage">重试</button>
@@ -388,10 +419,10 @@ onBeforeUnmount(() => {
             </span>
             <span class="serif-num">· {{ formatBytes(lightbox.currentEntry.asset.fileSize) }}</span>
             <span
-              v-if="lightbox.currentEntry.asset.isCloudOnly"
+              v-if="lightbox.currentEntry.asset.isCloudOnly && !original"
               class="rounded-full bg-[#2C465E] px-2 py-0.5 text-[10.5px] font-semibold text-[#CBE3F7]"
             >
-              iCloud 云端（零原图下载预览）
+              iCloud · 预览图
             </span>
             <span
               v-for="tag in lightbox.currentEntry.reasonTags || []"
@@ -458,7 +489,7 @@ onBeforeUnmount(() => {
             >{{ cleanup.keptIds.has(item.entry.asset.id) ? "保留" : selectedLabel }}</span>
           </button>
         </div>
-        <div v-if="cleanup.reviewActive" class="review-bar" :inert="cleanup.savingReview">
+        <div v-if="cleanup.reviewActive" class="review-bar" :inert="cleanup.savingReview || working">
           <template v-if="confirming">
             <div aria-live="polite" class="flex-1">
               保留并标为已整理 {{ cleanup.keptIds.size }} 项 · {{ selectedLabel }} {{ cleanup.selectedIds.size }} 项 ·

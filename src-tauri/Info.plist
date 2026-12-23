@@ -3,8 +3,8 @@
 <plist version="1.0">
 <dict>
   <key>NSPhotoLibraryUsageDescription</key>
-  <string>黑猫相册需要访问您的系统照片库以离线分析重复项、相似连拍与低价值废片，所有计算均在本地完成且不会下载 iCloud 原图。</string>
+  <string>黑猫相册需要访问您的系统照片库以离线分析重复项、相似连拍与低价值废片，所有计算均在本地完成，扫描不下载原图。查看和上色时按您的设置从 iCloud 加载原图。</string>
   <key>NSPhotoLibraryAddUsageDescription</key>
-  <string>黑猫相册需要相册写入权限以支持实况照片转静态图瘦身与安全整理。</string>
+  <string>黑猫相册需要相册写入权限以支持保存上色副本、实况照片转静态图瘦身与安全整理。</string>
 </dict>
 </plist>

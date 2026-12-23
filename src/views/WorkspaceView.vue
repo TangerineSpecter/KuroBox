@@ -71,7 +71,7 @@ function yearBarHeight(count: number): string {
               尚未索引任何照片库
             </div>
             <p class="mb-3.5 text-[12.5px] leading-[1.5] text-[var(--ink-muted)]">
-              100% 本地离线分析 · 支持 HEIC / RAW / 视频去重，连接系统相册绝不下载 iCloud 原图
+              100% 本地离线分析 · 支持 HEIC / RAW / 视频去重，扫描系统相册不下载 iCloud 原图
             </p>
             <div class="flex flex-wrap items-center gap-2">
               <button

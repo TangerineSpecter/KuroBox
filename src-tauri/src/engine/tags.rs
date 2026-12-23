@@ -136,7 +136,19 @@ impl Database {
 
     // 复用已有识别结果，分批更新变化的标签，避免长时间持有数据库锁。
     pub fn refresh_content_tags(&self, cancelled: impl Fn() -> bool) -> Result<(), String> {
-        let mut cursor = 0i64;
+        self.refresh_tag_range(0, i64::MAX, cancelled)
+    }
+
+    pub fn refresh_one_tag_set(&self, id: i64) -> Result<(), String> {
+        self.refresh_tag_range(id.saturating_sub(1), id, || false)
+    }
+
+    fn refresh_tag_range(
+        &self,
+        mut cursor: i64,
+        end: i64,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(), String> {
         while !cancelled() {
             let next = self.with_conn(|conn| {
                 let tx = conn.transaction()?;
@@ -146,10 +158,14 @@ impl Database {
                         COALESCE(an.top_labels, '[]'), COALESCE(an.ocr_summary, ''),
                         MAX(a.width, a.height) BETWEEN 1 AND 599,
                         (SELECT group_concat(tag, ',') FROM (SELECT tag FROM asset_tags WHERE asset_id=a.id ORDER BY tag)),
-                        (SELECT tags FROM semantic_vectors WHERE asset_id=a.id)
+                        (SELECT tags FROM semantic_vectors WHERE asset_id=a.id),
+                        (SELECT tone FROM ink_analysis WHERE asset_id=a.id),
+                        (SELECT manual FROM ink_analysis WHERE asset_id=a.id),
+                        EXISTS(SELECT 1 FROM ink_outputs WHERE target=a.external_id), a.filename,
+                        COALESCE(an.has_barcode,0)
                         FROM assets a LEFT JOIN asset_analysis an ON an.asset_id=a.id
-                        WHERE a.deleted_at IS NULL AND a.media_type='image' AND a.id>?1 ORDER BY a.id LIMIT 256")?;
-                    let mut rows = stmt.query([cursor])?;
+                        WHERE a.deleted_at IS NULL AND a.media_type='image' AND a.id>?1 AND a.id<=?2 ORDER BY a.id LIMIT 256")?;
+                    let mut rows = stmt.query([cursor, end])?;
                     let mut insert = tx.prepare("INSERT INTO asset_tags(asset_id, tag) VALUES (?1, ?2)")?;
                     while let Some(row) = rows.next()? {
                         let id: i64 = row.get(0)?;
@@ -159,6 +175,18 @@ impl Database {
                             .into_iter().map(str::to_owned).collect();
                         if let Some(json) = row.get::<_, Option<String>>(7)? {
                             tags.extend(serde_json::from_str::<Vec<String>>(&json).unwrap_or_default());
+                        }
+                        if let Some(tone) = row.get::<_, Option<String>>(8)? {
+                            if tone != "monochrome" { tags.remove("manga_bw"); }
+                            tags.insert(tone);
+                        }
+                        if row.get::<_, bool>(10)? {
+                            tags.insert("colorized".into());
+                        }
+                        let manual = row.get::<_, Option<bool>>(9)?;
+                        if !row.get::<_, String>(11)?.to_lowercase().ends_with(".gif")
+                            && !row.get::<_, bool>(12)? && super::ink::eligible(&tags, manual) {
+                            tags.insert("colorable".into());
                         }
                         if tags.iter().map(String::as_str).collect::<Vec<_>>().join(",") == row.get::<_, Option<String>>(6)?.unwrap_or_default() {
                             continue;

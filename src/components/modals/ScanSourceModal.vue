@@ -49,7 +49,7 @@ async function handleRescanSource(path: string, type: "local" | "photokit") {
               导入照片数据源
             </div>
             <div class="mt-0.5 text-[12px] text-[var(--ink-muted)]">
-              100% 本机离线扫描，支持 HEIC / RAW / 视频与 iCloud 零原图下载分析
+              本机分析，按需获取预览图，支持 HEIC / RAW / 视频与 iCloud 零原图下载分析
             </div>
           </div>
           <button
@@ -103,7 +103,7 @@ async function handleRescanSource(path: string, type: "local" | "photokit") {
                 </span>
               </div>
               <div class="mt-1 text-[12px] text-[var(--ink-muted)]">
-                自动请求相册授权，仅读取系统缓存缩略图与体积索引，绝不拉取云端原图
+                自动请求相册授权，扫描仅使用缩略图与体积索引，不主动加载原图
               </div>
             </div>
             <span

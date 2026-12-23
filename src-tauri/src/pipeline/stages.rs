@@ -114,7 +114,8 @@ pub fn run_all_stages(
             return Ok(());
         }
 
-        let results: Vec<(&AssetScanRow, Option<(i64, i32, i32, f32, f32)>)> = chunk
+        type Analysis = (i64, i32, i32, f32, f32, &'static str);
+        let results: Vec<(&AssetScanRow, Option<Analysis>)> = chunk
             .par_iter()
             .map(|&asset| {
                 let cache_file = state.thumb_cache_path(asset.id);
@@ -142,12 +143,19 @@ pub fn run_all_stages(
                 } else {
                     (img.width() as i32, img.height() as i32)
                 };
-                (asset, Some((dhash, w, h, blur, exposure)))
+                let tone = crate::engine::ink::tone(&img.to_rgb8());
+                (asset, Some((dhash, w, h, blur, exposure, tone)))
             })
             .collect();
 
         for (asset, computed) in results {
-            if let Some((dhash, w, h, blur, exposure)) = computed {
+            if let Some((dhash, w, h, blur, exposure, tone)) = computed {
+                if asset.media_type == "image" {
+                    state.db.with_conn(|c| c.execute(
+                        "INSERT OR IGNORE INTO ink_analysis(asset_id,tone) VALUES (?1,?2)",
+                        (asset.id, tone),
+                    ))?;
+                }
                 let ext = Path::new(&asset.filename)
                     .extension()
                     .and_then(|e| e.to_str())
@@ -194,6 +202,8 @@ pub fn run_all_stages(
     if cancelled(state) {
         return Ok(());
     }
+
+    crate::engine::ink::backfill(state)?;
 
     // ==================== Stage 3：本地规则废片判定 + 可选 Vision AI NPU 复合分析 ====================
     let refreshed_assets = state.db.load_active_assets_for_pipeline()?;
@@ -419,6 +429,12 @@ pub fn run_clustering_and_scoring(
     similarity_level: &str,
 ) -> Result<(usize, usize), String> {
     let mut assets = state.db.load_active_assets_for_pipeline()?;
+    let generated = state.db.with_conn(|c| {
+        let mut stmt = c.prepare("SELECT target FROM ink_outputs")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<HashSet<_>, _>>()
+    })?;
+    assets.retain(|a| !generated.contains(&a.external_id));
     let exact_groups = run_stage1_exact_dedup(state, &assets);
     let dup_extra_count: usize = exact_groups.iter().map(|g| g.len().saturating_sub(1)).sum();
 

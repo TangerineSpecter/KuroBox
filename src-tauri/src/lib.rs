@@ -58,6 +58,7 @@ pub fn run() {
                 .flatten()
                 .and_then(|json| serde_json::from_str::<commands::settings::AppSettingsDto>(&json).ok())
                 .unwrap_or_default();
+            protocol::thumb::set_offline(saved_settings.original_policy == commands::settings::OriginalPolicy::Offline);
             commands::settings::apply_app_icon(
                 &saved_settings.app_icon,
                 &saved_settings.app_icon_backdrop,
@@ -68,6 +69,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::studio::studio_run,
+            commands::studio::studio_cancel,
+            commands::studio::studio_status,
             updates::check_update,
             updates::install_update,
             engine::semantic::semantic_status,
