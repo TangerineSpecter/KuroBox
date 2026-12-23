@@ -7,7 +7,7 @@ import { openExternalUrl } from "@/api/tauri";
 import type { AppSettings } from "@/types/media";
 
 const MODEL_PAGE_URL =
-  "https://huggingface.co/PianoNic/ColorUNet-Manga-61M/tree/effe966e86dcdb563dbdb9bf071a8991d5ccd26e/onnx";
+  "https://github.com/TangerineSpecter/KuroBox/releases/tag/colorunet-fp16-v1";
 
 const originalPolicyOptions: Array<{
   value: AppSettings["originalPolicy"];
@@ -171,7 +171,7 @@ function openModelPage() {
             <div class="min-w-0">
               <div class="text-[12px] font-semibold text-[var(--ink-primary)]">含封面编码器</div>
               <div class="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                支持参考彩色封面统一色调
+                支持参考彩色封面统一色调。关闭后仅安装基础模型，下载包大小不变。
               </div>
             </div>
             <button
@@ -223,7 +223,7 @@ function openModelPage() {
               :disabled="busy"
               @click="runAction('model', 'install', { reference })"
             >
-              {{ status?.installed ? "校验并补齐" : reference ? "下载 122 MB" : "下载 66 MB" }}
+              {{ status?.installed ? "校验并补齐" : "下载 113 MB" }}
             </button>
             <button
               type="button"
@@ -238,7 +238,7 @@ function openModelPage() {
               class="inline-flex cursor-pointer items-center gap-1 rounded-[9px] border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1.5 text-[11.5px] font-semibold text-[var(--accent-blue)] transition hover:bg-[#EFE8D8]"
               @click="openModelPage"
             >
-              <span>PianoNic 模型页</span>
+              <span>GitHub 模型页</span>
               <svg aria-hidden="true" width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M2 10 10 2M3.5 2H10v6.5" />
               </svg>

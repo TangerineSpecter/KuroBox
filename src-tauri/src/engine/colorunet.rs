@@ -7,7 +7,9 @@ use ort::{session::Session, value::Tensor};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path, process::Command, thread, time::Duration};
 
-const REV: &str = "effe966e86dcdb563dbdb9bf071a8991d5ccd26e";
+const ARCHIVE_URL: &str = "https://github.com/TangerineSpecter/KuroBox/releases/download/colorunet-fp16-v1/ColorUNet-offline.zip";
+const ARCHIVE_SIZE: u64 = 112_737_615;
+const ARCHIVE_SHA: &str = "a571c4018fbcda44af3aabcd813eec781c19f023c6e8b11ecd4093b0292cd583";
 const FILES: [(&str, u64, &str); 3] = [
     (
         "colorizer-ref-fp16.onnx",
@@ -49,41 +51,86 @@ pub fn prepare(
 ) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(err)?;
     let files = &FILES[..if reference { 3 } else { 2 }];
-    let total = files.iter().map(|x| x.1).sum::<u64>() as f64;
-    let mut done = 0;
-    for &(name, size, sha) in files {
+    if files
+        .iter()
+        .all(|(name, _, sha)| valid(&dir.join(name), sha))
+    {
+        return Ok(());
+    }
+    let staging;
+    let source = if let Some(from) = import {
+        from.to_path_buf()
+    } else {
+        staging = tempfile::tempdir_in(dir).map_err(err)?;
+        let archive = staging.path().join("download.zip");
+        let mut child = Command::new("/usr/bin/curl")
+            .args([
+                "-q",
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--connect-timeout",
+                "20",
+                "--max-time",
+                "600",
+                "--max-filesize",
+                &ARCHIVE_SIZE.to_string(),
+                "-o",
+            ])
+            .arg(&archive)
+            .arg(ARCHIVE_URL)
+            .spawn()
+            .map_err(err)?;
+        loop {
+            let bytes = archive.metadata().map_or(0, |m| m.len());
+            if !progress(0.95 * bytes as f64 / ARCHIVE_SIZE as f64) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("已取消".into());
+            }
+            if let Some(status) = child.try_wait().map_err(err)? {
+                if !status.success() {
+                    return Err("GitHub 下载失败，可从偏好设置导入离线模型".into());
+                }
+                break;
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+        if !valid(&archive, ARCHIVE_SHA) {
+            return Err("上色模型压缩包校验失败，请重新下载".into());
+        }
+        if !progress(0.96) {
+            return Err("已取消".into());
+        }
+        let status = Command::new("/usr/bin/unzip")
+            .args(["-qq", "-n"])
+            .arg(&archive)
+            .arg("-d")
+            .arg(staging.path())
+            .status()
+            .map_err(err)?;
+        if !status.success() {
+            return Err("上色模型解压失败，请检查剩余磁盘空间".into());
+        }
+        staging.path().join("ColorUNet")
+    };
+    for &(name, _, sha) in files {
         let dest = dir.join(name);
         if !valid(&dest, sha) {
-            let temp = tempfile::NamedTempFile::new_in(dir).map_err(err)?;
-            if let Some(from) = import {
-                fs::copy(from.join(name), temp.path()).map_err(err)?;
-            } else {
-                let mut child=Command::new("/usr/bin/curl").args(["-q","-fsSL","--proto","=https","--proto-redir","=https","--connect-timeout","20","--max-time","600","--max-filesize",&size.to_string(),"-o"])
-                    .arg(temp.path()).arg(format!("https://huggingface.co/PianoNic/ColorUNet-Manga-61M/resolve/{REV}/onnx/{name}")).spawn().map_err(err)?;
-                loop {
-                    if !progress(
-                        (done + temp.as_file().metadata().map_or(0, |m| m.len())) as f64 / total,
-                    ) {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err("已取消".into());
-                    }
-                    if let Some(status) = child.try_wait().map_err(err)? {
-                        if !status.success() {
-                            return Err("下载失败，可从偏好设置导入离线模型".into());
-                        }
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(200));
-                }
+            if !progress(if import.is_some() { 0.0 } else { 0.99 }) {
+                return Err("已取消".into());
             }
+            let temp = tempfile::NamedTempFile::new_in(dir).map_err(err)?;
+            fs::copy(source.join(name), temp.path()).map_err(err)?;
             if !valid(temp.path(), sha) {
                 return Err(format!("{name} 校验失败，请重新获取模型"));
             }
             temp.persist(dest).map_err(err)?;
         }
-        done += size;
     }
+    progress(1.0);
     Ok(())
 }
 fn session(dir: &Path, i: usize) -> Result<Session, String> {
@@ -251,6 +298,18 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "downloads the published ColorUNet release"]
+    fn install_github_release() {
+        let dir = tempfile::tempdir().unwrap();
+        prepare(dir.path(), true, None, |_| true).unwrap();
+        assert!(installed(dir.path(), true));
+        assert!(FILES
+            .iter()
+            .all(|(n, _, sha)| valid(&dir.path().join(n), sha)));
+        prepare(dir.path(), true, None, |_| panic!("重复下载")).unwrap();
+    }
+
     #[test]
     #[ignore = "requires verified ColorUNet files"]
     fn real_model() {

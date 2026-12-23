@@ -98,7 +98,7 @@ async function act(action: Action, manual?: boolean | null) {
   const data = await run(action, {
     ids: action === "folder" ? candidates.value.map(a => a.id) : [asset.id],
     repaintIds: action === "folder" ? candidates.value.filter(a => repaint.value.has(a.id)).map(a => a.id) : [],
-    reference: !!cover.value, cover: cover.value, manual, side: side.value, strength: strength.value,
+    reference: action === "install" || !!cover.value, cover: cover.value, manual, side: side.value, strength: strength.value,
     quality: quality.value, format: format.value, copyColor: copyColor.value, tree: tree.value,
     skipDone: action === "folder" && skipDone.value, zip: action === "folder" && zip.value,
     reveal: reveal.value, network: policy.value !== "offline" && (action === "folder" ? permit.value : true)
@@ -204,8 +204,8 @@ onMounted(async () => {
       </template>
       <div v-if="!ready && needsModel" class="tools">
         ColorUNet · 本地推理
-        <button class="gold" @click="act('install')">下载{{ status?.installed ? '封面编码器（56 MB）' : cover ? '完整模型（122 MB）' : '上色模型（66 MB）' }}</button>
-        <button @click="act('import')">导入离线包</button>
+        <button class="gold" @click="act('install')">下载模型包（113 MB）</button>
+        <button @click="act('import')">导入解压目录</button>
       </div>
       <div v-else-if="!batch" class="tools">
         <button @click="act('preview')">快速预览</button>
