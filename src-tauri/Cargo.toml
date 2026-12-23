@@ -1,6 +1,6 @@
 [package]
 name = "kurobox"
-version = "1.0.3"
+version = "1.1.0"
 description = "黑猫相册 (KuroBox) — 本地离线智能照片清理桌面端（macOS / Windows）"
 authors = ["KuroBox Team"]
 edition = "2021"
