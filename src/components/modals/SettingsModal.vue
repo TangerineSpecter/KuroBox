@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import StorageSettings from "@/components/gallery/StorageSettings.vue";
 import StudioSettings from "@/components/gallery/StudioSettings.vue";
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import {
   fetchPreferenceModelStats,
   invokeResetPreferenceModel
@@ -22,6 +22,12 @@ import { useSearchStore } from "@/stores/search";
 import { useSettingsStore } from "@/stores/settings";
 import type { PreferenceModelStatsDto, SimilarityLevel } from "@/types/media";
 import { formatBytes, formatDateTime, photoKitStatusText } from "@/utils/format";
+import {
+  DEFAULT_SEARCH_SHORTCUT,
+  SEARCH_SHORTCUT_PRESETS,
+  captureShortcutFromEvent,
+  formatShortcutForDisplay
+} from "@/utils/shortcut";
 
 const storageRevision = ref(0);
 const settingsStore = useSettingsStore();
@@ -67,6 +73,87 @@ async function handleResetPrefModel() {
 }
 
 const confirmRemoveTextModel = ref(false);
+const recordingShortcut = ref(false);
+const shortcutError = ref("");
+
+const searchShortcutDisplay = computed(() =>
+  formatShortcutForDisplay(settingsStore.settings.searchShortcut)
+);
+
+function stopRecordingShortcut() {
+  if (!recordingShortcut.value) return;
+  recordingShortcut.value = false;
+  shortcutError.value = "";
+  window.removeEventListener("keydown", onRecordShortcutKey, true);
+}
+
+function onRecordShortcutKey(e: KeyboardEvent) {
+  if (!recordingShortcut.value) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.isComposing) return;
+
+  if (e.key === "Escape") {
+    stopRecordingShortcut();
+    return;
+  }
+
+  if (
+    (e.key === "Backspace" || e.key === "Delete") &&
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    !e.shiftKey
+  ) {
+    stopRecordingShortcut();
+    void settingsStore.updateSettings({ searchShortcut: "" });
+    library.showToast("已禁用搜索快捷键");
+    return;
+  }
+
+  const captured = captureShortcutFromEvent(e);
+  if (captured.ignored) return;
+  if (captured.error) {
+    shortcutError.value = captured.error;
+    return;
+  }
+  if (captured.shortcut) {
+    const next = captured.shortcut;
+    stopRecordingShortcut();
+    void settingsStore.updateSettings({ searchShortcut: next });
+    library.showToast(`已将搜索快捷键设为 ${formatShortcutForDisplay(next)}`);
+  }
+}
+
+function toggleRecordShortcut() {
+  if (recordingShortcut.value) {
+    stopRecordingShortcut();
+    return;
+  }
+  shortcutError.value = "";
+  recordingShortcut.value = true;
+  window.addEventListener("keydown", onRecordShortcutKey, true);
+}
+
+function applyPresetShortcut(shortcut: string) {
+  stopRecordingShortcut();
+  void settingsStore.updateSettings({ searchShortcut: shortcut });
+}
+
+function disableSearchShortcut() {
+  stopRecordingShortcut();
+  void settingsStore.updateSettings({ searchShortcut: "" });
+  library.showToast("已禁用搜索快捷键");
+}
+
+function resetSearchShortcut() {
+  stopRecordingShortcut();
+  void settingsStore.updateSettings({ searchShortcut: DEFAULT_SEARCH_SHORTCUT });
+}
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onRecordShortcutKey, true);
+});
 
 const ocrPercent = computed(() => {
   const { indexedCount, totalImages } = searchStore.ocrStatus;
@@ -106,6 +193,8 @@ watch(
     if (isOpen) {
       void loadPrefStats();
       void searchStore.refreshStatuses();
+    } else {
+      stopRecordingShortcut();
     }
   },
   { immediate: true }
@@ -654,9 +743,79 @@ async function openLink(url: string) {
                   </span>
                 </div>
                 <p class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
-                  按 ⌘K 或在顶栏搜索图内文字（发票、快递码、聊天截图）与中英文画面描述
+                  {{
+                    searchShortcutDisplay
+                      ? `按 ${searchShortcutDisplay} 或在顶栏搜索图内文字（发票、快递码、聊天截图）与中英文画面描述`
+                      : "在顶栏搜索图内文字（发票、快递码、聊天截图）与中英文画面描述"
+                  }}
                 </p>
               </div>
+            </div>
+
+            <!-- 呼出搜索快捷键自定义槽 -->
+            <div class="mt-2.5 rounded-[10px] border border-[var(--divider-light)] bg-[#F7F2E7] px-3 py-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="text-[11.5px] font-semibold text-[var(--ink-primary)]">呼出搜索快捷键</div>
+                  <div class="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                    若与其他软件冲突，可点击右侧按钮录制新组合、选择预设或禁用
+                  </div>
+                </div>
+                <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded-[8px] border px-2.5 py-1 text-[11.5px] font-bold transition"
+                    :class="
+                      recordingShortcut
+                        ? 'border-[var(--accent-red)] bg-[#FAF0EC] text-[var(--accent-red)] ring-2 ring-[rgba(169,81,64,0.16)]'
+                        : 'border-[var(--card-border)] bg-[var(--card-light)] text-[var(--ink-primary)] hover:bg-[#EFE8D8]'
+                    "
+                    @click="toggleRecordShortcut"
+                  >
+                    {{
+                      recordingShortcut
+                        ? "请按下新快捷键…（Esc 取消）"
+                        : searchShortcutDisplay || "已禁用（点击录制）"
+                    }}
+                  </button>
+                  <button
+                    v-if="settingsStore.settings.searchShortcut"
+                    type="button"
+                    class="cursor-pointer rounded-[8px] border border-[var(--card-border)] bg-[#FAF6EC] px-2 py-1 text-[11px] font-semibold text-[var(--ink-secondary)] hover:bg-[#EFE8D8]"
+                    @click="disableSearchShortcut"
+                  >
+                    禁用
+                  </button>
+                  <button
+                    v-if="settingsStore.settings.searchShortcut !== DEFAULT_SEARCH_SHORTCUT"
+                    type="button"
+                    class="cursor-pointer rounded-[8px] border border-[var(--card-border)] bg-[#FAF6EC] px-2 py-1 text-[11px] font-semibold text-[var(--accent-blue)] hover:bg-[#EFE8D8]"
+                    @click="resetSearchShortcut"
+                  >
+                    恢复默认
+                  </button>
+                </div>
+              </div>
+              <div class="mt-2 flex flex-wrap items-center gap-1.5">
+                <span class="text-[11px] text-[var(--ink-muted)]">常用预设：</span>
+                <button
+                  v-for="preset in SEARCH_SHORTCUT_PRESETS"
+                  :key="preset"
+                  type="button"
+                  class="cursor-pointer rounded-full border px-2 py-0.5 font-sans text-[11px] font-semibold transition"
+                  :class="
+                    settingsStore.settings.searchShortcut === preset
+                      ? 'border-[var(--card-dark)] bg-[var(--card-dark)] text-[var(--ink-on-dark)]'
+                      : 'border-[var(--card-border)] bg-[var(--card-light)] text-[var(--ink-secondary)] hover:bg-[#EFE8D8]'
+                  "
+                  @click="applyPresetShortcut(preset)"
+                >
+                  {{ formatShortcutForDisplay(preset) }}
+                </button>
+              </div>
+              <p v-if="shortcutError" role="alert" class="mt-1.5 text-[11px] font-medium text-[var(--accent-red)]">
+                {{ shortcutError }}
+              </p>
             </div>
 
             <!-- OCR 索引状态槽 -->

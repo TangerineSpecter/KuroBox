@@ -21,6 +21,8 @@ pub struct AppSettingsDto {
     pub app_icon: String,
     #[serde(default = "default_app_icon_backdrop")]
     pub app_icon_backdrop: String,
+    #[serde(default = "default_search_shortcut")]
+    pub search_shortcut: String,
 }
 
 #[derive(Debug, Copy, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -35,6 +37,7 @@ pub enum OriginalPolicy {
 
 pub const DEFAULT_APP_ICON: &str = "polaroid-mist";
 pub const DEFAULT_APP_ICON_BACKDROP: &str = "apricot";
+pub const DEFAULT_SEARCH_SHORTCUT: &str = "Meta+K";
 
 fn default_app_icon() -> String {
     DEFAULT_APP_ICON.into()
@@ -42,6 +45,105 @@ fn default_app_icon() -> String {
 
 fn default_app_icon_backdrop() -> String {
     DEFAULT_APP_ICON_BACKDROP.into()
+}
+
+fn default_search_shortcut() -> String {
+    DEFAULT_SEARCH_SHORTCUT.into()
+}
+
+fn is_function_key(key: &str) -> bool {
+    if let Some(rest) = key.strip_prefix('F') {
+        if let Ok(num) = rest.parse::<u8>() {
+            return (1..=12).contains(&num) && rest == num.to_string();
+        }
+    }
+    false
+}
+
+fn normalize_shortcut_key(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.eq_ignore_ascii_case("space") {
+        return Some("Space".into());
+    }
+    if trimmed.len() == 1 {
+        let ch = trimmed.chars().next()?;
+        if ch.is_ascii_alphabetic() {
+            return Some(ch.to_ascii_uppercase().to_string());
+        }
+        if ch.is_ascii_digit()
+            || matches!(ch, '/' | '-' | '=' | '`' | '[' | ']' | ';' | '\'' | ',' | '.')
+        {
+            return Some(ch.to_string());
+        }
+        return None;
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    if is_function_key(&upper) {
+        return Some(upper);
+    }
+    None
+}
+
+/// 规范化搜索快捷键：空串表示禁用，非法组合回退默认 `Meta+K`。
+pub fn normalize_search_shortcut(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    let mut meta = false;
+    let mut ctrl = false;
+    let mut alt = false;
+    let mut shift = false;
+    let mut primary: Option<String> = None;
+
+    for token in trimmed.split('+') {
+        let part = token.trim();
+        if part.is_empty() {
+            return DEFAULT_SEARCH_SHORTCUT.into();
+        }
+        match part.to_ascii_lowercase().as_str() {
+            "meta" | "cmd" | "command" | "super" => meta = true,
+            "ctrl" | "control" => ctrl = true,
+            "alt" | "option" | "opt" => alt = true,
+            "shift" => shift = true,
+            _ => {
+                if primary.is_some() {
+                    return DEFAULT_SEARCH_SHORTCUT.into();
+                }
+                let Some(norm_key) = normalize_shortcut_key(part) else {
+                    return DEFAULT_SEARCH_SHORTCUT.into();
+                };
+                primary = Some(norm_key);
+            }
+        }
+    }
+
+    let Some(key) = primary else {
+        return DEFAULT_SEARCH_SHORTCUT.into();
+    };
+    if !is_function_key(&key) && !meta && !ctrl && !alt {
+        return DEFAULT_SEARCH_SHORTCUT.into();
+    }
+
+    let mut parts: Vec<&str> = Vec::with_capacity(5);
+    if meta {
+        parts.push("Meta");
+    }
+    if ctrl {
+        parts.push("Ctrl");
+    }
+    if alt {
+        parts.push("Alt");
+    }
+    if shift {
+        parts.push("Shift");
+    }
+    parts.push(&key);
+    parts.join("+")
 }
 
 pub fn normalize_app_icon(key: &str) -> &'static str {
@@ -178,6 +280,7 @@ impl Default for AppSettingsDto {
             studio_days: 7,
             app_icon: default_app_icon(),
             app_icon_backdrop: default_app_icon_backdrop(),
+            search_shortcut: default_search_shortcut(),
         }
     }
 }
@@ -201,6 +304,7 @@ pub fn get_app_settings(state: State<'_, AppState>) -> Result<AppSettingsDto, St
     };
     dto.app_icon = normalize_app_icon(&dto.app_icon).into();
     dto.app_icon_backdrop = normalize_app_icon_backdrop(&dto.app_icon_backdrop).into();
+    dto.search_shortcut = normalize_search_shortcut(&dto.search_shortcut);
     Ok(dto)
 }
 
@@ -212,6 +316,7 @@ pub fn save_app_settings(
     let _task = state.begin_task()?;
     settings.app_icon = normalize_app_icon(&settings.app_icon).into();
     settings.app_icon_backdrop = normalize_app_icon_backdrop(&settings.app_icon_backdrop).into();
+    settings.search_shortcut = normalize_search_shortcut(&settings.search_shortcut);
     let json = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
     state.db.set_setting(SETTINGS_KEY, &json)?;
     crate::protocol::thumb::set_offline(settings.original_policy == OriginalPolicy::Offline);
@@ -236,4 +341,31 @@ pub fn get_system_capabilities(state: State<'_, AppState>) -> Result<SystemCapab
         arch: std::env::consts::ARCH.into(),
         os: std::env::consts::OS.into(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_search_shortcut_handles_presets_disable_and_invalid_inputs() {
+        assert_eq!(normalize_search_shortcut(""), "");
+        assert_eq!(normalize_search_shortcut("   "), "");
+        assert_eq!(normalize_search_shortcut("shift+meta+k"), "Meta+Shift+K");
+        assert_eq!(normalize_search_shortcut("Alt+k"), "Alt+K");
+        assert_eq!(normalize_search_shortcut("Meta+/"), "Meta+/");
+        assert_eq!(normalize_search_shortcut("cmd+space"), "Meta+Space");
+        assert_eq!(normalize_search_shortcut("f8"), "F8");
+        assert_eq!(normalize_search_shortcut("k"), DEFAULT_SEARCH_SHORTCUT);
+        assert_eq!(normalize_search_shortcut("Shift+K"), DEFAULT_SEARCH_SHORTCUT);
+        assert_eq!(normalize_search_shortcut("Meta+"), DEFAULT_SEARCH_SHORTCUT);
+        assert_eq!(
+            normalize_search_shortcut("Meta+A+B"),
+            DEFAULT_SEARCH_SHORTCUT
+        );
+        assert_eq!(
+            normalize_search_shortcut("Meta+Unknown"),
+            DEFAULT_SEARCH_SHORTCUT
+        );
+    }
 }

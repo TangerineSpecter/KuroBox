@@ -8,6 +8,10 @@ import {
   normalizeAppIconBackdrop,
   syncDocumentFavicon
 } from "@/components/common/appIcons";
+import {
+  DEFAULT_SEARCH_SHORTCUT,
+  normalizeSearchShortcut
+} from "@/utils/shortcut";
 import type { SemanticStatus } from "@/types/media";
 import {
   fetchAppSettings,
@@ -23,6 +27,7 @@ import type {
 
 const WEB_ICON_STORAGE_KEY = "kurobox_app_icon";
 const WEB_BACKDROP_STORAGE_KEY = "kurobox_app_icon_backdrop";
+const WEB_SEARCH_SHORTCUT_STORAGE_KEY = "kurobox_search_shortcut";
 
 const DEFAULT_SETTINGS: AppSettings = {
   scanUnreviewedOnly: true,
@@ -34,7 +39,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   studioCacheMb: 1024,
   studioDays: 7,
   appIcon: DEFAULT_APP_ICON,
-  appIconBackdrop: DEFAULT_APP_ICON_BACKDROP
+  appIconBackdrop: DEFAULT_APP_ICON_BACKDROP,
+  searchShortcut: DEFAULT_SEARCH_SHORTCUT
 };
 
 export const useSettingsStore = defineStore("settings", () => {
@@ -87,7 +93,8 @@ export const useSettingsStore = defineStore("settings", () => {
           ...DEFAULT_SETTINGS,
           ...saved,
           appIcon: normalizeAppIcon(saved.appIcon),
-          appIconBackdrop: normalizeAppIconBackdrop(saved.appIconBackdrop)
+          appIconBackdrop: normalizeAppIconBackdrop(saved.appIconBackdrop),
+          searchShortcut: normalizeSearchShortcut(saved.searchShortcut)
         };
       } else if (!isTauriRuntime()) {
         const storedIcon = localStorage.getItem(WEB_ICON_STORAGE_KEY);
@@ -97,6 +104,10 @@ export const useSettingsStore = defineStore("settings", () => {
         const storedBackdrop = localStorage.getItem(WEB_BACKDROP_STORAGE_KEY);
         if (storedBackdrop) {
           settings.value.appIconBackdrop = normalizeAppIconBackdrop(storedBackdrop);
+        }
+        const storedShortcut = localStorage.getItem(WEB_SEARCH_SHORTCUT_STORAGE_KEY);
+        if (storedShortcut !== null) {
+          settings.value.searchShortcut = normalizeSearchShortcut(storedShortcut);
         }
       }
       syncDocumentFavicon(settings.value.appIcon, settings.value.appIconBackdrop);
@@ -116,6 +127,9 @@ export const useSettingsStore = defineStore("settings", () => {
     if (nextPatch.appIconBackdrop !== undefined) {
       nextPatch.appIconBackdrop = normalizeAppIconBackdrop(nextPatch.appIconBackdrop);
     }
+    if (nextPatch.searchShortcut !== undefined) {
+      nextPatch.searchShortcut = normalizeSearchShortcut(nextPatch.searchShortcut);
+    }
     settings.value = { ...settings.value, ...nextPatch };
     const changed = settings.value;
     if (nextPatch.appIcon !== undefined || nextPatch.appIconBackdrop !== undefined) {
@@ -127,6 +141,13 @@ export const useSettingsStore = defineStore("settings", () => {
         } catch {
           // 忽略存储受限异常
         }
+      }
+    }
+    if (nextPatch.searchShortcut !== undefined && !isTauriRuntime()) {
+      try {
+        localStorage.setItem(WEB_SEARCH_SHORTCUT_STORAGE_KEY, settings.value.searchShortcut);
+      } catch {
+        // 忽略存储受限异常
       }
     }
     try {

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useCleanupStore } from "@/stores/cleanup";
 import { useLightboxStore } from "@/stores/lightbox";
 import { useSearchStore } from "@/stores/search";
 import { useSettingsStore } from "@/stores/settings";
+import { formatShortcutForDisplay, matchesShortcut } from "@/utils/shortcut";
 
 defineProps<{
   title: string;
@@ -20,6 +21,9 @@ const search = useSearchStore();
 const lightbox = useLightboxStore();
 const cleanup = useCleanupStore();
 const settingsStore = useSettingsStore();
+const searchShortcutLabel = computed(() =>
+  formatShortcutForDisplay(settingsStore.settings.searchShortcut)
+);
 const inputRef = ref<HTMLInputElement | null>(null);
 const focused = ref(false);
 const localInput = ref(search.query);
@@ -89,7 +93,7 @@ function onShortcutKey(e: KeyboardEvent) {
   ) {
     return;
   }
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+  if (matchesShortcut(e, settingsStore.settings.searchShortcut)) {
     e.preventDefault();
     inputRef.value?.focus();
     inputRef.value?.select();
@@ -175,10 +179,10 @@ const quickSuggestions = [
         </button>
 
         <kbd
-          v-else
+          v-else-if="searchShortcutLabel"
           class="hidden shrink-0 rounded-[6px] border border-[var(--divider-light)] bg-[#F5F0E4] px-1.5 py-0.5 font-sans text-[10.5px] font-semibold text-[var(--ink-muted)] sm:inline-block"
         >
-          ⌘K
+          {{ searchShortcutLabel }}
         </kbd>
       </form>
 

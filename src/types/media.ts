@@ -377,6 +377,7 @@ export interface AppSettings {
   studioDays: number;
   appIcon: AppIconKey;
   appIconBackdrop: AppIconBackdropKey;
+  searchShortcut: string;
 }
 
 export interface BridgeCapabilities {
