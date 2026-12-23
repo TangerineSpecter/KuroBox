@@ -435,6 +435,7 @@ impl Database {
             let tx = conn.transaction()?;
             tx.execute_batch(
                 "DELETE FROM app_settings WHERE key='siglip_snapshot';
+                 DELETE FROM assets_ocr_fts;
                  DELETE FROM ink_outputs;
                  DELETE FROM asset_groups;
                  DELETE FROM asset_analysis;
@@ -803,7 +804,7 @@ impl Database {
         aesthetic_score: Option<f32>,
         has_barcode: bool,
         top_labels_json: Option<&str>,
-        ocr_summary: Option<&str>,
+        ocr_text_raw: Option<&str>,
         feature_vec: Option<&[f32]>,
         advance_stage3: bool,
     ) -> Result<(), String> {
@@ -814,19 +815,29 @@ impl Database {
             }
             buf
         });
+        let ocr_full: Option<String> = ocr_text_raw
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(4000).collect());
+        let ocr_short: Option<String> = ocr_full
+            .as_deref()
+            .map(|s| s.chars().take(240).collect());
+        let ocr_status_val: Option<i32> = ocr_full.as_ref().map(|_| 1);
 
         self.with_conn(|conn| {
             conn.execute(
                 "INSERT INTO asset_analysis (
                     asset_id, aesthetic_score, is_utility, has_barcode,
-                    top_labels, ocr_summary, utility_category, utility_reason, feature_vec
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                    top_labels, ocr_summary, ocr_text, ocr_status, utility_category, utility_reason, feature_vec
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, COALESCE(?8, 0), ?9, ?10, ?11)
                  ON CONFLICT(asset_id) DO UPDATE SET
                     aesthetic_score = COALESCE(excluded.aesthetic_score, asset_analysis.aesthetic_score),
                     is_utility = excluded.is_utility,
                     has_barcode = CASE WHEN excluded.has_barcode = 1 THEN 1 ELSE asset_analysis.has_barcode END,
                     top_labels = COALESCE(excluded.top_labels, asset_analysis.top_labels),
                     ocr_summary = COALESCE(excluded.ocr_summary, asset_analysis.ocr_summary),
+                    ocr_text = COALESCE(excluded.ocr_text, asset_analysis.ocr_text),
+                    ocr_status = CASE WHEN excluded.ocr_status > 0 THEN excluded.ocr_status ELSE asset_analysis.ocr_status END,
                     utility_category = excluded.utility_category,
                     utility_reason = excluded.utility_reason,
                     feature_vec = COALESCE(excluded.feature_vec, asset_analysis.feature_vec)",
@@ -836,7 +847,9 @@ impl Database {
                     i32::from(is_utility),
                     i32::from(has_barcode),
                     top_labels_json,
-                    ocr_summary,
+                    ocr_short,
+                    ocr_full,
+                    ocr_status_val,
                     utility_category,
                     utility_reason,
                     vec_blob
@@ -2149,6 +2162,150 @@ impl Database {
             tx.commit()?;
             Ok(())
         })
+    }
+
+    /// 写入单张图片的完整 OCR 文本，并同步更新 FTS5 索引（ocr_status: 1=有文字, 2=已识别无文字）。
+    pub fn upsert_asset_ocr_text(
+        &self,
+        asset_id: i64,
+        ocr_text_raw: Option<&str>,
+    ) -> Result<(), String> {
+        let ocr_full: Option<String> = ocr_text_raw
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(4000).collect());
+        let ocr_short: Option<String> = ocr_full
+            .as_deref()
+            .map(|s| s.chars().take(240).collect());
+        let status: i32 = if ocr_full.is_some() { 1 } else { 2 };
+
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO asset_analysis (asset_id, ocr_summary, ocr_text, ocr_status)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(asset_id) DO UPDATE SET
+                   ocr_summary = COALESCE(excluded.ocr_summary, asset_analysis.ocr_summary),
+                   ocr_text = excluded.ocr_text,
+                   ocr_status = excluded.ocr_status",
+                params![asset_id, ocr_short, ocr_full, status],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// 读取指定资产已缓存的完整 OCR 文本与状态。
+    pub fn get_asset_ocr_cached(&self, asset_id: i64) -> Result<(Option<String>, i32), String> {
+        self.with_conn(|conn| {
+            let row = conn
+                .query_row(
+                    "SELECT COALESCE(ocr_text, ocr_summary), COALESCE(ocr_status, 0)
+                     FROM asset_analysis WHERE asset_id = ?1",
+                    params![asset_id],
+                    |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i32>(1)?)),
+                )
+                .optional()?;
+            Ok(row.unwrap_or((None, 0)))
+        })
+    }
+
+    /// 统计当前照片库的 OCR 索引覆盖进度：(total_images, indexed_count, with_text_count, pending_local_count)。
+    pub fn get_ocr_index_counts(&self) -> Result<(i64, i64, i64, i64), String> {
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT
+                    COUNT(*),
+                    SUM(CASE WHEN COALESCE(an.ocr_status, 0) > 0 THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN COALESCE(an.ocr_status, 0) = 1 THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN COALESCE(an.ocr_status, 0) = 0 AND a.is_cloud_only = 0 THEN 1 ELSE 0 END)
+                 FROM assets a
+                 LEFT JOIN asset_analysis an ON an.asset_id = a.id
+                 WHERE a.deleted_at IS NULL AND a.media_type = 'image'",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                        r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                        r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                    ))
+                },
+            )
+        })
+    }
+
+    /// 优先加载截图与近期本地图片，用于后台批量 OCR 回填（跳过纯云端原图，绝不触发 iCloud 下载）。
+    pub fn load_images_for_ocr_backfill(
+        &self,
+        screenshots_only: bool,
+    ) -> Result<Vec<(i64, String, String)>, String> {
+        self.with_conn(|conn| {
+            let shot_filter = if screenshots_only {
+                "AND (COALESCE(a.media_subtypes, 0) & 2) != 0"
+            } else {
+                ""
+            };
+            let sql = format!(
+                "SELECT a.id, a.source_type, a.external_id
+                 FROM assets a
+                 LEFT JOIN asset_analysis an ON an.asset_id = a.id
+                 WHERE a.deleted_at IS NULL
+                   AND a.media_type = 'image'
+                   AND a.is_cloud_only = 0
+                   AND COALESCE(an.ocr_status, 0) = 0
+                   {shot_filter}
+                 ORDER BY (COALESCE(a.media_subtypes, 0) & 2) DESC,
+                          COALESCE(a.taken_at, a.mtime) DESC,
+                          a.id DESC"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+    }
+
+    /// 按资产 ID 集合批量水合 MediaAssetDto（供混合搜索引擎使用）。
+    pub fn query_assets_by_ids(&self, ids: &[i64]) -> Result<Vec<MediaAssetDto>, String> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut results: Vec<MediaAssetDto> = Vec::with_capacity(ids.len());
+        self.with_conn(|conn| {
+            for chunk in ids.chunks(400) {
+                let mut placeholders = Vec::with_capacity(chunk.len());
+                let mut params_vec: Vec<Value> = Vec::with_capacity(chunk.len());
+                for (idx, &id) in chunk.iter().enumerate() {
+                    placeholders.push(format!("?{}", idx + 1));
+                    params_vec.push(Value::Integer(id));
+                }
+                let sql = format!(
+                    "SELECT a.id, a.source_type, COALESCE(a.source_root, ''), a.external_id, a.filename, a.format_ext,
+                            a.media_type, a.is_cloud_only, a.file_size, a.duration,
+                            COALESCE(a.taken_at, a.mtime), a.width, a.height,
+                            a.media_subtypes, a.scan_stage, a.reviewed,
+                            an.aesthetic_score, an.blur_score, COALESCE(an.is_utility, 0),
+                            an.utility_category, an.utility_reason, an.ocr_summary,
+                            an.overall_score,
+                            (SELECT json_group_array(tag) FROM asset_tags WHERE asset_id = a.id) AS content_tags,
+                            COALESCE(a.keep_count, 0) AS keep_count,
+                            a.cooldown_until AS cooldown_until,
+                            COALESCE(a.is_locked, 0) AS is_locked
+                     FROM assets a
+                     LEFT JOIN asset_analysis an ON an.asset_id = a.id
+                     WHERE a.deleted_at IS NULL
+                       AND a.id IN ({})",
+                    placeholders.join(", ")
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let batch = stmt
+                    .query_map(params_from_iter(params_vec.iter()), map_asset_row)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                results.extend(batch);
+            }
+            Ok(())
+        })?;
+        Ok(results)
     }
 
     pub fn get_setting(&self, key: &str) -> Result<Option<String>, String> {

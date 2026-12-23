@@ -405,3 +405,57 @@ export interface PreferenceModelStatsDto {
   topKeepSignals: string[];
   updatedAt: number;
 }
+
+export type SearchMode = "hybrid" | "ocr" | "semantic";
+
+export interface SearchRequest {
+  query: string;
+  mode?: SearchMode;
+  limit?: number;
+  mediaType?: "all" | "image" | "video" | "screenshot";
+  sourceRoot?: string;
+}
+
+export interface SearchHitDto {
+  asset: MediaAssetDto;
+  score: number;
+  matchSource: "ocr" | "semantic" | "tag" | "filename" | "hybrid" | "filter";
+  matchedSources: string[];
+  ocrSnippet: string | null;
+  semanticSimilarity: number | null;
+}
+
+export interface SearchResponseDto {
+  query: string;
+  mode: SearchMode;
+  hits: SearchHitDto[];
+  total: number;
+  elapsedMs: number;
+  parsedFilters: string[];
+  semanticAvailable: boolean;
+  semanticUsed: boolean;
+  ocrIndexedCount: number;
+  ocrTotalImages: number;
+}
+
+export interface OcrIndexStatusDto {
+  totalImages: number;
+  indexedCount: number;
+  withTextCount: number;
+  pendingLocalCount: number;
+}
+
+export interface AssetOcrTextDto {
+  assetId: number;
+  text: string | null;
+  status: number;
+  freshlyRecognized: boolean;
+}
+
+export interface TextModelStatusDto {
+  installed: boolean;
+  imageIndexReady: boolean;
+  imageIndexedCount: number;
+  vocabSize: number;
+  releaseUrl: string;
+}

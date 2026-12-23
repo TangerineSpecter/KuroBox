@@ -2,6 +2,7 @@ import { isTauriRuntime, tauriInvoke } from "@/api/tauri";
 import type {
   AppSettings,
   AssetGroupDto,
+  AssetOcrTextDto,
   AssetPageDto,
   AssetQueryFilter,
   CategoryKey,
@@ -9,12 +10,16 @@ import type {
   CleanupResult,
   LibraryOverview,
   MediaAssetDto,
+  OcrIndexStatusDto,
   PhotoKitAlbumDto,
   PreferenceModelStatsDto,
   ScanProgress,
   ScanSourceDto,
+  SearchRequest,
+  SearchResponseDto,
   SemanticGraphDto,
-  SystemCapabilities
+  SystemCapabilities,
+  TextModelStatusDto
 } from "@/types/media";
 import {
   buildDemoOverviewGraph,
@@ -355,5 +360,83 @@ export async function fetchSemanticRandomSeed(options?: {
   }
   return tauriInvoke<number | null>("semantic_graph_random_seed", {
     onlyUnreviewed: options?.onlyUnreviewed
+  });
+}
+
+export async function invokeHybridSearch(
+  request: SearchRequest
+): Promise<SearchResponseDto> {
+  if (!isTauriRuntime()) {
+    return {
+      query: request.query,
+      mode: request.mode ?? "hybrid",
+      hits: [],
+      total: 0,
+      elapsedMs: 1,
+      parsedFilters: [],
+      semanticAvailable: false,
+      semanticUsed: false,
+      ocrIndexedCount: 0,
+      ocrTotalImages: 0
+    };
+  }
+  return tauriInvoke<SearchResponseDto>("hybrid_search_assets", { request });
+}
+
+export async function fetchOcrIndexStatus(): Promise<OcrIndexStatusDto> {
+  if (!isTauriRuntime()) {
+    return { totalImages: 0, indexedCount: 0, withTextCount: 0, pendingLocalCount: 0 };
+  }
+  return tauriInvoke<OcrIndexStatusDto>("get_ocr_index_status");
+}
+
+export async function invokeStartOcrBackfill(
+  screenshotsOnly = false
+): Promise<OcrIndexStatusDto> {
+  if (!isTauriRuntime()) {
+    return { totalImages: 0, indexedCount: 0, withTextCount: 0, pendingLocalCount: 0 };
+  }
+  return tauriInvoke<OcrIndexStatusDto>("start_ocr_backfill", { screenshotsOnly });
+}
+
+export async function fetchAssetOcrText(
+  assetId: number,
+  forceRefresh = false
+): Promise<AssetOcrTextDto> {
+  if (!isTauriRuntime()) {
+    return { assetId, text: null, status: 2, freshlyRecognized: false };
+  }
+  return tauriInvoke<AssetOcrTextDto>("get_asset_ocr_text", { assetId, forceRefresh });
+}
+
+export async function fetchSemanticTextStatus(): Promise<TextModelStatusDto> {
+  if (!isTauriRuntime()) {
+    return {
+      installed: false,
+      imageIndexReady: false,
+      imageIndexedCount: 0,
+      vocabSize: 0,
+      releaseUrl: ""
+    };
+  }
+  return tauriInvoke<TextModelStatusDto>("semantic_text_status");
+}
+
+export async function invokeManageSemanticText(
+  action: "download" | "import" | "remove",
+  directory?: string
+): Promise<TextModelStatusDto> {
+  if (!isTauriRuntime()) {
+    return {
+      installed: false,
+      imageIndexReady: false,
+      imageIndexedCount: 0,
+      vocabSize: 0,
+      releaseUrl: ""
+    };
+  }
+  return tauriInvoke<TextModelStatusDto>("manage_semantic_text", {
+    action,
+    directory: directory ?? null
   });
 }

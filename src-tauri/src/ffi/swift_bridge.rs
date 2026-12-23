@@ -178,6 +178,12 @@ extern "C" {
         out_is_utility: *mut bool,
     ) -> i32;
 
+    fn mac_recognize_text_only(
+        image_bytes: *const u8,
+        image_len: usize,
+        out_text_ptr: *mut *mut c_char,
+    ) -> i32;
+
     fn mac_analyze_faces(
         image_bytes: *const u8,
         image_len: usize,
@@ -593,6 +599,34 @@ pub fn analyze_faces(image_bytes: &[u8]) -> Result<FaceAnalysis, String> {
 #[cfg(not(target_os = "macos"))]
 pub fn analyze_faces(_image_bytes: &[u8]) -> Result<FaceAnalysis, String> {
     Ok(FaceAnalysis::default())
+}
+
+#[cfg(target_os = "macos")]
+pub fn recognize_text_only(image_bytes: &[u8]) -> Result<Option<String>, String> {
+    let mut out_ptr: *mut c_char = ptr::null_mut();
+    let rc = unsafe { mac_recognize_text_only(image_bytes.as_ptr(), image_bytes.len(), &mut out_ptr) };
+    if rc != 0 {
+        return Err(format!("mac_recognize_text_only failed with code {rc}"));
+    }
+    if out_ptr.is_null() {
+        return Ok(None);
+    }
+    let text = unsafe {
+        let s = CStr::from_ptr(out_ptr).to_string_lossy().into_owned();
+        mac_free_c_string(out_ptr);
+        s
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(trimmed.to_string()))
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn recognize_text_only(_image_bytes: &[u8]) -> Result<Option<String>, String> {
+    Err("Vision OCR bridge is only available on macOS".into())
 }
 
 #[cfg(target_os = "macos")]

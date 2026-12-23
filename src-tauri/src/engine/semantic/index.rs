@@ -196,3 +196,49 @@ pub fn neighbors(state: &AppState, id: i64) -> Result<Vec<i64>, String> {
         .map(|(k, _)| k)
         .collect())
 }
+
+/// 使用外部 L2 归一化文本查询向量在现有 photos.usearch 中做跨塔检索，返回 `(asset_id, cosine_similarity)`。
+pub fn search_by_vector(
+    state: &AppState,
+    query: &[f32],
+    limit: usize,
+) -> Result<Vec<(i64, f32)>, String> {
+    if query.len() != DIM {
+        return Err(format!("invalid query vector dimension: {}", query.len()));
+    }
+    let Some(index) = open_view(state)? else {
+        return Ok(Vec::new());
+    };
+    let fetch_k = limit.saturating_mul(2).max(160).min(index.size().max(1));
+    let result = index
+        .search(query, fetch_k)
+        .map_err(|e| e.to_string())?;
+    if result.keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut scored: Vec<(i64, f32)> = result
+        .keys
+        .into_iter()
+        .zip(result.distances)
+        .map(|(k, d)| (k as i64, (1.0 - d).clamp(-1.0, 1.0)))
+        .collect();
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+    let best = scored[0].1;
+    let p50 = scored[scored.len() / 2].1;
+    let min_floor = 0.085f32;
+    let mut filtered: Vec<(i64, f32)> = scored
+        .iter()
+        .copied()
+        .filter(|(_, sim)| *sim >= min_floor && *sim >= best - 0.045 && *sim >= p50 + 0.020)
+        .take(limit)
+        .collect();
+    if filtered.is_empty() && best >= min_floor {
+        filtered = scored
+            .into_iter()
+            .filter(|(_, sim)| *sim >= min_floor)
+            .take(limit.min(20).max(1))
+            .collect();
+    }
+    Ok(filtered)
+}

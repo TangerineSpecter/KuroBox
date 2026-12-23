@@ -87,12 +87,12 @@ function openModelPage() {
       </div>
     </section>
 
-    <!-- 漫画上色 · ColorUNet -->
+    <!-- 漫画自动上色 -->
     <section id="paint-settings" tabindex="-1" class="rounded-[14px] border border-[var(--card-border)] bg-[var(--card-light)] px-3.5 py-3">
       <div class="flex items-start justify-between gap-3">
         <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-2">
-            <strong class="text-[13.5px] font-bold text-[var(--ink-primary)]">漫画上色 · ColorUNet</strong>
+            <strong class="text-[13.5px] font-bold text-[var(--ink-primary)]">漫画自动上色</strong>
             <span
               class="inline-flex items-center rounded-full border px-2 py-0.5 text-[10.5px] font-semibold"
               :class="
@@ -145,9 +145,9 @@ function openModelPage() {
         <template v-else>
           <div class="flex items-center justify-between gap-3">
             <div class="min-w-0">
-              <div class="text-[12px] font-semibold text-[var(--ink-primary)]">含封面编码器</div>
+              <div class="text-[12px] font-semibold text-[var(--ink-primary)]">支持参考彩色封面</div>
               <div class="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                支持参考彩色封面统一色调。关闭后仅安装基础模型，下载包大小不变。
+                开启后可选取彩色封面统一整套漫画色调；关闭后仅使用基础自动上色，下载包大小不变。
               </div>
             </div>
             <button
@@ -157,7 +157,7 @@ function openModelPage() {
               :class="{ on: reference }"
               :aria-checked="reference"
               :disabled="busy"
-              aria-label="含封面编码器"
+              aria-label="支持参考彩色封面"
               @click="reference = !reference"
             ></button>
           </div>
@@ -171,7 +171,7 @@ function openModelPage() {
           class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#E5C8BE] bg-[#FAF0EC] px-3 py-2 text-[11.5px]"
         >
           <span class="font-medium text-[var(--accent-red)]">
-            移除 ColorUNet 上色模型？（已导出的图片保留）
+            移除漫画上色扩展包？（已导出的图片保留）
           </span>
           <div class="flex shrink-0 items-center gap-1.5">
             <button
@@ -214,7 +214,7 @@ function openModelPage() {
               class="inline-flex cursor-pointer items-center gap-1 rounded-[9px] border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1.5 text-[11.5px] font-semibold text-[var(--accent-blue)] transition hover:bg-[#EFE8D8]"
               @click="openModelPage"
             >
-              <span>GitHub 模型页</span>
+              <span>下载离线包</span>
               <svg aria-hidden="true" width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M2 10 10 2M3.5 2H10v6.5" />
               </svg>
@@ -228,7 +228,7 @@ function openModelPage() {
             :disabled="busy"
             @click="confirmRemove = true"
           >
-            移除模型
+            移除扩展包
           </button>
         </div>
       </template>

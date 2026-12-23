@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::{fs, path::Path, process::Command, sync::atomic::Ordering, time::Duration};
 use tauri::AppHandle;
 
-const ARCHIVE_URL: &str = "https://github.com/TangerineSpecter/KuroBox/releases/download/siglip2-int8-v1/SigLIP2-offline.zip";
+pub(super) const ARCHIVE_URL: &str = "https://github.com/TangerineSpecter/KuroBox/releases/download/siglip2-int8-v1/SigLIP2-offline.zip";
 const ARCHIVE_SIZE: u64 = 81_975_340;
 const ARCHIVE_SHA: &str = "7d1bcdd18b72689856a8c49f0aeac4e681089423b334a9ebf3d27dec8c42af2b";
 

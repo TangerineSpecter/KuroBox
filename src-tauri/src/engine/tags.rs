@@ -112,10 +112,27 @@ impl Database {
         } else {
             None
         };
+        let ocr_full: Option<String> = vision
+            .ocr_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(4000).collect());
+        let ocr_short: Option<String> = ocr_full
+            .as_deref()
+            .map(|s| s.chars().take(240).collect());
+        let ocr_status_val: Option<i32> = ocr_full.as_ref().map(|_| 1);
         self.with_conn(|conn| {
-            conn.execute("INSERT INTO asset_analysis(asset_id,top_labels,ocr_summary) VALUES (?1,?2,?3)
-                ON CONFLICT(asset_id) DO UPDATE SET top_labels=excluded.top_labels, ocr_summary=excluded.ocr_summary",
-                (id,labels,vision.ocr_text.as_deref().unwrap_or("")))?;
+            conn.execute(
+                "INSERT INTO asset_analysis(asset_id, top_labels, ocr_summary, ocr_text, ocr_status)
+                 VALUES (?1, ?2, ?3, ?4, COALESCE(?5, 0))
+                 ON CONFLICT(asset_id) DO UPDATE SET
+                   top_labels = excluded.top_labels,
+                   ocr_summary = COALESCE(excluded.ocr_summary, asset_analysis.ocr_summary),
+                   ocr_text = COALESCE(excluded.ocr_text, asset_analysis.ocr_text),
+                   ocr_status = CASE WHEN excluded.ocr_status > 0 THEN excluded.ocr_status ELSE asset_analysis.ocr_status END",
+                (id, labels, ocr_short, ocr_full, ocr_status_val),
+            )?;
             Ok(())
         })
     }

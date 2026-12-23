@@ -122,14 +122,14 @@ private func analyzeImage(
         outResult.pointee.has_barcode = true
     }
 
-    // 5. 按需 OCR 文本摘要（截断 240 字符）
+    // 5. 按需 OCR 完整文本（上限 4000 字符，按换行拼接；Rust 侧同时生成 240 字摘要与全文索引）
     if let textReq = ocrRequest, let lines = textReq.results, !lines.isEmpty {
         let joined = lines
             .compactMap { $0.topCandidates(1).first?.string }
-            .joined(separator: " ")
-        let summary = String(joined.prefix(240))
-        if !summary.isEmpty {
-            outResult.pointee.ocr_text_ptr = allocateCString(summary)
+            .joined(separator: "\n")
+        let fullText = String(joined.prefix(4000))
+        if !fullText.isEmpty {
+            outResult.pointee.ocr_text_ptr = allocateCString(fullText)
         }
     }
 
@@ -234,6 +234,45 @@ public func mac_analyze_faces(
         }
 
         outResult.pointee.status_code = 0
+        return 0
+    }
+}
+
+/// 轻量单用途 Apple Vision 文字识别（中英双语高精度），用于后台全量 OCR 补全与大图按需提字。
+@_cdecl("mac_recognize_text_only")
+public func mac_recognize_text_only(
+    _ imageBytes: UnsafePointer<UInt8>?,
+    _ imageLen: Int,
+    _ outTextPtr: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) -> Int32 {
+    guard let imageBytes, imageLen > 0, let outTextPtr else {
+        return -1
+    }
+    outTextPtr.pointee = nil
+
+    return autoreleasepool {
+        let data = Data(bytes: imageBytes, count: imageLen)
+        let handler = VNImageRequestHandler(data: data, options: [:])
+        let textReq = VNRecognizeTextRequest()
+        textReq.recognitionLevel = .accurate
+        textReq.usesLanguageCorrection = false
+        textReq.recognitionLanguages = ["zh-Hans", "en-US"]
+
+        do {
+            try handler.perform([textReq])
+        } catch {
+            return -2
+        }
+
+        if let lines = textReq.results, !lines.isEmpty {
+            let joined = lines
+                .compactMap { $0.topCandidates(1).first?.string }
+                .joined(separator: "\n")
+            let fullText = String(joined.prefix(4000))
+            if !fullText.isEmpty {
+                outTextPtr.pointee = allocateCString(fullText)
+            }
+        }
         return 0
     }
 }

@@ -161,7 +161,7 @@ onMounted(async () => {
           <button v-if="status?.manual != null" @click="act('manual', null)">恢复识别</button>
         </template>
       </div>
-      <p v-if="!batch && !eligible">可直接上色。模型会根据灰度重新配色，原图保持不变。</p>
+      <p v-if="!batch && !eligible">可直接上色。系统会根据画面明暗自动重新配色，原图保持不变。</p>
       <div class="tools">
         <label>质量 <select v-model.number="side"><option :value="512">极速</option><option :value="768">标准</option><option :value="1024">超清分块</option></select></label>
         <label>色彩 {{ strength }}% <input v-model.number="strength" type="range" min="1" max="100"></label>
@@ -203,8 +203,8 @@ onMounted(async () => {
         </div>
       </template>
       <div v-if="!ready && needsModel" class="tools">
-        ColorUNet · 本地推理
-        <button class="gold" @click="act('install')">下载模型包（113 MB）</button>
+        本机离线自动上色
+        <button class="gold" @click="act('install')">下载上色扩展包（113 MB）</button>
         <button @click="act('import')">导入解压目录</button>
       </div>
       <div v-else-if="!batch" class="tools">

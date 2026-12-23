@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { fetchAssetOcrText } from "@/api/commands";
 import { isTauriRuntime } from "@/api/tauri";
 import { useCleanupStore } from "@/stores/cleanup";
 import ReviewGrid from "@/components/gallery/ReviewGrid.vue";
@@ -170,11 +171,61 @@ function preloadNeighbors(idx: number) {
   }
 }
 
+const ocrPanelOpen = ref(false);
+const ocrLoading = ref(false);
+const ocrText = ref<string | null>(null);
+const ocrError = ref<string | null>(null);
+let ocrSeq = 0;
+
+async function toggleOcrPanel() {
+  if (ocrPanelOpen.value) {
+    ocrPanelOpen.value = false;
+    ocrSeq += 1;
+    ocrLoading.value = false;
+    return;
+  }
+  const asset = lightbox.currentEntry?.asset;
+  if (!asset || asset.mediaType !== "image") return;
+  const targetId = asset.id;
+  const seq = ++ocrSeq;
+  ocrPanelOpen.value = true;
+  ocrLoading.value = true;
+  ocrError.value = null;
+  try {
+    const res = await fetchAssetOcrText(targetId, false);
+    if (seq !== ocrSeq || !lightbox.isOpen || lightbox.currentEntry?.asset.id !== targetId) return;
+    ocrText.value = res.text;
+  } catch (e) {
+    if (seq !== ocrSeq || !lightbox.isOpen || lightbox.currentEntry?.asset.id !== targetId) return;
+    ocrError.value = e instanceof Error ? e.message : String(e);
+    ocrText.value = asset.ocrSummary ?? null;
+  } finally {
+    if (seq === ocrSeq) {
+      ocrLoading.value = false;
+    }
+  }
+}
+
+async function copyOcrText() {
+  if (!ocrText.value) return;
+  try {
+    await navigator.clipboard.writeText(ocrText.value);
+    library.showToast("已复制图内文字到剪贴板");
+  } catch {
+    library.showToast("复制失败，请手动选中复制");
+  }
+}
+
 watch(
   [() => lightbox.isOpen, () => lightbox.currentIndex],
   ([open, idx]) => {
     resetZoom();
     confirming.value = false;
+    ocrSeq += 1;
+    ocrPanelOpen.value = false;
+    ocrLoading.value = false;
+    ocrText.value = null;
+    ocrError.value = null;
     if (!open) grid.value = false;
     if (open) {
       preloadNeighbors(idx);
@@ -199,6 +250,13 @@ function onKeyDown(e: KeyboardEvent) {
       e.preventDefault();
       grid.value = false;
     }
+    return;
+  }
+  if (ocrPanelOpen.value && e.key === "Escape") {
+    e.preventDefault();
+    ocrSeq += 1;
+    ocrPanelOpen.value = false;
+    ocrLoading.value = false;
     return;
   }
   if (cleanup.reviewActive && ["k", "d"].includes(e.key.toLowerCase())) {
@@ -280,6 +338,20 @@ onBeforeUnmount(() => {
             class="cursor-pointer rounded-full border border-white/20 px-3 py-1 text-xs hover:bg-white/10"
             @click="grid = !grid"
           >{{ grid ? "返回大图" : "网格浏览" }}</button>
+          <button
+            v-if="!grid && lightbox.currentEntry.asset.mediaType === 'image'"
+            type="button"
+            class="shrink-0 whitespace-nowrap cursor-pointer rounded-full border px-3 py-1 text-[12px] font-semibold transition"
+            :class="
+              ocrPanelOpen
+                ? 'border-[#E0BC64] bg-[#3A311E] text-[#F5D98B]'
+                : 'border-white/18 bg-white/10 text-[#FAF6EE] hover:bg-white/20'
+            "
+            @click="toggleOcrPanel"
+          >
+            {{ ocrPanelOpen ? "收起文字" : "提取文字" }}
+          </button>
+
           <button
             v-if="!grid"
             type="button"
@@ -378,6 +450,40 @@ onBeforeUnmount(() => {
               @error="index ? painted = '' : original = ''" />
           </div>
         </div>
+
+        <!-- 图内文字 OCR 抽屉面板 -->
+        <aside
+          v-if="ocrPanelOpen"
+          class="absolute top-3 right-16 bottom-3 z-20 flex w-[320px] max-w-[42vw] flex-col rounded-[16px] border border-white/16 bg-[rgba(24,22,18,0.92)] p-3.5 text-left shadow-[0_16px_40px_rgba(0,0,0,0.45)] backdrop-blur-md select-text"
+          @click.stop
+        >
+          <div class="mb-2 flex items-center justify-between gap-2 border-b border-white/10 pb-2">
+            <span class="text-[12.5px] font-bold text-[#F3EAD8]">图内文字识别</span>
+            <div class="flex items-center gap-1.5">
+              <button
+                v-if="ocrText"
+                type="button"
+                class="cursor-pointer rounded-full bg-[var(--accent-gold)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--ink-primary)] hover:opacity-90"
+                @click="copyOcrText"
+              >
+                复制全部
+              </button>
+              <button
+                type="button"
+                class="cursor-pointer rounded-full border border-white/15 px-2 py-0.5 text-[11px] text-[#CFC7B5] hover:bg-white/10"
+                @click="ocrPanelOpen = false"
+              >
+                关闭
+              </button>
+            </div>
+          </div>
+          <div class="min-h-0 flex-1 overflow-y-auto text-[12.5px] leading-[1.6] whitespace-pre-wrap text-[#ECE5D5]">
+            <div v-if="ocrLoading" class="py-6 text-center text-[#B8B09E]">正在本地识别图内文字…</div>
+            <div v-else-if="ocrError" class="text-[#F5B5AA]">{{ ocrError }}</div>
+            <template v-else-if="ocrText">{{ ocrText }}</template>
+            <div v-else class="py-6 text-center text-[#9E9686]">未在该图片中识别到清晰文字</div>
+          </div>
+        </aside>
 
         <button
           v-if="total > 1"

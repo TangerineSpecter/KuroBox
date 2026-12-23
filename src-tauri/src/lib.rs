@@ -124,6 +124,12 @@ pub fn run() {
             commands::settings::get_app_settings,
             commands::settings::save_app_settings,
             commands::settings::get_system_capabilities,
+            commands::search::hybrid_search_assets,
+            commands::search::get_ocr_index_status,
+            commands::search::start_ocr_backfill,
+            commands::search::get_asset_ocr_text,
+            commands::search::semantic_text_status,
+            commands::search::manage_semantic_text,
         ])
         .run(tauri::generate_context!())
         .expect("error while running KuroBox macOS desktop application");

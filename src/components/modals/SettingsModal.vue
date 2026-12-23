@@ -14,9 +14,11 @@ import {
   type AppIconBackdropOption,
   type AppIconOption
 } from "@/components/common/appIcons";
+import { open } from "@tauri-apps/plugin-dialog";
 import { useUpdaterStore } from "@/stores/updater";
 import { useCleanupStore } from "@/stores/cleanup";
 import { useLibraryStore } from "@/stores/library";
+import { useSearchStore } from "@/stores/search";
 import { useSettingsStore } from "@/stores/settings";
 import type { PreferenceModelStatsDto, SimilarityLevel } from "@/types/media";
 import { formatBytes, formatDateTime, photoKitStatusText } from "@/utils/format";
@@ -25,6 +27,7 @@ const storageRevision = ref(0);
 const settingsStore = useSettingsStore();
 const library = useLibraryStore();
 const cleanup = useCleanupStore();
+const searchStore = useSearchStore();
 
 const updates = useUpdaterStore();
 const inTauri = isTauriRuntime();
@@ -55,7 +58,7 @@ async function handleResetPrefModel() {
     if (cleanup.swipeFilterCategory === "smart_recommend") {
       void cleanup.refreshSwipeDeck("smart_recommend");
     }
-    library.showToast("已重置智能清理偏好模型");
+    library.showToast("已重置智能清理偏好记录");
   } catch (err) {
     library.showToast(`重置失败：${String(err)}`);
   } finally {
@@ -63,11 +66,47 @@ async function handleResetPrefModel() {
   }
 }
 
+const confirmRemoveTextModel = ref(false);
+
+const ocrPercent = computed(() => {
+  const { indexedCount, totalImages } = searchStore.ocrStatus;
+  if (!totalImages || totalImages <= 0) return 0;
+  return Math.min(100, Math.round((indexedCount / totalImages) * 100));
+});
+
+const textDownloadPercent = computed(() => {
+  const { processed, total } = library.scanProgress;
+  if (!total || total <= 0) return 0;
+  return Math.min(100, Math.round((processed / total) * 100));
+});
+
+const ocrBackfillPercent = computed(() => {
+  const { processed, total } = library.scanProgress;
+  if (!total || total <= 0) return 0;
+  return Math.min(100, Math.round((processed / total) * 100));
+});
+
+async function handleImportTextModel() {
+  if (!inTauri || searchStore.textModelBusy || library.scanProgress.isRunning) return;
+  const picked = await open({
+    directory: true,
+    multiple: false,
+    title: "选择解压后的自然语言搜图包文件夹"
+  });
+  if (typeof picked === "string" && picked) {
+    await searchStore.manageTextModel("import", picked);
+  }
+}
+
 watch(
   () => settingsStore.settingsModalOpen,
-  (open) => {
+  (isOpen) => {
     confirmResetPref.value = false;
-    if (open) void loadPrefStats();
+    confirmRemoveTextModel.value = false;
+    if (isOpen) {
+      void loadPrefStats();
+      void searchStore.refreshStatuses();
+    }
   },
   { immediate: true }
 );
@@ -522,7 +561,7 @@ async function openLink(url: string) {
                 class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#E5C8BE] bg-[#FAF0EC] px-3 py-2 text-[11.5px]"
               >
                 <span class="font-medium text-[var(--accent-red)]">
-                  移除照片分类模型及增强分类、相似搜索数据？原图保留。如需暂停，可只关闭分类。
+                  移除内容分类扩展包及相关分类、相似搜索数据？原图保留。如需暂停，可只关闭开关。
                 </span>
                 <div class="flex shrink-0 items-center gap-1.5">
                   <button
@@ -595,6 +634,198 @@ async function openLink(url: string) {
             >
               {{ settingsStore.semanticError }}
             </p>
+          </section>
+
+          <!-- 图内文字 OCR 索引 + 自然语言搜图包管理 -->
+          <section v-if="inTauri" id="search-settings" tabindex="-1" class="rounded-[14px] border border-[var(--card-border)] bg-[var(--card-light)] px-3.5 py-3">
+            <div class="flex items-start justify-between gap-3">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <strong class="text-[13.5px] font-bold text-[var(--ink-primary)]">本地智能搜图</strong>
+                  <span
+                    class="inline-flex items-center rounded-full border px-2 py-0.5 text-[10.5px] font-semibold"
+                    :class="
+                      searchStore.textModelStatus.installed
+                        ? 'border-[#CFE0C0] bg-[#EEF3E8] text-[#476633]'
+                        : 'border-[var(--card-border)] bg-[#F4EFE2] text-[var(--ink-muted)]'
+                    "
+                  >
+                    {{ searchStore.textModelStatus.installed ? "文字与描述搜图已就绪" : "仅文字与标签" }}
+                  </span>
+                </div>
+                <p class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
+                  按 ⌘K 或在顶栏搜索图内文字（发票、快递码、聊天截图）与中英文画面描述
+                </p>
+              </div>
+            </div>
+
+            <!-- OCR 索引状态槽 -->
+            <div class="mt-2.5 rounded-[10px] border border-[var(--divider-light)] bg-[#F7F2E7] px-3 py-2">
+              <template v-if="searchStore.ocrBackfillBusy">
+                <div class="flex items-center justify-between gap-2 text-[11.5px]" role="status">
+                  <span class="font-semibold text-[var(--ink-primary)]">
+                    {{ library.scanProgress.isRunning ? library.scanProgress.stageLabel : "正在准备图内文字识别…" }}
+                  </span>
+                  <div class="flex items-center gap-2">
+                    <span v-if="library.scanProgress.total > 0" class="serif-num text-[11px] font-bold text-[var(--ink-secondary)]">
+                      {{ library.scanProgress.processed.toLocaleString() }} / {{ library.scanProgress.total.toLocaleString() }} ({{ ocrBackfillPercent }}%)
+                    </span>
+                    <button
+                      type="button"
+                      class="cursor-pointer rounded-[7px] border border-[var(--card-border)] bg-[var(--card-light)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ink-secondary)] hover:bg-[#EFE8D8]"
+                      @click="library.cancelActiveScan()"
+                    >
+                      暂停
+                    </button>
+                  </div>
+                </div>
+                <div class="mt-1.5 h-[6px] overflow-hidden rounded-full bg-[#E5DEC9]">
+                  <div
+                    class="h-full rounded-full bg-[var(--accent-gold-bar)] transition-all duration-300"
+                    :class="{ 'animate-pulse': library.scanProgress.total === 0 }"
+                    :style="{ width: `${library.scanProgress.total > 0 ? ocrBackfillPercent : 35}%` }"
+                  ></div>
+                </div>
+              </template>
+              <template v-else>
+                <div class="flex items-center justify-between gap-2 text-[11.5px]">
+                  <span class="text-[var(--ink-secondary)]">图内文字识别（系统自带，无需下载）</span>
+                  <span class="serif-num font-bold text-[var(--ink-primary)]">
+                    {{ searchStore.ocrStatus.indexedCount.toLocaleString() }} / {{ searchStore.ocrStatus.totalImages.toLocaleString() }} 张 ({{ ocrPercent }}%)
+                  </span>
+                </div>
+                <div class="mt-1.5 h-[5px] overflow-hidden rounded-full bg-[#E5DEC9]">
+                  <div
+                    class="h-full rounded-full bg-[var(--accent-gold-bar)] transition-all duration-300"
+                    :style="{ width: `${ocrPercent}%` }"
+                  ></div>
+                </div>
+                <div class="mt-2 flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded-[8px] bg-[var(--card-dark)] px-2.5 py-1 text-[11px] font-bold text-[var(--ink-on-dark)] hover:opacity-90 disabled:opacity-45"
+                    :disabled="searchStore.ocrBackfillBusy || library.scanProgress.isRunning || searchStore.ocrStatus.pendingLocalCount === 0"
+                    @click="searchStore.startOcrBackfill(true)"
+                  >
+                    优先索引截图文字
+                  </button>
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded-[8px] border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[#EFE8D8] disabled:opacity-45"
+                    :disabled="searchStore.ocrBackfillBusy || library.scanProgress.isRunning || searchStore.ocrStatus.pendingLocalCount === 0"
+                    @click="searchStore.startOcrBackfill(false)"
+                  >
+                    补建全库文字索引
+                  </button>
+                  <span class="text-[11px] text-[var(--ink-muted)]">
+                    含文字 {{ searchStore.ocrStatus.withTextCount.toLocaleString() }} 张 · 待识别本地 {{ searchStore.ocrStatus.pendingLocalCount.toLocaleString() }} 张
+                  </span>
+                </div>
+              </template>
+            </div>
+
+            <!-- 中英裁剪版 SigLIP 2 文本搜图包 -->
+            <div class="mt-2 rounded-[10px] border border-[var(--divider-light)] bg-[#F7F2E7] px-3 py-2">
+              <div class="flex items-center justify-between gap-2 text-[11.5px]">
+                <span class="font-semibold text-[var(--ink-primary)]">中英文画面搜图扩展包</span>
+                <span class="text-[11px] text-[var(--ink-muted)]">
+                  {{ searchStore.textModelStatus.installed ? "已安装 · 支持中英文" : "约 109 MB · 可选" }}
+                </span>
+              </div>
+              <p class="mt-1 text-[11px] text-[var(--ink-muted)]">
+                复用「增强内容分类」已完成的画面分析，无需重扫全库，输入「海边日落」「草坪上的猫」等日常描述即可找图。
+              </p>
+
+              <template v-if="searchStore.textModelBusy">
+                <div class="mt-2 flex items-center justify-between gap-2 text-[11.5px]" role="status">
+                  <span class="font-semibold text-[var(--ink-primary)]">
+                    {{ library.scanProgress.isRunning ? library.scanProgress.stageLabel : "正在处理搜图包…" }}
+                  </span>
+                  <div class="flex items-center gap-2">
+                    <span v-if="library.scanProgress.total > 0" class="serif-num text-[11px] font-bold text-[var(--ink-secondary)]">
+                      {{ formatBytes(library.scanProgress.processed) }} / {{ formatBytes(library.scanProgress.total) }} ({{ textDownloadPercent }}%)
+                    </span>
+                    <button
+                      type="button"
+                      class="cursor-pointer rounded-[7px] border border-[var(--card-border)] bg-[var(--card-light)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ink-secondary)] hover:bg-[#EFE8D8]"
+                      @click="library.cancelActiveScan()"
+                    >
+                      取消
+                    </button>
+                  </div>
+                </div>
+                <div class="mt-1.5 h-[6px] overflow-hidden rounded-full bg-[#E5DEC9]">
+                  <div
+                    class="h-full rounded-full bg-[var(--accent-gold-bar)] transition-all duration-300"
+                    :class="{ 'animate-pulse': library.scanProgress.total === 0 }"
+                    :style="{ width: `${library.scanProgress.total > 0 ? textDownloadPercent : 35}%` }"
+                  ></div>
+                </div>
+              </template>
+
+              <div
+                v-else-if="confirmRemoveTextModel"
+                class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#E5C8BE] bg-[#FAF0EC] px-3 py-2 text-[11.5px]"
+              >
+                <span class="font-medium text-[var(--accent-red)]">
+                  卸载中英文画面搜图扩展包？（已识别的文字索引与原图保留）
+                </span>
+                <div class="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded-[8px] border border-[var(--card-border)] bg-[var(--card-light)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-secondary)] hover:bg-[#EFE8D8]"
+                    @click="confirmRemoveTextModel = false"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded-[8px] bg-[var(--accent-red)] px-2.5 py-1 text-[11px] font-bold text-[#FAF6EE] hover:bg-[var(--accent-red-dark)]"
+                    @click="confirmRemoveTextModel = false; searchStore.manageTextModel('remove')"
+                  >
+                    确认卸载
+                  </button>
+                </div>
+              </div>
+
+              <div v-else class="mt-2 flex flex-wrap items-center gap-1.5">
+                <button
+                  v-if="!searchStore.textModelStatus.installed"
+                  type="button"
+                  class="cursor-pointer rounded-[8px] bg-[var(--card-dark)] px-2.5 py-1 text-[11px] font-bold text-[var(--ink-on-dark)] hover:opacity-90 disabled:opacity-45"
+                  :disabled="searchStore.textModelBusy || library.scanProgress.isRunning"
+                  @click="searchStore.manageTextModel('download')"
+                >
+                  下载并启用
+                </button>
+                <button
+                  v-if="!searchStore.textModelStatus.installed"
+                  type="button"
+                  class="cursor-pointer rounded-[8px] border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[#EFE8D8] disabled:opacity-45"
+                  :disabled="searchStore.textModelBusy || library.scanProgress.isRunning"
+                  @click="handleImportTextModel"
+                >
+                  离线导入
+                </button>
+                <button
+                  v-if="!searchStore.textModelStatus.installed && searchStore.textModelStatus.releaseUrl"
+                  type="button"
+                  class="cursor-pointer rounded-[8px] border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-blue)] hover:bg-[#EFE8D8]"
+                  @click="openLink(searchStore.textModelStatus.releaseUrl)"
+                >
+                  下载离线包
+                </button>
+                <button
+                  v-if="searchStore.textModelStatus.installed"
+                  type="button"
+                  class="cursor-pointer rounded-[8px] border border-[#E5C8BE] bg-[#FAF0EC]/75 px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-red)] hover:bg-[#FAF0EC] disabled:opacity-45"
+                  :disabled="searchStore.textModelBusy || library.scanProgress.isRunning"
+                  @click="confirmRemoveTextModel = true"
+                >
+                  卸载搜图包
+                </button>
+              </div>
+            </div>
           </section>
 
           <section v-if="inTauri" class="rounded-[14px] border border-[var(--card-border)] bg-[var(--card-light)] px-3.5 py-3">

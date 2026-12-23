@@ -14,6 +14,7 @@ use tauri::{AppHandle, State};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Kind {
     Classifier,
+    TextSearch,
     Paint,
     Database,
     Index,
@@ -29,6 +30,7 @@ impl Kind {
     fn label(self) -> &'static str {
         match self {
             Classifier => "照片分类模型",
+            TextSearch => "自然语言搜图模型",
             Paint => "漫画上色模型",
             Database => "扫描记录与设置",
             Index => "照片搜索",
@@ -51,6 +53,7 @@ pub struct Report {
     managed: u64,
     search: u64,
     classifier: u64,
+    text_search: u64,
     paint: u64,
     details: Vec<Detail>,
     warnings: Vec<String>,
@@ -130,6 +133,10 @@ fn classify(base: Kind, rel: &Path) -> (Kind, Option<i64>) {
             | "SigLIPImage.mlpackage/Manifest.json"
             | "SigLIPImage.mlpackage/Data/com.apple.CoreML/model.mlmodel"
             | "SigLIPImage.mlpackage/Data/com.apple.CoreML/weights/weight.bin" => Classifier,
+            "vocab_zh_en.json"
+            | "SigLIPText.mlpackage/Manifest.json"
+            | "SigLIPText.mlpackage/Data/com.apple.CoreML/model.mlmodel"
+            | "SigLIPText.mlpackage/Data/com.apple.CoreML/weights/weight.bin" => TextSearch,
             "SigLIPImage.mlpackage/Manifest.part"
             | "SigLIPImage.mlpackage/Data/com.apple.CoreML/model.part"
             | "SigLIPImage.mlpackage/Data/com.apple.CoreML/weights/weight.part" => Temp,
@@ -272,9 +279,13 @@ impl Inventory {
                                 | "SigLIPImage.mlpackage/Data"
                                 | "SigLIPImage.mlpackage/Data/com.apple.CoreML"
                                 | "SigLIPImage.mlpackage/Data/com.apple.CoreML/weights"
+                                | "SigLIPText.mlpackage"
+                                | "SigLIPText.mlpackage/Data"
+                                | "SigLIPText.mlpackage/Data/com.apple.CoreML"
+                                | "SigLIPText.mlpackage/Data/com.apple.CoreML/weights"
                                 | "hd"
                         )
-                    ) && matches!(k, Classifier | Thumb)
+                    ) && matches!(k, Classifier | TextSearch | Thumb)
                 {
                     self.dirs.push(p)
                 }
@@ -316,6 +327,7 @@ impl Inventory {
             }
             match f.kind {
                 Classifier => r.classifier += f.bytes,
+                TextSearch => r.text_search += f.bytes,
                 Paint => r.paint += f.bytes,
                 _ => (),
             }
@@ -368,14 +380,14 @@ impl Inventory {
 }
 pub(crate) fn remove_kind(s: &AppState, kind: Kind) -> Result<(), String> {
     let mut inv = Inventory::default();
-    let root = match kind {
-        Paint => s.model_dir.with_file_name("colorunet"),
-        Classifier => s.model_dir.clone(),
-        Thumb => s.thumb_cache_dir.clone(),
-        Studio => s.thumb_cache_dir.with_file_name("studio-v1"),
+    let (root, scan_kind) = match kind {
+        Paint => (s.model_dir.with_file_name("colorunet"), Paint),
+        Classifier | TextSearch => (s.model_dir.clone(), Classifier),
+        Thumb => (s.thumb_cache_dir.clone(), Thumb),
+        Studio => (s.thumb_cache_dir.with_file_name("studio-v1"), Studio),
         _ => return Err("无效的清理范围".into()),
     };
-    inv.root(&root, kind);
+    inv.root(&root, scan_kind);
     let errors = inv.remove(
         |f| f.kind == kind || f.kind == Temp || (kind == Classifier && f.kind == Index),
         true,
@@ -646,6 +658,7 @@ fn mark_pending(s: &AppState) -> Result<(), String> {
 fn wipe(s: &AppState) -> Result<(), String> {
     mark_pending(s)?;
     let marker = pending(s);
+    crate::engine::semantic::text::unload_cached_encoder();
     super::studio::release_model()?;
     s.db.detach()?;
     let inv = Inventory::scan(s, false);
@@ -774,6 +787,8 @@ mod tests {
         let models = [
             d.join("data/colorunet/null-tokens.bin"),
             s.model_dir.join("SigLIPImage.mlpackage/Manifest.json"),
+            s.model_dir.join("SigLIPText.mlpackage/Manifest.json"),
+            s.model_dir.join("vocab_zh_en.json"),
         ];
         let index = s.model_dir.join("photos.usearch");
         let unknown = d.join("cache/thumbs/user.jpg");
@@ -781,6 +796,8 @@ mod tests {
         for p in [
             &models[0],
             &models[1],
+            &models[2],
+            &models[3],
             &index,
             &unknown,
             &pic,
@@ -792,10 +809,9 @@ mod tests {
         let inv = Inventory::scan(&s, false);
         let r = inv.report();
         assert!(r.warnings.is_empty(), "{:?}", r.warnings);
-        assert_eq!(
-            r.classifier,
-            fs::metadata(&models[1]).unwrap().blocks() * 512
-        );
+        let block = fs::metadata(&models[1]).unwrap().blocks() * 512;
+        assert_eq!(r.classifier, block);
+        assert_eq!(r.text_search, 2 * block);
         assert_eq!(r.cache, 3 * fs::metadata(&pic).unwrap().blocks() * 512);
         assert!(inv.remove(|f| f.kind.cache(), false).is_empty());
         assert_eq!(Inventory::scan(&s, false).report().cache, 0);
@@ -886,6 +902,8 @@ mod tests {
             &unknown,
             &s.thumb_cache_path(1),
             &s.model_dir.join("photos.usearch"),
+            &s.model_dir.join("SigLIPText.mlpackage/Manifest.json"),
+            &s.model_dir.join("vocab_zh_en.json"),
             &d.join("data/colorunet/null-tokens.bin"),
         ] {
             put(p)

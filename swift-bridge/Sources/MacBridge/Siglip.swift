@@ -46,3 +46,61 @@ public func kuro_siglip_encode(_ handle: UnsafeMutableRawPointer, _ bytes: Unsaf
         }
     }
 }
+
+@_cdecl("kuro_siglip_text_open")
+public func kuro_siglip_text_open(_ path: UnsafePointer<CChar>) -> UnsafeMutableRawPointer? {
+    do {
+        let package = URL(fileURLWithPath: String(cString: path))
+        let compiled = try MLModel.compileModel(at: package)
+        defer { try? FileManager.default.removeItem(at: compiled) }
+        let config = MLModelConfiguration()
+        config.computeUnits = .all
+        let model = try MLModel(contentsOf: compiled, configuration: config)
+        return Unmanaged.passRetained(model).toOpaque()
+    } catch {
+        NSLog("SigLIP 2 Text: %@", error.localizedDescription)
+        return nil
+    }
+}
+
+@_cdecl("kuro_siglip_text_close")
+public func kuro_siglip_text_close(_ handle: UnsafeMutableRawPointer) {
+    Unmanaged<MLModel>.fromOpaque(handle).release()
+}
+
+@_cdecl("kuro_siglip_text_encode")
+public func kuro_siglip_text_encode(
+    _ handle: UnsafeMutableRawPointer,
+    _ tokenIds: UnsafePointer<Int32>,
+    _ tokenLen: Int,
+    _ out: UnsafeMutablePointer<Float>
+) -> Bool {
+    autoreleasepool {
+        guard tokenLen == 64 else { return false }
+        let model = Unmanaged<MLModel>.fromOpaque(handle).takeUnretainedValue()
+        do {
+            let inputIds = try MLMultiArray(shape: [1, NSNumber(value: tokenLen)], dataType: .int32)
+            for i in 0..<tokenLen {
+                inputIds[i] = NSNumber(value: tokenIds[i])
+            }
+            let input = try MLDictionaryFeatureProvider(dictionary: ["input_ids": MLFeatureValue(multiArray: inputIds)])
+            let result = try model.prediction(from: input)
+            guard let vector = result.featureValue(for: "embedding")?.multiArrayValue,
+                  vector.count == 768 else { return false }
+            var normSq: Float = 0
+            for i in 0..<768 {
+                let v = vector[i].floatValue
+                out[i] = v
+                normSq += v * v
+            }
+            let norm = sqrt(normSq)
+            if norm > 1e-6 {
+                for i in 0..<768 { out[i] /= norm }
+            }
+            return true
+        } catch {
+            NSLog("SigLIP 2 Text: %@", error.localizedDescription)
+            return false
+        }
+    }
+}

@@ -47,7 +47,9 @@ CREATE TABLE IF NOT EXISTS asset_analysis (
     has_barcode     INTEGER DEFAULT 0,
     feature_vec     BLOB,                   -- Vision FeaturePrint 768 维特征向量（f32 LE 字节流）
     top_labels      TEXT,                   -- JSON 数组，如 ["food", "indoor"]
-    ocr_summary     TEXT,                   -- 截断后的 OCR 关键文本
+    ocr_summary     TEXT,                   -- 截断后的 OCR 关键文本（前 240 字）
+    ocr_text        TEXT,                   -- 完整 OCR 文本（上限 4000 字，供全文检索与复制）
+    ocr_status      INTEGER NOT NULL DEFAULT 0, -- 0:未执行 1:已识别有字 2:已识别无字
     utility_category TEXT,                  -- 'expired_voucher' | 'qrcode' | 'document' | 'blurry' | 'long_or_web' | 'old_screenshot' | 'meme' | 'short_video'
     utility_reason  TEXT                    -- 命中废片规则或端侧大模型说明
 );
@@ -169,3 +171,74 @@ CREATE TABLE IF NOT EXISTS preference_feedback (
 );
 CREATE INDEX IF NOT EXISTS idx_pref_feedback_time ON preference_feedback(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_pref_feedback_action ON preference_feedback(action, created_at DESC);
+
+-- 本地 OCR 与文件名全文检索（FTS5 trigram，支持中日韩无分词子串检索）
+CREATE INDEX IF NOT EXISTS idx_analysis_ocr_status ON asset_analysis(ocr_status);
+CREATE VIRTUAL TABLE IF NOT EXISTS assets_ocr_fts USING fts5(
+    filename,
+    ocr_text,
+    tokenize='trigram case_sensitive 0'
+);
+
+CREATE TRIGGER IF NOT EXISTS assets_ocr_fts_ai
+AFTER INSERT ON assets
+WHEN NEW.deleted_at IS NULL AND TRIM(COALESCE(NEW.filename, '')) != ''
+BEGIN
+    DELETE FROM assets_ocr_fts WHERE rowid = NEW.id;
+    INSERT INTO assets_ocr_fts(rowid, filename, ocr_text)
+    VALUES (NEW.id, COALESCE(NEW.filename, ''), '');
+END;
+
+CREATE TRIGGER IF NOT EXISTS assets_ocr_fts_au
+AFTER UPDATE OF filename, deleted_at ON assets
+BEGIN
+    DELETE FROM assets_ocr_fts WHERE rowid = OLD.id;
+    INSERT INTO assets_ocr_fts(rowid, filename, ocr_text)
+    SELECT NEW.id, COALESCE(NEW.filename, ''), COALESCE(an.ocr_text, '')
+    FROM (SELECT 1)
+    LEFT JOIN asset_analysis an ON an.asset_id = NEW.id
+    WHERE NEW.deleted_at IS NULL
+      AND (TRIM(COALESCE(NEW.filename, '')) != '' OR TRIM(COALESCE(an.ocr_text, '')) != '');
+END;
+
+CREATE TRIGGER IF NOT EXISTS assets_ocr_fts_ad
+AFTER DELETE ON assets
+BEGIN
+    DELETE FROM assets_ocr_fts WHERE rowid = OLD.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS assets_ocr_fts_an_ai
+AFTER INSERT ON asset_analysis
+BEGIN
+    DELETE FROM assets_ocr_fts WHERE rowid = NEW.asset_id;
+    INSERT INTO assets_ocr_fts(rowid, filename, ocr_text)
+    SELECT a.id, COALESCE(a.filename, ''), COALESCE(NEW.ocr_text, '')
+    FROM assets a
+    WHERE a.id = NEW.asset_id
+      AND a.deleted_at IS NULL
+      AND (TRIM(COALESCE(a.filename, '')) != '' OR TRIM(COALESCE(NEW.ocr_text, '')) != '');
+END;
+
+CREATE TRIGGER IF NOT EXISTS assets_ocr_fts_an_au
+AFTER UPDATE OF ocr_text ON asset_analysis
+BEGIN
+    DELETE FROM assets_ocr_fts WHERE rowid = NEW.asset_id;
+    INSERT INTO assets_ocr_fts(rowid, filename, ocr_text)
+    SELECT a.id, COALESCE(a.filename, ''), COALESCE(NEW.ocr_text, '')
+    FROM assets a
+    WHERE a.id = NEW.asset_id
+      AND a.deleted_at IS NULL
+      AND (TRIM(COALESCE(a.filename, '')) != '' OR TRIM(COALESCE(NEW.ocr_text, '')) != '');
+END;
+
+CREATE TRIGGER IF NOT EXISTS assets_ocr_fts_an_ad
+AFTER DELETE ON asset_analysis
+BEGIN
+    DELETE FROM assets_ocr_fts WHERE rowid = OLD.asset_id;
+    INSERT INTO assets_ocr_fts(rowid, filename, ocr_text)
+    SELECT a.id, COALESCE(a.filename, ''), ''
+    FROM assets a
+    WHERE a.id = OLD.asset_id
+      AND a.deleted_at IS NULL
+      AND TRIM(COALESCE(a.filename, '')) != '';
+END;

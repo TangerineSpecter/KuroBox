@@ -5,11 +5,13 @@ import { invokeRevealInFinder } from "@/api/commands";
 import { useSettingsStore } from "@/stores/settings";
 import { useLibraryStore } from "@/stores/library";
 import { useCleanupStore } from "@/stores/cleanup";
+import { useSearchStore } from "@/stores/search";
 import { formatBytes } from "@/utils/format";
 
 interface Report {
   total: number;
   classifier: number;
+  text_search: number;
   paint: number;
   cache: number;
   managed: number;
@@ -23,6 +25,7 @@ const props = defineProps<{ revision: number }>();
 const settings = useSettingsStore();
 const library = useLibraryStore();
 const cleanup = useCleanupStore();
+const searchStore = useSearchStore();
 const report = ref<Report>();
 const notice = ref("");
 const busy = ref(false);
@@ -31,7 +34,7 @@ const details = ref(false);
 const actions = {
   cache: ["清理缓存", "未另存的上色结果会被清除，高清原图可能需要重新下载。保留分类、搜索和整理记录。"],
   reset: ["清空扫描记录", "清除扫描来源、整理标记、分析与搜索数据、上色导出记录和缓存。下次需要重新添加来源并扫描。模型、清理历史和偏好保留。"],
-  wipe: ["清除全部数据并退出", "卸载前使用。将移除两个模型、图库记录、缓存、历史和设置。完成后请自行将应用移到废纸篓。"]
+  wipe: ["清除全部数据并退出", "卸载前使用。将移除全部已安装扩展包与模型、图库记录、缓存、历史和设置。完成后请自行将应用移到废纸篓。"]
 };
 type Action = keyof typeof actions;
 const confirm = ref<Action>();
@@ -39,8 +42,9 @@ const rows = computed(() => {
   const r = report.value;
   return r ? [
     { name: "照片分类模型", bytes: r.classifier, target: "classification-settings" },
+    { name: "自然语言搜图包", bytes: r.text_search ?? 0, target: "search-settings" },
     { name: "漫画上色模型", bytes: r.paint, target: "paint-settings" },
-    { name: "照片数据与缓存", bytes: r.total - r.classifier - r.paint, target: "" }
+    { name: "照片数据与缓存", bytes: r.total - r.classifier - (r.text_search ?? 0) - r.paint, target: "" }
   ] : [];
 });
 let serial = 0;
@@ -55,8 +59,8 @@ async function refresh() {
   finally { if (id === serial) loading.value = false; }
 }
 onMounted(refresh);
-watch(() => [props.revision, settings.semanticBusy, library.scanProgress.isRunning], () => {
-  if (!settings.semanticBusy && !library.scanProgress.isRunning) void refresh();
+watch(() => [props.revision, settings.semanticBusy, searchStore.textModelBusy, library.scanProgress.isRunning], () => {
+  if (!settings.semanticBusy && !searchStore.textModelBusy && !library.scanProgress.isRunning) void refresh();
 });
 function manage(id: string) {
   const target = document.getElementById(id);

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { isTauriRuntime } from "@/api/tauri";
 import UpdateToast from "@/components/common/UpdateToast.vue";
 import { useUpdaterStore } from "@/stores/updater";
@@ -10,9 +10,11 @@ import CleanupModal from "@/components/modals/CleanupModal.vue";
 import PhotoLightboxModal from "@/components/modals/PhotoLightboxModal.vue";
 import ScanSourceModal from "@/components/modals/ScanSourceModal.vue";
 import SettingsModal from "@/components/modals/SettingsModal.vue";
+import SearchResultsView from "@/components/search/SearchResultsView.vue";
 import { useCleanupStore } from "@/stores/cleanup";
 import { useLibraryStore } from "@/stores/library";
 import { useLightboxStore } from "@/stores/lightbox";
+import { useSearchStore } from "@/stores/search";
 import { useSettingsStore } from "@/stores/settings";
 import { formatBytes } from "@/utils/format";
 import AlbumsView from "@/views/AlbumsView.vue";
@@ -26,6 +28,14 @@ const library = useLibraryStore();
 const cleanup = useCleanupStore();
 const settingsStore = useSettingsStore();
 const lightbox = useLightboxStore();
+const search = useSearchStore();
+
+watch(
+  () => library.activeView,
+  () => {
+    if (search.active) search.closeSearch();
+  }
+);
 
 const updates = useUpdaterStore();
 const refreshing = ref(false);
@@ -106,6 +116,9 @@ function handleGlobalKeyDown(e: KeyboardEvent) {
   } else if (cleanup.modalOpen) {
     e.preventDefault();
     cleanup.closeModal();
+  } else if (search.active) {
+    e.preventDefault();
+    search.closeSearch();
   }
 }
 
@@ -115,6 +128,7 @@ onMounted(async () => {
   await settingsStore.initSettings();
   await library.initLibrary();
   await cleanup.refreshSwipeDeck();
+  void search.refreshStatuses();
 });
 
 onBeforeUnmount(() => {
@@ -133,25 +147,28 @@ onBeforeUnmount(() => {
       <main
         class="flex min-h-0 min-w-0 flex-1 flex-col"
         :class="
-          library.activeView === 'graph'
-            ? 'overflow-hidden gap-2.5 px-5 pt-3.5 pb-4'
-            : library.activeView === 'smartclean'
-              ? 'overflow-hidden'
-              : library.activeView === 'swipe'
-                ? 'overflow-y-auto gap-2 px-4 py-3'
-                : 'overflow-y-auto gap-3.5 px-6 pt-4 pb-5'
+          search.active
+            ? 'overflow-y-auto gap-3.5 px-6 pt-4 pb-5'
+            : library.activeView === 'graph'
+              ? 'overflow-hidden gap-2.5 px-5 pt-3.5 pb-4'
+              : library.activeView === 'smartclean'
+                ? 'overflow-hidden'
+                : library.activeView === 'swipe'
+                  ? 'overflow-y-auto gap-2 px-4 py-3'
+                  : 'overflow-y-auto gap-3.5 px-6 pt-4 pb-5'
         "
       >
         <PageHeader
-          v-if="library.activeView !== 'smartclean'"
-          :title="headerMeta.title"
-          :sub="headerMeta.sub"
+          v-if="search.active || library.activeView !== 'smartclean'"
+          :title="search.active ? '搜图结果' : headerMeta.title"
+          :sub="search.active ? '本地图内文字 (OCR) 与自然语言画面混合检索' : headerMeta.sub"
           :spinning="refreshing || library.scanProgress.isRunning"
           @refresh="handleRefresh"
           @random-clean="cleanup.openCategoryModal('random')"
         />
 
-        <WorkspaceView v-if="library.activeView === 'workspace'" />
+        <SearchResultsView v-if="search.active" />
+        <WorkspaceView v-else-if="library.activeView === 'workspace'" />
         <AnalyticsView v-else-if="library.activeView === 'analytics'" />
         <SmartCleanView v-else-if="library.activeView === 'smartclean'">
           <template #header>

@@ -7,3 +7,4 @@ pub mod semantic;
 pub mod ink;
 pub mod colorunet;
 pub mod preference;
+pub mod search;

@@ -34,6 +34,9 @@ impl Database {
         backfill_extended_utility_rules(&conn)
             .map_err(|e| format!("failed to backfill extended utility rules: {e}"))?;
 
+        backfill_ocr_fts_index(&conn)
+            .map_err(|e| format!("failed to backfill OCR FTS index: {e}"))?;
+
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -108,6 +111,15 @@ fn ensure_migrations(conn: &Connection) -> rusqlite::Result<()> {
         }
         if !cols.contains("overall_score") {
             conn.execute("ALTER TABLE asset_analysis ADD COLUMN overall_score REAL", [])?;
+        }
+        if !cols.contains("ocr_text") {
+            conn.execute("ALTER TABLE asset_analysis ADD COLUMN ocr_text TEXT", [])?;
+        }
+        if !cols.contains("ocr_status") {
+            conn.execute(
+                "ALTER TABLE asset_analysis ADD COLUMN ocr_status INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
         }
     }
 
@@ -314,6 +326,37 @@ fn backfill_extended_utility_rules(conn: &Connection) -> rusqlite::Result<()> {
     }
     tx.commit()?;
 
+    Ok(())
+}
+
+/// 幂等同步旧版 ocr_summary 到 ocr_text，清理孤儿 FTS 行并增量补齐缺失的活跃资产。
+fn backfill_ocr_fts_index(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE asset_analysis
+         SET ocr_text = ocr_summary,
+             ocr_status = 1
+         WHERE ocr_text IS NULL
+           AND ocr_summary IS NOT NULL
+           AND TRIM(ocr_summary) != ''",
+        [],
+    )?;
+
+    conn.execute(
+        "DELETE FROM assets_ocr_fts
+         WHERE rowid NOT IN (SELECT id FROM assets WHERE deleted_at IS NULL)",
+        [],
+    )?;
+
+    conn.execute(
+        "INSERT INTO assets_ocr_fts(rowid, filename, ocr_text)
+         SELECT a.id, COALESCE(a.filename, ''), COALESCE(an.ocr_text, '')
+         FROM assets a
+         LEFT JOIN asset_analysis an ON an.asset_id = a.id
+         WHERE a.deleted_at IS NULL
+           AND a.id NOT IN (SELECT rowid FROM assets_ocr_fts)
+           AND (TRIM(COALESCE(an.ocr_text, '')) != '' OR TRIM(COALESCE(a.filename, '')) != '')",
+        [],
+    )?;
     Ok(())
 }
 
