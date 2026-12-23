@@ -9,6 +9,7 @@ export type DesktopViewKey =
   | "graph";
 
 export type CategoryKey =
+  | "smart_recommend"
   | "random"
   | "unreviewed"
   | "onthisday"
@@ -99,6 +100,9 @@ export interface MediaAssetDto {
   mediaSubtypes: number;
   scanStage: number;
   reviewed: boolean;
+  keepCount?: number;
+  cooldownUntil?: number | null;
+  isLocked?: boolean;
   aestheticScore: number | null;
   blurScore: number | null;
   overallScore?: number | null;
@@ -107,6 +111,9 @@ export interface MediaAssetDto {
   utilityReason: string | null;
   ocrSummary: string | null;
   thumbUrl: string;
+  recommendScore?: number | null;
+  recommendReasons?: string[];
+  recommendMode?: "high_risk" | "boundary" | "explore";
   /** 仅浏览器纯预览演示数据时用于兜底渲染 */
   demoScene?: string;
   demoTitle?: string;
@@ -389,4 +396,16 @@ export interface SystemCapabilities {
   thumbCacheDir: string;
   arch: string;
   os: string;
+}
+
+export interface PreferenceModelStatsDto {
+  stage: string;
+  sampleKeep: number;
+  sampleDelete: number;
+  totalSamples: number;
+  lockedCount: number;
+  coolingCount: number;
+  topDeleteSignals: string[];
+  topKeepSignals: string[];
+  updatedAt: number;
 }

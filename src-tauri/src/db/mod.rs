@@ -64,6 +64,24 @@ fn ensure_migrations(conn: &Connection) -> rusqlite::Result<()> {
         if !cols.contains("source_root") {
             conn.execute("ALTER TABLE assets ADD COLUMN source_root TEXT DEFAULT ''", [])?;
         }
+        if !cols.contains("keep_count") {
+            conn.execute(
+                "ALTER TABLE assets ADD COLUMN keep_count INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        if !cols.contains("last_reviewed_at") {
+            conn.execute("ALTER TABLE assets ADD COLUMN last_reviewed_at INTEGER", [])?;
+        }
+        if !cols.contains("cooldown_until") {
+            conn.execute("ALTER TABLE assets ADD COLUMN cooldown_until INTEGER", [])?;
+        }
+        if !cols.contains("is_locked") {
+            conn.execute(
+                "ALTER TABLE assets ADD COLUMN is_locked INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
     }
 
     if table_exists(conn, "asset_analysis")? {

@@ -532,6 +532,17 @@ export function createDemoCategoryMap(): Record<CategoryKey, MediaAssetDto[]> {
 
   return {
     all: swipeDeck,
+    smart_recommend: swipeDeck.map((item, idx) => ({
+      ...item,
+      recommendScore: idx % 3 === 0 ? 0.84 : idx % 3 === 1 ? 0.52 : 0.24,
+      recommendMode: idx % 3 === 0 ? "high_risk" : idx % 3 === 1 ? "boundary" : "explore",
+      recommendReasons:
+        idx % 3 === 0
+          ? [item.isUtility ? "系统截图" : "观感评分偏低"]
+          : idx % 3 === 1
+            ? ["犹豫项 · 画面偏糊"]
+            : ["随机探索"]
+    })),
     unreviewed: swipeDeck,
     random: swipeDeck.slice(0, 6),
     onthisday: [

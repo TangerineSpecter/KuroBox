@@ -2,6 +2,7 @@ use crate::db::repository::{
     AssetGroupDto, AssetPageDto, AssetQueryFilter, CleanupLogDto, CleanupResult, LibraryOverview,
     MediaAssetDto, SUBTYPE_LIVE_PHOTO,
 };
+use crate::engine::preference::{self, PreferenceModelStatsDto};
 use crate::ffi::swift_bridge::{self, PhotoKitAlbumDto};
 use crate::state::AppState;
 use rusqlite::params;
@@ -138,6 +139,11 @@ pub fn cleanup_assets(
     }
 
     if !succeeded.is_empty() {
+        // 必须在 mark_assets_deleted 触发删除向量前抓取特征与向量快照
+        let succeeded_ids: Vec<i64> = succeeded.iter().map(|e| e.0).collect();
+        if let Err(err) = preference::record_feedback(&state.db, &succeeded_ids, "delete", &category) {
+            tracing::warn!(%err, "记录清理偏好反馈失败");
+        }
         state.db.mark_assets_deleted(&succeeded, &category)?;
     }
 
@@ -254,6 +260,11 @@ pub fn mark_asset_reviewed(
     reviewed: bool,
 ) -> Result<(), String> {
     let _task = state.begin_task()?;
+    if reviewed {
+        if let Err(err) = preference::record_feedback(&state.db, &[asset_id], "keep", "swipe") {
+            tracing::warn!(%err, "记录保留偏好反馈失败");
+        }
+    }
     state.db.mark_assets_reviewed(&[asset_id], reviewed)?;
     Ok(())
 }
@@ -265,7 +276,44 @@ pub fn mark_assets_reviewed(
     reviewed: bool,
 ) -> Result<usize, String> {
     let _task = state.begin_task()?;
+    if reviewed && !asset_ids.is_empty() {
+        if let Err(err) = preference::record_feedback(&state.db, &asset_ids, "keep", "swipe") {
+            tracing::warn!(%err, "记录批量保留偏好反馈失败");
+        }
+    }
     state.db.mark_assets_reviewed(&asset_ids, reviewed)
+}
+
+#[tauri::command]
+pub fn get_smart_swipe_deck(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+    content_tags: Option<Vec<String>>,
+) -> Result<Vec<MediaAssetDto>, String> {
+    preference::build_smart_swipe_deck(&state.db, limit.unwrap_or(20), content_tags.as_deref())
+}
+
+#[tauri::command]
+pub fn set_asset_locked(
+    state: State<'_, AppState>,
+    asset_id: i64,
+    locked: bool,
+) -> Result<(), String> {
+    let _task = state.begin_task()?;
+    state.db.set_asset_locked(asset_id, locked)
+}
+
+#[tauri::command]
+pub fn get_preference_model_stats(
+    state: State<'_, AppState>,
+) -> Result<PreferenceModelStatsDto, String> {
+    preference::get_stats(&state.db)
+}
+
+#[tauri::command]
+pub fn reset_preference_model(state: State<'_, AppState>) -> Result<(), String> {
+    let _task = state.begin_task()?;
+    preference::reset_model(&state.db)
 }
 
 #[tauri::command]
@@ -351,6 +399,7 @@ pub fn delete_photokit_album(
         let entries: Vec<_> = indexed.into_iter()
             .map(|a| (a.id, a.external_id, a.source_type, a.file_size, a.is_cloud_only))
             .collect();
+        // 整相册删除属于集合级操作，暂不计入单图清理偏好模型
         if let Err(err) = state.db.mark_assets_deleted(&entries, "album") {
             tracing::error!(%err, "相册删除后更新索引失败");
             return Ok(Some("系统已删除相册及内容，本地索引更新失败，请重新扫描".into()));

@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import StudioSettings from "@/components/gallery/StudioSettings.vue";
-import { computed, ref } from "vue";
-import { invokeRevealInFinder } from "@/api/commands";
+import { computed, ref, watch } from "vue";
+import {
+  fetchPreferenceModelStats,
+  invokeResetPreferenceModel,
+  invokeRevealInFinder
+} from "@/api/commands";
 import { isTauriRuntime, openExternalUrl } from "@/api/tauri";
 import AppLogoIcon from "@/components/common/AppLogoIcon.vue";
 import {
@@ -14,7 +18,7 @@ import { useUpdaterStore } from "@/stores/updater";
 import { useCleanupStore } from "@/stores/cleanup";
 import { useLibraryStore } from "@/stores/library";
 import { useSettingsStore } from "@/stores/settings";
-import type { SimilarityLevel } from "@/types/media";
+import type { PreferenceModelStatsDto, SimilarityLevel } from "@/types/media";
 import { formatBytes, formatDateTime, photoKitStatusText } from "@/utils/format";
 
 const settingsStore = useSettingsStore();
@@ -25,6 +29,47 @@ const updates = useUpdaterStore();
 const inTauri = isTauriRuntime();
 const reclusterBusy = ref(false);
 const confirmRemove = ref(false);
+const prefStats = ref<PreferenceModelStatsDto | null>(null);
+const prefBusy = ref(false);
+const confirmResetPref = ref(false);
+
+const prefStageLabel = computed(() => prefStats.value?.stage || "冷启动规则");
+
+async function loadPrefStats() {
+  if (!inTauri) return;
+  try {
+    prefStats.value = await fetchPreferenceModelStats();
+  } catch {
+    prefStats.value = null;
+  }
+}
+
+async function handleResetPrefModel() {
+  if (!inTauri || prefBusy.value) return;
+  prefBusy.value = true;
+  try {
+    await invokeResetPreferenceModel();
+    confirmResetPref.value = false;
+    await loadPrefStats();
+    if (cleanup.swipeFilterCategory === "smart_recommend") {
+      void cleanup.refreshSwipeDeck("smart_recommend");
+    }
+    library.showToast("已重置智能清理偏好模型");
+  } catch (err) {
+    library.showToast(`重置失败：${String(err)}`);
+  } finally {
+    prefBusy.value = false;
+  }
+}
+
+watch(
+  () => settingsStore.settingsModalOpen,
+  (open) => {
+    confirmResetPref.value = false;
+    if (open) void loadPrefStats();
+  },
+  { immediate: true }
+);
 const SIGLIP_DOWNLOAD_URL = "https://github.com/TangerineSpecter/KuroBox/releases/download/siglip2-int8-v1/SigLIP2-offline.zip";
 const GITHUB_REPO_URL = "https://github.com/TangerineSpecter/KuroBox";
 
@@ -311,9 +356,9 @@ async function openLink(url: string) {
           </section>
           <div class="setting-row">
             <div>
-              <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">随机整理时跳过已保留的照片</div>
+              <div class="text-[13.5px] font-bold text-[var(--ink-primary)]">随机整理时跳过冷却期与已锁定照片</div>
               <div class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
-                关闭后，标记为保留的照片也会再次出现
+                保留照片按 30 / 90 / 365 天冷却，永久锁定的照片永不推荐
               </div>
             </div>
             <button
@@ -579,6 +624,82 @@ async function openLink(url: string) {
             >
               {{ settingsStore.semanticError }}
             </p>
+          </section>
+
+          <section v-if="inTauri" class="rounded-[14px] border border-[var(--card-border)] bg-[var(--card-light)] px-3.5 py-3">
+            <div class="flex items-start justify-between gap-3">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <strong class="text-[13.5px] font-bold text-[var(--ink-primary)]">智能清理偏好学习</strong>
+                  <span class="inline-flex items-center rounded-full border border-[#DFD5C2] bg-[#F2ECE0] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--ink-secondary)]">
+                    {{ prefStageLabel }}
+                  </span>
+                </div>
+                <p class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
+                  完全在本地统计保留与删除习惯，动态优化「AI 猜你想删」排序
+                </p>
+              </div>
+              <button
+                v-if="!confirmResetPref"
+                type="button"
+                class="shrink-0 whitespace-nowrap cursor-pointer rounded-[9px] border border-[#E5C8BE] bg-[#FAF0EC]/75 px-2.5 py-1 text-[11.5px] font-semibold text-[var(--accent-red)] transition hover:bg-[#FAF0EC] disabled:opacity-45"
+                :disabled="prefBusy || !prefStats || prefStats.totalSamples === 0"
+                @click="confirmResetPref = true"
+              >
+                {{ prefBusy ? "重置中…" : "重置偏好" }}
+              </button>
+            </div>
+
+            <div
+              v-if="confirmResetPref"
+              class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#E5C8BE] bg-[#FAF0EC] px-3 py-2 text-[11.5px]"
+            >
+              <span class="font-medium text-[var(--accent-red)]">
+                清空全部偏好学习记录并恢复默认排序？（不会影响已锁定与冷却状态）
+              </span>
+              <div class="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  class="cursor-pointer rounded-[8px] border border-[var(--card-border)] bg-[var(--card-light)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-secondary)] hover:bg-[#EFE8D8]"
+                  :disabled="prefBusy"
+                  @click="confirmResetPref = false"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  class="cursor-pointer rounded-[8px] bg-[var(--accent-red)] px-2.5 py-1 text-[11px] font-bold text-[#FAF6EE] hover:bg-[var(--accent-red-dark)] disabled:opacity-45"
+                  :disabled="prefBusy"
+                  @click="handleResetPrefModel"
+                >
+                  {{ prefBusy ? "重置中…" : "确认重置" }}
+                </button>
+              </div>
+            </div>
+
+            <div v-if="prefStats" class="mt-2.5 rounded-[10px] border border-[var(--divider-light)] bg-[#F7F2E7] px-3 py-2 text-[11.5px]">
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[var(--ink-secondary)]">
+                <span>已学习 <strong class="serif-num text-[var(--ink-primary)]">{{ prefStats.totalSamples }}</strong> 次（保留 {{ prefStats.sampleKeep }} · 删除 {{ prefStats.sampleDelete }}）</span>
+                <span>冷却中 <strong class="serif-num text-[var(--ink-primary)]">{{ prefStats.coolingCount }}</strong> 张</span>
+                <span>永久锁定 <strong class="serif-num text-[var(--ink-primary)]">{{ prefStats.lockedCount }}</strong> 张</span>
+              </div>
+              <div v-if="prefStats.topDeleteSignals.length || prefStats.topKeepSignals.length" class="mt-2 flex flex-wrap gap-1.5">
+                <span
+                  v-for="sig in prefStats.topDeleteSignals"
+                  :key="`del-${sig}`"
+                  class="rounded-full border border-[#E5C8BE] bg-[#FAF0EC] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--accent-red)]"
+                >
+                  倾向删 · {{ sig }}
+                </span>
+                <span
+                  v-for="sig in prefStats.topKeepSignals"
+                  :key="`keep-${sig}`"
+                  class="rounded-full border border-[#CFE0C0] bg-[#EEF3E8] px-2 py-0.5 text-[10.5px] font-semibold text-[#476633]"
+                >
+                  倾向留 · {{ sig }}
+                </span>
+              </div>
+            </div>
           </section>
 
           <div class="setting-row">

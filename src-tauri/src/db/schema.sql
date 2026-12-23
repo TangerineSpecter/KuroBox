@@ -25,6 +25,10 @@ CREATE TABLE IF NOT EXISTS assets (
     phash           INTEGER,                -- 64-bit 感知哈希
     scan_stage      INTEGER DEFAULT 0,      -- 0:元数据 1:去重 2:缩略图 3:Vision完成
     reviewed        INTEGER DEFAULT 0,      -- 1:用户已整理确认保留
+    keep_count      INTEGER NOT NULL DEFAULT 0, -- 累计保留次数（用于指数退避冷却）
+    last_reviewed_at INTEGER,               -- 最近一次保留确认时间戳
+    cooldown_until  INTEGER,                -- 冷却截止时间戳（到期后可重新参与智能/随机整理）
+    is_locked       INTEGER NOT NULL DEFAULT 0, -- 1:永久锁定保护，不再进入智能/随机清理推荐
     deleted_at      INTEGER                 -- 非空表示已移入废纸篓/最近删除
 );
 
@@ -149,3 +153,19 @@ CREATE TABLE IF NOT EXISTS ink_outputs (
     target TEXT PRIMARY KEY, source TEXT NOT NULL, version TEXT NOT NULL, created INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ink_source ON ink_outputs(source, version);
+
+-- 个性化清理偏好反馈日志（删除前保存物理特征、动态标签与 768 维向量快照）
+CREATE INDEX IF NOT EXISTS idx_assets_cooldown ON assets(deleted_at, is_locked, cooldown_until);
+CREATE TABLE IF NOT EXISTS preference_feedback (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    asset_id        INTEGER,
+    action          TEXT NOT NULL,          -- 'keep' | 'delete'
+    source_view     TEXT NOT NULL DEFAULT 'swipe',
+    dense_features  BLOB NOT NULL,          -- 18 维 f32 LE 物理特征快照
+    sparse_labels   TEXT DEFAULT '[]',      -- Vision top_labels + asset_tags 动态词表
+    vec_space       TEXT,                   -- 'siglip2' | 'vision_fp' | NULL
+    vec_blob        BLOB,                   -- 768 维向量快照（避免删除触发器清空向量）
+    created_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pref_feedback_time ON preference_feedback(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_pref_feedback_action ON preference_feedback(action, created_at DESC);

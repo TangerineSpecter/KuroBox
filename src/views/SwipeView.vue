@@ -29,6 +29,7 @@ function closeOutside(event: MouseEvent) {
 }
 
 const sliceOptions: Array<{ key: CategoryKey; label: string }> = [
+  { key: "smart_recommend", label: "AI 猜你想删" },
   { key: "unreviewed", label: "待整理" },
   { key: "random", label: "随机 10 项" },
   { key: "week", label: "本周新增" },
@@ -113,6 +114,21 @@ function handleKeepCurrent() {
   runAnimated("anim-right", () => cleanup.swipeKeepCurrent());
 }
 
+function handleToggleLock() {
+  if (!currentAsset.value) return;
+  const cat = cleanup.swipeFilterCategory;
+  const willRemove =
+    !currentAsset.value.isLocked &&
+    (cat === "smart_recommend" ||
+      cat === "unreviewed" ||
+      (cat === "random" && settingsStore.settings.scanUnreviewedOnly));
+  if (willRemove) {
+    runAnimated("anim-right", () => cleanup.swipeToggleLockCurrent());
+  } else {
+    void cleanup.swipeToggleLockCurrent();
+  }
+}
+
 function handleToggleMark() {
   if (!currentAsset.value) return;
   runAnimated("anim-up", () => cleanup.swipeToggleMarkCurrent());
@@ -148,6 +164,16 @@ function openSwipeLightbox() {
 
 function onKeyDown(e: KeyboardEvent) {
   if (library.activeView !== "swipe") return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (
+    e.target instanceof HTMLElement &&
+    (e.target.isContentEditable ||
+      e.target.tagName === "INPUT" ||
+      e.target.tagName === "TEXTAREA" ||
+      e.target.tagName === "SELECT")
+  ) {
+    return;
+  }
   if (filterPanel.value?.open) {
     if (e.key === "Escape") filterPanel.value.open = false;
     return;
@@ -177,6 +203,9 @@ function onKeyDown(e: KeyboardEvent) {
   } else if (e.key === " ") {
     e.preventDefault();
     handleKeepCurrent();
+  } else if (e.key === "l" || e.key === "L") {
+    e.preventDefault();
+    handleToggleLock();
   }
 }
 
@@ -280,6 +309,15 @@ onBeforeUnmount(() => {
           class="cursor-pointer text-[var(--accent-gold)]" :disabled="searching" @click="findSimilar">
           {{ searching ? "查找中…" : "找相似" }}
         </button>
+        <button
+          v-if="cleanup.swipeFilterCategory === 'smart_recommend' || cleanup.swipeFilterCategory === 'random'"
+          type="button"
+          class="cursor-pointer text-[var(--accent-gold)] hover:underline"
+          :disabled="cleanup.swipeLoading"
+          @click="cleanup.refreshSwipeDeck(cleanup.swipeFilterCategory)"
+        >
+          {{ cleanup.swipeLoading ? "抽取中…" : "换一批" }}
+        </button>
         <button v-if="cleanup.swipeHasMore" type="button" class="cursor-pointer text-[var(--accent-gold)]" :disabled="cleanup.swipeLoading" @click="cleanup.loadSwipePage()">
           {{ cleanup.swipeLoading ? "加载中…" : "加载更多" }}
         </button>
@@ -348,19 +386,37 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <div class="text-center text-[12.5px] text-[#D7D1C5]">
+      <div class="flex flex-wrap items-center justify-center gap-y-1 text-center text-[12.5px] text-[#D7D1C5]">
         <template v-if="currentAsset">
-          <span v-for="tag in currentAsset.contentTags" :key="tag" class="mr-1.5 rounded-md bg-white/10 px-2 py-1 text-[var(--accent-gold)]">{{ contentTagLabels[tag] }}</span>
-          {{ formatDateTime(currentAsset.takenAt) }} ·
-          <template v-if="formatResolution(currentAsset.width, currentAsset.height)">
-            {{ formatResolution(currentAsset.width, currentAsset.height) }} ·
-          </template>
-          <template v-if="currentAsset.duration > 0">
-            {{ formatDuration(currentAsset.duration) }} ·
-          </template>
-          {{ formatBytes(currentAsset.fileSize) }}
-          <span v-if="currentAsset.isCloudOnly" class="ml-1.5 text-[var(--accent-gold)]">
-            · iCloud 云端
+          <span
+            v-if="currentAsset.isLocked"
+            class="mr-1.5 rounded-md bg-[#476633]/40 px-2 py-0.5 text-[11.5px] font-semibold text-[#C6E5B0]"
+          >
+            已永久锁定
+          </span>
+          <span
+            v-for="reason in currentAsset.recommendReasons || []"
+            :key="reason"
+            class="mr-1.5 rounded-md bg-[#A95140]/30 px-2 py-0.5 text-[11.5px] font-semibold text-[#F6C3B8]"
+          >
+            {{ reason }}
+          </span>
+          <span v-for="tag in currentAsset.contentTags" :key="tag" class="mr-1.5 rounded-md bg-white/10 px-2 py-0.5 text-[var(--accent-gold)]">{{ contentTagLabels[tag] }}</span>
+          <span>
+            {{ formatDateTime(currentAsset.takenAt) }} ·
+            <template v-if="formatResolution(currentAsset.width, currentAsset.height)">
+              {{ formatResolution(currentAsset.width, currentAsset.height) }} ·
+            </template>
+            <template v-if="currentAsset.duration > 0">
+              {{ formatDuration(currentAsset.duration) }} ·
+            </template>
+            {{ formatBytes(currentAsset.fileSize) }}
+            <span v-if="(currentAsset.keepCount ?? 0) > 0" class="ml-1.5 text-[#A9B89E]">
+              · 已保留 {{ currentAsset.keepCount }} 次
+            </span>
+            <span v-if="currentAsset.isCloudOnly" class="ml-1.5 text-[var(--accent-gold)]">
+              · iCloud 云端
+            </span>
           </span>
         </template>
         <template v-else>可切换范围或分类继续整理</template>
@@ -373,7 +429,16 @@ onBeforeUnmount(() => {
         </button>
         <button type="button" class="swipe-key-btn" @click="handleKeepCurrent">
           <span class="keycap">Space</span>
-          <span>保留并标已整理</span>
+          <span>保留（进冷却）</span>
+        </button>
+        <button
+          type="button"
+          class="swipe-key-btn"
+          :class="{ 'lock-active': currentAsset?.isLocked }"
+          @click="handleToggleLock"
+        >
+          <span class="keycap">L</span>
+          <span>{{ currentAsset?.isLocked ? "取消锁定" : "永久锁定" }}</span>
         </button>
         <button
           type="button"
@@ -543,6 +608,12 @@ onBeforeUnmount(() => {
   background: var(--accent-gold);
   border-color: var(--accent-gold);
   color: var(--ink-primary);
+}
+
+.swipe-key-btn.lock-active {
+  background: rgba(94, 134, 72, 0.28);
+  border-color: rgba(154, 198, 128, 0.55);
+  color: #D6F0C4;
 }
 
 .swipe-key-btn.del-action {

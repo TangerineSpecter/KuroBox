@@ -10,6 +10,7 @@ import type {
   LibraryOverview,
   MediaAssetDto,
   PhotoKitAlbumDto,
+  PreferenceModelStatsDto,
   ScanProgress,
   ScanSourceDto,
   SemanticGraphDto,
@@ -167,6 +168,35 @@ export async function invokeMarkAssetsReviewed(
 ): Promise<number> {
   if (!isTauriRuntime()) return assetIds.length;
   return tauriInvoke<number>("mark_assets_reviewed", { assetIds, reviewed });
+}
+
+export async function fetchSmartSwipeDeck(
+  limit = 20,
+  contentTags?: string[]
+): Promise<MediaAssetDto[]> {
+  if (!isTauriRuntime()) return [];
+  return tauriInvoke<MediaAssetDto[]>("get_smart_swipe_deck", {
+    limit,
+    contentTags: contentTags?.length ? contentTags : null
+  });
+}
+
+export async function invokeSetAssetLocked(
+  assetId: number,
+  locked: boolean
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await tauriInvoke<void>("set_asset_locked", { assetId, locked });
+}
+
+export async function fetchPreferenceModelStats(): Promise<PreferenceModelStatsDto | null> {
+  if (!isTauriRuntime()) return null;
+  return tauriInvoke<PreferenceModelStatsDto>("get_preference_model_stats");
+}
+
+export async function invokeResetPreferenceModel(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await tauriInvoke<void>("reset_preference_model");
 }
 
 export async function invokeRevealInFinder(path: string): Promise<void> {

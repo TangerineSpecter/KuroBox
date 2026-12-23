@@ -1,12 +1,14 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { useLibraryStore } from "@/stores/library";
+import { useSettingsStore } from "@/stores/settings";
 import type { AssetPageDto, AssetQueryFilter, CategoryKey, ContentTag, MediaAssetDto } from "@/types/media";
 
 export const CATEGORY_META: Record<
   CategoryKey,
   { title: string; subtitle: string }
 > = {
+  smart_recommend: { title: "AI 猜你想删", subtitle: "根据你的保留与删除习惯本地推理，优先推荐最可能想删的照片" },
   random: { title: "随机整理", subtitle: "每次抽取最多 10 项未整理媒体快速筛选" },
   unreviewed: { title: "待整理媒体", subtitle: "尚未标记保留或清理的照片与视频" },
   onthisday: { title: "往年今日", subtitle: "回顾历年今日拍摄的照片" },
@@ -277,7 +279,7 @@ export const useCleanupStore = defineStore("cleanup", () => {
       const page = await library.createAssetPager(category, undefined, undefined, undefined, [...swipeTags.value])(offset);
       if (request !== swipeRequest) return;
       swipeDeck.value.push(...page.items);
-      swipeHasMore.value = category !== "random" && page.items.length > 0 &&
+      swipeHasMore.value = category !== "random" && category !== "smart_recommend" && page.items.length > 0 &&
         swipeDeck.value.length < page.totalCount;
     } catch (err) {
       if (request === swipeRequest) library.showToast(`读取分类失败：${String(err)}`);
@@ -312,9 +314,13 @@ export const useCleanupStore = defineStore("cleanup", () => {
     const cur = currentSwipeAsset.value;
     if (!cur) return;
     const library = useLibraryStore();
+    const nextCount = (cur.keepCount ?? 0) + 1;
+    const cooldownDays = nextCount === 1 ? 30 : nextCount === 2 ? 90 : 365;
     await library.markAssetsReviewed([cur.id], true);
+    cur.keepCount = nextCount;
+    cur.reviewed = true;
     swipeMarkedIds.value = swipeMarkedIds.value.filter((id) => id !== cur.id);
-    if (swipeFilterCategory.value === "unreviewed") {
+    if (swipeFilterCategory.value === "unreviewed" || swipeFilterCategory.value === "smart_recommend") {
       swipeDeck.value = swipeDeck.value.filter((p) => p.id !== cur.id);
       if (swipeIndex.value >= swipeDeck.value.length) {
         swipeIndex.value = Math.max(0, swipeDeck.value.length - 1);
@@ -322,7 +328,38 @@ export const useCleanupStore = defineStore("cleanup", () => {
     } else {
       swipeNext();
     }
-    library.showToast(`已保留并标记已整理：${cur.filename}`);
+    library.showToast(`已保留（${cooldownDays} 天内不再推荐）：${cur.filename}`);
+  }
+
+  async function swipeToggleLockCurrent() {
+    const cur = currentSwipeAsset.value;
+    if (!cur) return;
+    const library = useLibraryStore();
+    const settingsStore = useSettingsStore();
+    const nextLocked = !cur.isLocked;
+    try {
+      await library.setAssetLocked(cur.id, nextLocked);
+      cur.isLocked = nextLocked;
+      if (nextLocked) {
+        swipeMarkedIds.value = swipeMarkedIds.value.filter((id) => id !== cur.id);
+        const cat = swipeFilterCategory.value;
+        const shouldRemove =
+          cat === "smart_recommend" ||
+          cat === "unreviewed" ||
+          (cat === "random" && settingsStore.settings.scanUnreviewedOnly);
+        if (shouldRemove) {
+          swipeDeck.value = swipeDeck.value.filter((p) => p.id !== cur.id);
+          if (swipeIndex.value >= swipeDeck.value.length) {
+            swipeIndex.value = Math.max(0, swipeDeck.value.length - 1);
+          }
+        }
+        library.showToast(`已永久锁定（不再进入推荐）：${cur.filename}`);
+      } else {
+        library.showToast(`已取消永久锁定：${cur.filename}`);
+      }
+    } catch (err) {
+      library.showToast(`更新锁定状态失败：${String(err)}`);
+    }
   }
 
   function swipeToggleMarkCurrent() {
@@ -427,6 +464,7 @@ export const useCleanupStore = defineStore("cleanup", () => {
     swipeNext,
     swipeJumpTo,
     swipeKeepCurrent,
+    swipeToggleLockCurrent,
     swipeToggleMarkCurrent,
     swipeUnmark,
     swipeClearMarked,

@@ -34,6 +34,9 @@ pub struct MediaAssetDto {
     pub media_subtypes: u32,
     pub scan_stage: i32,
     pub reviewed: bool,
+    pub keep_count: i32,
+    pub cooldown_until: Option<i64>,
+    pub is_locked: bool,
     pub aesthetic_score: Option<f32>,
     pub blur_score: Option<f32>,
     pub overall_score: Option<f32>,
@@ -43,6 +46,12 @@ pub struct MediaAssetDto {
     pub ocr_summary: Option<String>,
     pub content_tags: Vec<String>,
     pub thumb_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recommend_score: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recommend_reasons: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recommend_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -979,18 +988,49 @@ impl Database {
         if asset_ids.is_empty() {
             return Ok(0);
         }
+        let now = Utc::now().timestamp();
         self.with_conn(|conn| {
             let tx = conn.transaction()?;
             let mut changed = 0usize;
             {
-                let mut stmt = tx.prepare_cached("UPDATE assets SET reviewed = ?2 WHERE id = ?1")?;
-                let val = i32::from(reviewed);
-                for &id in asset_ids {
-                    changed += stmt.execute(params![id, val])?;
+                if reviewed {
+                    let mut sel = tx.prepare_cached("SELECT COALESCE(keep_count, 0) FROM assets WHERE id = ?1")?;
+                    let mut upd = tx.prepare_cached(
+                        "UPDATE assets
+                         SET reviewed = 1,
+                             keep_count = ?2,
+                             last_reviewed_at = ?3,
+                             cooldown_until = ?4
+                         WHERE id = ?1",
+                    )?;
+                    for &id in asset_ids {
+                        let prev_keep: i32 = sel.query_row(params![id], |r| r.get(0)).unwrap_or(0);
+                        let next_keep = prev_keep.saturating_add(1);
+                        let days = crate::engine::preference::cooldown_days_for_keep_count(next_keep);
+                        let cooldown_until = now + days * 86400;
+                        changed += upd.execute(params![id, next_keep, now, cooldown_until])?;
+                    }
+                } else {
+                    let mut stmt = tx.prepare_cached(
+                        "UPDATE assets SET reviewed = 0, cooldown_until = NULL WHERE id = ?1",
+                    )?;
+                    for &id in asset_ids {
+                        changed += stmt.execute(params![id])?;
+                    }
                 }
             }
             tx.commit()?;
             Ok(changed)
+        })
+    }
+
+    pub fn set_asset_locked(&self, asset_id: i64, locked: bool) -> Result<(), String> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE assets SET is_locked = ?2 WHERE id = ?1",
+                params![asset_id, i32::from(locked)],
+            )?;
+            Ok(())
         })
     }
 
@@ -1811,7 +1851,15 @@ impl Database {
         }
 
         if filter.only_unreviewed.unwrap_or(false) {
-            conditions.push("a.reviewed = 0".into());
+            if filter.category.as_deref() == Some("random") {
+                let p = bind_values.len() + 1;
+                bind_values.push(Value::Integer(now_ts));
+                conditions.push(format!(
+                    "COALESCE(a.is_locked, 0) = 0 AND ((a.cooldown_until IS NULL AND a.reviewed = 0) OR (a.cooldown_until IS NOT NULL AND a.cooldown_until <= ?{p}))"
+                ));
+            } else {
+                conditions.push("a.reviewed = 0".into());
+            }
         }
 
         if let Some(kw) = filter.search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -1899,7 +1947,10 @@ impl Database {
                     an.aesthetic_score, an.blur_score, COALESCE(an.is_utility, 0),
                     an.utility_category, an.utility_reason, an.ocr_summary,
                     an.overall_score,
-                    (SELECT json_group_array(tag) FROM asset_tags WHERE asset_id = a.id) AS content_tags
+                    (SELECT json_group_array(tag) FROM asset_tags WHERE asset_id = a.id) AS content_tags,
+                    COALESCE(a.keep_count, 0) AS keep_count,
+                    a.cooldown_until AS cooldown_until,
+                    COALESCE(a.is_locked, 0) AS is_locked
              FROM assets a
              LEFT JOIN asset_analysis an ON an.asset_id = a.id
              WHERE {where_sql}
@@ -2153,6 +2204,18 @@ fn map_scan_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AssetScanRow> {
 
 fn map_asset_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaAssetDto> {
     let id: i64 = row.get(0)?;
+    let keep_count = match row.as_ref().column_index("keep_count") {
+        Ok(idx) => row.get::<_, i32>(idx).unwrap_or(0),
+        Err(_) => 0,
+    };
+    let cooldown_until = match row.as_ref().column_index("cooldown_until") {
+        Ok(idx) => row.get::<_, Option<i64>>(idx).unwrap_or(None),
+        Err(_) => None,
+    };
+    let is_locked = match row.as_ref().column_index("is_locked") {
+        Ok(idx) => row.get::<_, i32>(idx).unwrap_or(0) != 0,
+        Err(_) => false,
+    };
     Ok(MediaAssetDto {
         id,
         source_type: row.get(1)?,
@@ -2170,6 +2233,9 @@ fn map_asset_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaAssetDto> {
         media_subtypes: row.get::<_, i64>(13)? as u32,
         scan_stage: row.get(14)?,
         reviewed: row.get::<_, i32>(15)? != 0,
+        keep_count,
+        cooldown_until,
+        is_locked,
         aesthetic_score: row.get(16)?,
         blur_score: row.get(17)?,
         overall_score: row.get(22)?,
@@ -2182,6 +2248,9 @@ fn map_asset_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaAssetDto> {
             Err(_) => Vec::new(),
         },
         thumb_url: format!("thumb://localhost/{id}"),
+        recommend_score: None,
+        recommend_reasons: None,
+        recommend_mode: None,
     })
 }
 

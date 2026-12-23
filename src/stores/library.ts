@@ -10,6 +10,7 @@ import {
   fetchPhotoKitAlbums,
   fetchScanProgress,
   fetchScanSources,
+  fetchSmartSwipeDeck,
   invokeCancelScan,
   invokeCleanupAssets,
   invokeMarkAssetsReviewed,
@@ -18,6 +19,7 @@ import {
   invokeRescanAllSources,
   invokeResetLibraryIndex,
   invokeRevealInFinder,
+  invokeSetAssetLocked,
   invokeSlimLivePhotos,
   invokeStartLocalScan,
   invokeStartPhotoKitScan,
@@ -63,6 +65,7 @@ export const useLibraryStore = defineStore("library", () => {
     inTauri
       ? ({
           all: [],
+          smart_recommend: [],
           unreviewed: [],
           random: [],
           onthisday: [],
@@ -523,7 +526,12 @@ export const useLibraryStore = defineStore("library", () => {
     const demo = isDemoMode.value || !isTauriRuntime();
     // 系统相册接口一次枚举整个相册，复用本次打开时的结果。
     let cached: MediaAssetDto[] | undefined;
-    return async (offset, limit = category === "random" ? 10 : 200) => {
+    return async (offset, limit = category === "random" ? 10 : category === "smart_recommend" ? 20 : 200) => {
+      if (!demo && !albumLocalId && category === "smart_recommend") {
+        if (offset > 0) return { items: [], totalCount: 0 };
+        const items = await fetchSmartSwipeDeck(limit, contentTags);
+        return { items, totalCount: items.length };
+      }
       if (demo || albumLocalId) {
         if (!cached) {
           if (!demo && albumLocalId) {
@@ -561,7 +569,8 @@ export const useLibraryStore = defineStore("library", () => {
             const list = demoCategories.value[category] || demoCategories.value.all;
             cached = list.filter((item) =>
               (!sourceRoot || item.sourceRoot === sourceRoot) &&
-              (category !== "random" || !settings.scanUnreviewedOnly || !item.reviewed) &&
+              (category !== "smart_recommend" || (!item.isLocked && !item.reviewed)) &&
+              (category !== "random" || !settings.scanUnreviewedOnly || (!item.reviewed && !item.isLocked)) &&
               (category !== "unreviewed" || !item.reviewed) &&
               (!contentTags?.length || item.contentTags?.some((tag) => contentTags.includes(tag)))
             );
@@ -599,9 +608,26 @@ export const useLibraryStore = defineStore("library", () => {
       return;
     }
     const idSet = new Set(assetIds);
+    const updated = new Set<MediaAssetDto>();
     for (const key of Object.keys(demoCategories.value) as CategoryKey[]) {
       demoCategories.value[key].forEach((item) => {
-        if (idSet.has(item.id)) item.reviewed = reviewed;
+        if (idSet.has(item.id) && !updated.has(item)) {
+          updated.add(item);
+          item.reviewed = reviewed;
+          if (reviewed) item.keepCount = (item.keepCount ?? 0) + 1;
+        }
+      });
+    }
+  }
+
+  async function setAssetLocked(assetId: number, locked: boolean) {
+    if (!isDemoMode.value && isTauriRuntime()) {
+      await invokeSetAssetLocked(assetId, locked);
+      return;
+    }
+    for (const key of Object.keys(demoCategories.value) as CategoryKey[]) {
+      demoCategories.value[key].forEach((item) => {
+        if (item.id === assetId) item.isLocked = locked;
       });
     }
   }
@@ -840,6 +866,7 @@ export const useLibraryStore = defineStore("library", () => {
     cancelActiveScan,
     createAssetPager,
     markAssetsReviewed,
+    setAssetLocked,
     startVisionScoring,
     slimLivePhotos,
     revealAssetInFinder,

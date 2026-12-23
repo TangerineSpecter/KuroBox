@@ -6,3 +6,4 @@ pub mod tags;
 pub mod semantic;
 pub mod ink;
 pub mod colorunet;
+pub mod preference;
