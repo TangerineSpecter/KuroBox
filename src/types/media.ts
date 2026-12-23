@@ -325,6 +325,8 @@ export interface AssetQueryFilter {
   scoreMax?: number;
   takenStart?: number;
   takenEnd?: number;
+  takenHour?: number;
+  takenWeekday?: number;
 }
 
 export interface AssetPageDto {

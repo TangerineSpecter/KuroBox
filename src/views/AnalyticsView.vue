@@ -26,6 +26,7 @@ const lightbox = useLightboxStore();
 
 const selectedYear = ref<number>(0);
 const activityMode = ref<"count" | "size" | "heatmap">("count");
+const hoveredHour = ref<number | null>(null);
 
 const availableYearEntries = computed<YearlyMonthlyItem[]>(() => {
   const list = library.overview.insights.monthlyByYear ?? [];
@@ -225,10 +226,14 @@ const maxHourlyCount = computed(() => Math.max(1, ...hourlyDistribution.value));
 
 const weekdayDistribution = computed(() => {
   const raw = library.overview.insights.weekdayDistribution ?? [];
-  const labels = ["一", "二", "三", "四", "五", "六", "日"];
+  const labels = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+  const counts = labels.map((_, idx) => raw[idx] ?? 0);
+  const total = counts.reduce((a, b) => a + b, 0);
   return labels.map((label, idx) => ({
+    weekday: idx,
     label,
-    count: raw[idx] ?? 0,
+    count: counts[idx],
+    pct: total > 0 ? Math.round((counts[idx] / total) * 100) : 0,
     isWeekend: idx >= 5
   }));
 });
@@ -292,12 +297,12 @@ function scoreBarHeight(count: number): string {
 
 function hourBarHeight(count: number): string {
   if (count <= 0) return "4px";
-  return `${Math.max(6, Math.round((count / maxHourlyCount.value) * 62))}px`;
+  return `${Math.max(6, Math.round((count / maxHourlyCount.value) * 136))}px`;
 }
 
-function weekdayBarHeight(count: number): string {
-  if (count <= 0) return "4px";
-  return `${Math.max(6, Math.round((count / maxWeekdayCount.value) * 54))}px`;
+function weekdayBarWidth(count: number): string {
+  if (count <= 0) return "0%";
+  return `${Math.max(4, Math.round((count / maxWeekdayCount.value) * 100))}%`;
 }
 
 function heatmapCellColor(cell: HeatmapCell): string {
@@ -386,6 +391,27 @@ function openHeatmapDay(cell: HeatmapCell) {
     sortBy: "date_desc",
     title: `${y} 年 ${m} 月 ${d} 日的照片`,
     subtitle: `当日共记录 ${cell.count.toLocaleString()} 项媒体`
+  });
+}
+
+function openHourBucket(hour: number, count: number) {
+  if (count <= 0) return;
+  const hh = String(hour).padStart(2, "0");
+  cleanup.openCategoryModal("all", {
+    takenHour: hour,
+    sortBy: "date_desc",
+    title: `${hh}:00 — ${hh}:59 拍摄的照片`,
+    subtitle: `按拍摄时间从新到旧排列（共 ${count.toLocaleString()} 项）`
+  });
+}
+
+function openWeekdayBucket(weekday: number, label: string, count: number) {
+  if (count <= 0) return;
+  cleanup.openCategoryModal("all", {
+    takenWeekday: weekday,
+    sortBy: "date_desc",
+    title: `${label}拍摄的照片`,
+    subtitle: `按拍摄时间从新到旧排列（共 ${count.toLocaleString()} 项）`
   });
 }
 
@@ -1140,7 +1166,7 @@ function openCat(cat: CategoryKey) {
         <div>
           <h3 class="text-[15.5px] font-extrabold text-[var(--ink-primary)]">拍摄习惯画像</h3>
           <p class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
-            统计全库拍摄时段与星期偏好，记录你的生活光影节律
+            统计全库拍摄时段与星期偏好，点击任意时段或星期可筛选查看对应照片
           </p>
         </div>
         <span
@@ -1153,30 +1179,51 @@ function openCat(cat: CategoryKey) {
 
       <div class="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <!-- 24 小时节律 -->
-        <div class="flex flex-col gap-2 lg:col-span-8">
+        <div class="flex flex-col gap-2 lg:col-span-7">
           <div class="flex items-center justify-between text-[11.5px] font-semibold text-[var(--ink-secondary)]">
             <span>24 小时拍摄时段分布</span>
-            <span class="font-normal text-[var(--ink-muted)]">00:00 — 23:00</span>
+            <span
+              v-if="hoveredHour !== null"
+              class="font-semibold tabular-nums text-[var(--accent-red)]"
+            >
+              {{ String(hoveredHour).padStart(2, "0") }}:00 - {{ String(hoveredHour).padStart(2, "0") }}:59 ·
+              {{ (hourlyDistribution[hoveredHour] ?? 0).toLocaleString() }} 项
+            </span>
+            <span v-else class="font-normal text-[var(--ink-muted)]">00:00 — 23:00</span>
           </div>
-          <div class="grid h-[76px] grid-cols-[repeat(24,minmax(0,1fr))] items-end gap-1 pt-1">
-            <div
+          <div class="grid grid-cols-[repeat(24,minmax(0,1fr))] items-end gap-0.5 pt-1">
+            <button
               v-for="(cnt, hour) in hourlyDistribution"
               :key="hour"
-              class="flex h-[68px] flex-col items-center justify-end"
-              :title="`${String(hour).padStart(2, '0')}:00 - ${String(hour).padStart(2, '0')}:59 · ${cnt} 项`"
+              type="button"
+              :disabled="cnt === 0"
+              class="group flex h-[144px] flex-col items-center justify-end rounded-[6px] px-[1px] py-1 transition"
+              :class="
+                cnt > 0
+                  ? 'cursor-pointer hover:bg-[#F4EFE2]'
+                  : 'cursor-default opacity-60'
+              "
+              :title="`${String(hour).padStart(2, '0')}:00 - ${String(hour).padStart(2, '0')}:59 · ${cnt.toLocaleString()} 项${cnt > 0 ? '（点击筛选此时段照片）' : ''}`"
+              @mouseenter="hoveredHour = hour"
+              @mouseleave="hoveredHour = null"
+              @focus="hoveredHour = hour"
+              @blur="hoveredHour = null"
+              @click="openHourBucket(hour, cnt)"
             >
-              <div
-                class="w-full rounded-t-[4px] rounded-b-[2px] transition-all"
-                :class="
-                  cnt === maxHourlyCount && cnt > 0
-                    ? 'bg-[var(--accent-red)]'
-                    : cnt >= maxHourlyCount * 0.55 && cnt > 0
-                      ? 'bg-[var(--accent-gold-bar)]'
-                      : 'bg-[#DCD3C0]'
-                "
-                :style="{ height: hourBarHeight(cnt) }"
-              ></div>
-            </div>
+              <div class="flex h-[136px] w-full shrink-0 items-end">
+                <div
+                  class="w-full rounded-t-[4px] rounded-b-[2px] transition-all group-hover:opacity-90"
+                  :class="
+                    cnt === maxHourlyCount && cnt > 0
+                      ? 'bg-[var(--accent-red)]'
+                      : cnt >= maxHourlyCount * 0.55 && cnt > 0
+                        ? 'bg-[var(--accent-gold-bar)]'
+                        : 'bg-[#DCD3C0]'
+                  "
+                  :style="{ height: hourBarHeight(cnt) }"
+                ></div>
+              </div>
+            </button>
           </div>
           <div class="flex justify-between text-[10.5px] tabular-nums text-[var(--ink-muted)]">
             <span>00:00 深夜</span>
@@ -1187,43 +1234,57 @@ function openCat(cat: CategoryKey) {
           </div>
         </div>
 
-        <!-- 周一至周日分布 -->
-        <div class="flex flex-col gap-2 border-t border-[var(--divider-light)] pt-3 lg:col-span-4 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-5">
+        <!-- 周一至周日分布（横向进度条列表，可点击筛选） -->
+        <div class="flex flex-col gap-2 border-t border-[var(--divider-light)] pt-3 lg:col-span-5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-5">
           <div class="flex items-center justify-between text-[11.5px] font-semibold text-[var(--ink-secondary)]">
             <span>星期活跃分布</span>
-            <span class="font-normal text-[var(--ink-muted)]">周一 — 周日</span>
+            <span class="font-normal text-[var(--ink-muted)]">按拍摄占比 · 点击筛选</span>
           </div>
-          <div class="grid grid-cols-7 items-end gap-2 pt-1">
-            <div
+          <div class="flex flex-1 flex-col justify-between gap-1">
+            <button
               v-for="wd in weekdayDistribution"
-              :key="wd.label"
-              class="flex flex-col items-center justify-end gap-1.5"
-              :title="`周${wd.label} · ${wd.count} 项`"
+              :key="wd.weekday"
+              type="button"
+              :disabled="wd.count === 0"
+              class="group flex items-center gap-2.5 rounded-[8px] px-2 py-1 text-left transition"
+              :class="
+                wd.count > 0
+                  ? 'cursor-pointer hover:bg-[#F4EFE2]'
+                  : 'cursor-default opacity-60'
+              "
+              :title="`${wd.label} · ${wd.count.toLocaleString()} 项（占 ${wd.pct}%）${wd.count > 0 ? ' · 点击查看当天拍摄的照片' : ''}`"
+              @click="openWeekdayBucket(wd.weekday, wd.label, wd.count)"
             >
-              <div class="flex h-[54px] w-full shrink-0 items-end justify-center">
+              <span
+                class="w-7 shrink-0 text-[11.5px] leading-tight"
+                :class="
+                  wd.count === maxWeekdayCount && wd.count > 0
+                    ? 'font-bold text-[var(--accent-red)]'
+                    : wd.isWeekend
+                      ? 'font-semibold text-[var(--ink-primary)]'
+                      : 'text-[var(--ink-secondary)]'
+                "
+              >
+                {{ wd.label }}
+              </span>
+              <div class="h-[7px] flex-1 overflow-hidden rounded-full bg-[#EAE2D3]">
                 <div
-                  class="w-full max-w-[22px] rounded-t-[5px] rounded-b-[2px] transition-all"
+                  class="h-full rounded-full transition-all group-hover:opacity-90"
                   :class="
                     wd.count === maxWeekdayCount && wd.count > 0
                       ? 'bg-[var(--accent-red)]'
                       : wd.isWeekend && wd.count > 0
                         ? 'bg-[var(--accent-gold-bar)]'
-                        : 'bg-[#D6CCB8]'
+                        : 'bg-[#C4BBA6]'
                   "
-                  :style="{ height: weekdayBarHeight(wd.count) }"
+                  :style="{ width: weekdayBarWidth(wd.count) }"
                 ></div>
               </div>
-              <span
-                class="shrink-0 text-[10.5px] leading-tight"
-                :class="
-                  wd.count === maxWeekdayCount && wd.count > 0
-                    ? 'font-bold text-[var(--accent-red)]'
-                    : 'text-[var(--ink-muted)]'
-                "
-              >
-                {{ wd.label }}
+              <span class="serif-num flex shrink-0 items-baseline gap-1.5 text-right text-[11px] leading-tight tabular-nums">
+                <span class="text-[var(--ink-primary)]">{{ wd.count.toLocaleString() }}</span>
+                <span class="w-7 text-[10.5px] font-normal text-[var(--ink-muted)]">{{ wd.pct }}%</span>
               </span>
-            </div>
+            </button>
           </div>
         </div>
       </div>

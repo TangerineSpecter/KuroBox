@@ -286,6 +286,8 @@ pub struct AssetQueryFilter {
     pub score_max: Option<f32>,
     pub taken_start: Option<i64>,
     pub taken_end: Option<i64>,
+    pub taken_hour: Option<u32>,
+    pub taken_weekday: Option<u32>, // 0 = 周一 .. 6 = 周日
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1848,6 +1850,27 @@ impl Database {
             conditions.push(format!("COALESCE(a.taken_at, a.mtime) < ?{p}"));
         }
 
+        if let Some(hour) = filter.taken_hour {
+            if hour <= 23 {
+                let p = bind_values.len() + 1;
+                bind_values.push(Value::Integer(hour as i64));
+                conditions.push(format!(
+                    "COALESCE(a.taken_at, a.mtime) > 0 AND CAST(strftime('%H', COALESCE(a.taken_at, a.mtime), 'unixepoch', 'localtime') AS INTEGER) = ?{p}"
+                ));
+            }
+        }
+
+        if let Some(weekday) = filter.taken_weekday {
+            if weekday <= 6 {
+                let sqlite_wd = ((weekday + 1) % 7) as i64;
+                let p = bind_values.len() + 1;
+                bind_values.push(Value::Integer(sqlite_wd));
+                conditions.push(format!(
+                    "COALESCE(a.taken_at, a.mtime) > 0 AND CAST(strftime('%w', COALESCE(a.taken_at, a.mtime), 'unixepoch', 'localtime') AS INTEGER) = ?{p}"
+                ));
+            }
+        }
+
         let where_sql = conditions.join(" AND ");
         let order_sql = match filter.sort_by.as_deref() {
             Some("random") => "ORDER BY RANDOM()",
@@ -2160,4 +2183,107 @@ fn map_asset_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaAssetDto> {
         },
         thumb_url: format!("thumb://localhost/{id}"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+    use std::path::Path;
+
+    #[test]
+    fn filter_by_taken_hour_and_weekday_matches_overview_bins() {
+        let db = Database::open(Path::new(":memory:")).expect("open memory db");
+
+        // 使用本地时区构造确定日期：2026-12-21 为周一、2026-12-26 为周六、2026-12-27 为周日
+        let mon_00 = Local
+            .with_ymd_and_hms(2026, 12, 21, 0, 15, 0)
+            .single()
+            .expect("mon 00:15")
+            .timestamp();
+        let sat_19 = Local
+            .with_ymd_and_hms(2026, 12, 26, 19, 30, 0)
+            .single()
+            .expect("sat 19:30")
+            .timestamp();
+        let sun_19 = Local
+            .with_ymd_and_hms(2026, 12, 27, 19, 45, 0)
+            .single()
+            .expect("sun 19:45")
+            .timestamp();
+
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO assets (id, external_id, source_type, filename, file_size, mtime, taken_at)
+                 VALUES (1, 'mon-00', 'local', 'mon_00.jpg', 100, ?1, ?1),
+                        (2, 'sat-19', 'local', 'sat_19.jpg', 100, ?2, ?2),
+                        (3, 'sun-19', 'local', 'sun_19.jpg', 100, ?3, ?3),
+                        (4, 'zero-ts', 'local', 'zero_ts.jpg', 100, 0, 0)",
+                params![mon_00, sat_19, sun_19],
+            )?;
+            Ok(())
+        })
+        .expect("insert sample assets");
+
+        let overview = db.get_library_overview(300).expect("get overview");
+        assert_eq!(overview.insights.hourly_distribution[0], 1);
+        assert_eq!(overview.insights.hourly_distribution[19], 2);
+        assert_eq!(overview.insights.weekday_distribution[0], 1);
+        assert_eq!(overview.insights.weekday_distribution[5], 1);
+        assert_eq!(overview.insights.weekday_distribution[6], 1);
+
+        let hour_0 = db
+            .query_assets_page(&AssetQueryFilter {
+                taken_hour: Some(0),
+                ..Default::default()
+            })
+            .expect("query hour 0");
+        assert_eq!(hour_0.total_count, 1);
+        assert_eq!(hour_0.items[0].id, 1);
+
+        let hour_19 = db
+            .query_assets_page(&AssetQueryFilter {
+                taken_hour: Some(19),
+                ..Default::default()
+            })
+            .expect("query hour 19");
+        assert_eq!(hour_19.total_count, 2);
+
+        let wd_mon = db
+            .query_assets_page(&AssetQueryFilter {
+                taken_weekday: Some(0),
+                ..Default::default()
+            })
+            .expect("query monday");
+        assert_eq!(wd_mon.total_count, 1);
+        assert_eq!(wd_mon.items[0].id, 1);
+
+        let wd_sat = db
+            .query_assets_page(&AssetQueryFilter {
+                taken_weekday: Some(5),
+                ..Default::default()
+            })
+            .expect("query saturday");
+        assert_eq!(wd_sat.total_count, 1);
+        assert_eq!(wd_sat.items[0].id, 2);
+
+        let wd_sun = db
+            .query_assets_page(&AssetQueryFilter {
+                taken_weekday: Some(6),
+                ..Default::default()
+            })
+            .expect("query sunday");
+        assert_eq!(wd_sun.total_count, 1);
+        assert_eq!(wd_sun.items[0].id, 3);
+
+        let combined = db
+            .query_assets_page(&AssetQueryFilter {
+                taken_hour: Some(19),
+                taken_weekday: Some(5),
+                ..Default::default()
+            })
+            .expect("query sat 19");
+        assert_eq!(combined.total_count, 1);
+        assert_eq!(combined.items[0].id, 2);
+    }
 }

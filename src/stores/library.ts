@@ -515,7 +515,9 @@ export const useLibraryStore = defineStore("library", () => {
     score?: { min: number; max: number },
     contentTags?: AssetQueryFilter["contentTags"],
     takenRange?: { start: number; end: number },
-    sortBy?: AssetQueryFilter["sortBy"]
+    sortBy?: AssetQueryFilter["sortBy"],
+    takenHour?: number,
+    takenWeekday?: number
   ): (offset: number, limit?: number) => Promise<AssetPageDto> {
     const settings = useSettingsStore().settings;
     const demo = isDemoMode.value || !isTauriRuntime();
@@ -541,6 +543,20 @@ export const useLibraryStore = defineStore("library", () => {
                   ? b.fileSize - a.fileSize
                   : b.takenAt - a.takenAt
               );
+          } else if (takenHour !== undefined || takenWeekday !== undefined) {
+            cached = demoCategories.value.all
+              .filter((item) => {
+                if (item.takenAt <= 0) return false;
+                const d = new Date(item.takenAt * 1000);
+                if (takenHour !== undefined && d.getHours() !== takenHour) return false;
+                if (takenWeekday !== undefined && (d.getDay() + 6) % 7 !== takenWeekday) return false;
+                return true;
+              })
+              .sort((a, b) =>
+                sortBy === "size_desc"
+                  ? b.fileSize - a.fileSize
+                  : b.takenAt - a.takenAt
+              );
           } else {
             const list = demoCategories.value[category] || demoCategories.value.all;
             cached = list.filter((item) =>
@@ -554,7 +570,8 @@ export const useLibraryStore = defineStore("library", () => {
         return { items: cached.slice(offset, offset + limit), totalCount: cached.length };
       }
       return fetchAssetsPage({
-        category: sourceRoot || score || takenRange ? undefined : category,
+        category: sourceRoot || score || takenRange || takenHour !== undefined || takenWeekday !== undefined
+          ? undefined : category,
         contentTags,
         sourceRoot,
         mediaType: score ? "image" : undefined,
@@ -562,6 +579,8 @@ export const useLibraryStore = defineStore("library", () => {
         scoreMax: score?.max,
         takenStart: takenRange?.start,
         takenEnd: takenRange?.end,
+        takenHour,
+        takenWeekday,
         sortBy: sortBy ?? (score ? "score_desc" : category === "random" ? "random"
           : category === "videos" || category === "largevideos" ? "size_desc" : "date_desc"),
         onlyUnreviewed: category === "random" && settings.scanUnreviewedOnly,

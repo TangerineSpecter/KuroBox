@@ -33,6 +33,8 @@ export const useCleanupStore = defineStore("cleanup", () => {
   const currentScoreRange = ref<{ min: number; max: number } | undefined>(undefined);
   const currentContentTags = ref<ContentTag[] | undefined>(undefined);
   const currentTakenRange = ref<{ start: number; end: number } | undefined>(undefined);
+  const currentTakenHour = ref<number | undefined>(undefined);
+  const currentTakenWeekday = ref<number | undefined>(undefined);
   const currentSortBy = ref<AssetQueryFilter["sortBy"] | undefined>(undefined);
   const modalItems = ref<MediaAssetDto[]>([]);
   const modalLoading = ref(false);
@@ -104,6 +106,8 @@ export const useCleanupStore = defineStore("cleanup", () => {
       contentTags?: ContentTag[];
       takenStart?: number;
       takenEnd?: number;
+      takenHour?: number;
+      takenWeekday?: number;
       sortBy?: AssetQueryFilter["sortBy"];
       title?: string;
       subtitle?: string;
@@ -121,6 +125,8 @@ export const useCleanupStore = defineStore("cleanup", () => {
       options?.takenStart !== undefined && options?.takenEnd !== undefined
         ? { start: options.takenStart, end: options.takenEnd }
         : undefined;
+    currentTakenHour.value = options?.takenHour;
+    currentTakenWeekday.value = options?.takenWeekday;
     currentSortBy.value = options?.sortBy;
     customModalTitle.value = options?.title ?? null;
     customModalSubtitle.value = options?.subtitle ?? null;
@@ -143,7 +149,8 @@ export const useCleanupStore = defineStore("cleanup", () => {
       currentCategory.value, currentSourceRoot.value,
       currentAlbumLocalId.value, currentScoreRange.value,
       currentContentTags.value, currentTakenRange.value,
-      currentSortBy.value
+      currentSortBy.value, currentTakenHour.value,
+      currentTakenWeekday.value
     );
     await loadModalPage();
   }
@@ -185,6 +192,8 @@ export const useCleanupStore = defineStore("cleanup", () => {
     currentScoreRange.value = undefined;
     currentContentTags.value = undefined;
     currentTakenRange.value = undefined;
+    currentTakenHour.value = undefined;
+    currentTakenWeekday.value = undefined;
     currentSortBy.value = undefined;
   }
 
