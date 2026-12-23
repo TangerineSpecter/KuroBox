@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import PlushCatBox from "@/components/mascot/PlushCatBox.vue";
 import { useCleanupStore } from "@/stores/cleanup";
 import { useLibraryStore } from "@/stores/library";
@@ -10,6 +10,8 @@ import { formatBytes } from "@/utils/format";
 const library = useLibraryStore();
 const cleanup = useCleanupStore();
 const settingsStore = useSettingsStore();
+
+const catCardHovered = ref(false);
 
 const isEmptyRealLibrary = computed(
   () => !library.isDemoMode && library.overview.totalCount === 0
@@ -42,6 +44,8 @@ function yearBarHeight(count: number): string {
         tabindex="0"
         class="cat-card-host relative flex min-h-[186px] cursor-pointer flex-col justify-between overflow-hidden rounded-[20px] border border-[var(--card-border)] bg-[var(--card-light)] px-5 py-4 transition hover:-translate-y-[1px] hover:border-[#D2C5AC] hover:shadow-[0_8px_22px_rgba(45,38,26,0.07)]"
         :class="{ 'cat-happy': library.catHappy }"
+        @mouseenter="catCardHovered = true"
+        @mouseleave="catCardHovered = false"
         @click="
           isEmptyRealLibrary
             ? settingsStore.openScanSourceModal()
@@ -125,7 +129,7 @@ function yearBarHeight(count: number): string {
           </template>
         </div>
 
-        <PlushCatBox />
+        <PlushCatBox :happy="library.catHappy" :hovered="catCardHovered" />
       </div>
 
       <!-- Right 2 Accent Cards -->

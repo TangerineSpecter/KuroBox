@@ -1,8 +1,210 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+
+const props = withDefaults(
+  defineProps<{
+    happy?: boolean;
+    hovered?: boolean;
+  }>(),
+  {
+    happy: false,
+    hovered: false
+  }
+);
+
+const CAT_LINES = [
+  "听猫一席话，如听猫一席话。",
+  "删掉的照片，就不再占空间了喵。",
+  "今天没整理的照片，明天还是没整理。",
+  "两张一样的照片，其实长得一模一样。",
+  "只要我待在纸箱里，我就在纸箱里。",
+  "上次看这些照片，还是在上次。",
+  "大视频之所以大，是因为它占的地方大。",
+  "本地离线分析，就是不联网在本地分析。",
+  "往年今日的照片，都是往年今天拍的。",
+  "纸箱很暖和，因为暖和的纸箱不冷。",
+  "能留下的照片，都是你没删掉的照片。",
+  "相册变轻了，主要是因为照片变少了。",
+  "你点一下我，我就说下一句喵。",
+  "每一张模糊的照片，都不太清楚。",
+  "只要不打开这个相册，它就不会自己整理。",
+  "截图截得越多，屏幕截图就越多。",
+  "按时间排好序，就会按时间排列。",
+  "猫睡觉的时候，一般都是闭着眼睛的。",
+  "放进最近删除的，就是最近删掉的。",
+  "多拍一张连拍，就会多出一张相似照片。",
+  "没扫完的时候，说明它还在扫描中。",
+  "这个气泡一出现，我就正在说话喵。",
+  "硬盘满的时候，就说明空间不太够了。",
+  "整理完了以后，就算整理完了喵。",
+  "看完了这一句，下一句还是差不多的话。",
+  "在纸箱外面的，都是没进纸箱的。",
+  "我是作者丢失的橘子开发的，因为丢失的橘子开发了我喵。",
+  "开发者是丢失的橘子，但丢的不是我喵。"
+];
+
+const HOVER_LINES = [
+  "呼噜呼噜…再摸一会儿嘛喵~",
+  "咕噜咕噜，手感不错吧？",
+  "别停别停，正好挠到痒处了喵。",
+  "哼，才不是喜欢被摸才眯眼的。",
+  "被你夸得尾巴都要翘上天了喵！",
+  "贴贴～今天也一起把相册变轻吧。",
+  "耳朵给你摸，但小鱼干不能少喵。",
+  "呼噜声已开启，当前功率 100%。",
+  "嘿嘿，点进来看看照片库分析嘛~",
+  "摸猫免费，顺手清两张废片不亏。",
+  "好舒服呀，本猫差点又要睡着了。",
+  "被摸得小心心都飘起来了喵~",
+  "你一靠近，我就自动开启呼噜模式。",
+  "再摸下去，毛都要被你摸顺滑了喵。",
+  "喜欢我就多停一会儿，我不收门票。",
+  "虽然在呼噜，但我还是只高冷黑猫。"
+];
+
+type BubbleMode = "idle" | "hover";
+
+function createLineDeck(lines: string[]) {
+  let deck: number[] = [];
+  let lastIndex = -1;
+
+  function refill() {
+    const next = lines.map((_, idx) => idx);
+    for (let i = next.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [next[i], next[j]] = [next[j], next[i]];
+    }
+    if (next.length > 1 && next[next.length - 1] === lastIndex) {
+      [next[0], next[next.length - 1]] = [next[next.length - 1], next[0]];
+    }
+    deck = next;
+  }
+
+  return function pick(): string {
+    if (deck.length === 0) {
+      refill();
+    }
+    const idx = deck.pop()!;
+    lastIndex = idx;
+    return lines[idx];
+  };
+}
+
+const pickIdleLine = createLineDeck(CAT_LINES);
+const pickHoverLine = createLineDeck(HOVER_LINES);
 
 const svgRef = ref<SVGSVGElement | null>(null);
 const pupilOffset = ref({ x: 0, y: 0 });
+
+const bubbleVisible = ref(false);
+const bubbleText = ref("");
+const bubbleSeq = ref(0);
+const bubbleMode = ref<BubbleMode>("idle");
+const bubbleHovered = ref(false);
+
+let showTimer: number | null = null;
+let hideTimer: number | null = null;
+let isUnmounted = false;
+
+function randomBetween(min: number, max: number): number {
+  return Math.floor(min + Math.random() * (max - min));
+}
+
+function clearShowTimer() {
+  if (showTimer !== null) {
+    window.clearTimeout(showTimer);
+    showTimer = null;
+  }
+}
+
+function clearHideTimer() {
+  if (hideTimer !== null) {
+    window.clearTimeout(hideTimer);
+    hideTimer = null;
+  }
+}
+
+function clearTimers() {
+  clearShowTimer();
+  clearHideTimer();
+}
+
+function calcStayDuration(text: string): number {
+  return Math.min(5800, Math.max(3800, 3200 + text.length * 100));
+}
+
+function scheduleNextShow(minMs = 3500, maxMs = 7200) {
+  clearShowTimer();
+  if (isUnmounted) return;
+  showTimer = window.setTimeout(() => {
+    showTimer = null;
+    if (isUnmounted) return;
+    if (document.hidden) {
+      scheduleNextShow(4000, 6500);
+      return;
+    }
+    showBubble();
+  }, randomBetween(minMs, maxMs));
+}
+
+function scheduleHide(delayMs: number) {
+  clearHideTimer();
+  if (isUnmounted || bubbleHovered.value || props.hovered) return;
+  hideTimer = window.setTimeout(() => {
+    hideTimer = null;
+    if (isUnmounted || bubbleHovered.value || props.hovered) return;
+    bubbleVisible.value = false;
+    scheduleNextShow();
+  }, delayMs);
+}
+
+function showBubble(mode: BubbleMode = "idle") {
+  if (isUnmounted) return;
+  clearShowTimer();
+  const next = mode === "hover" ? pickHoverLine() : pickIdleLine();
+  bubbleMode.value = mode;
+  bubbleText.value = next;
+  bubbleSeq.value += 1;
+  bubbleVisible.value = true;
+  if (mode === "hover" && props.hovered) {
+    clearHideTimer();
+    return;
+  }
+  scheduleHide(calcStayDuration(next));
+}
+
+function sayNext() {
+  showBubble(props.hovered ? "hover" : "idle");
+}
+
+function handleBubbleMouseEnter() {
+  bubbleHovered.value = true;
+  clearHideTimer();
+}
+
+function handleBubbleMouseLeave() {
+  bubbleHovered.value = false;
+  if (!props.hovered && bubbleVisible.value) {
+    scheduleHide(1800);
+  }
+}
+
+function handleVisibilityChange() {
+  if (isUnmounted) return;
+  if (document.hidden) {
+    clearTimers();
+    return;
+  }
+  if (bubbleVisible.value) {
+    if (!bubbleHovered.value && !props.hovered) {
+      scheduleHide(2200);
+    }
+  } else if (props.hovered) {
+    showBubble("hover");
+  } else {
+    scheduleNextShow(1200, 2400);
+  }
+}
 
 function handleMouseMove(e: MouseEvent) {
   const el = svgRef.value;
@@ -24,16 +226,66 @@ function handleMouseMove(e: MouseEvent) {
   };
 }
 
+watch(
+  () => props.hovered,
+  (isHovered, wasHovered) => {
+    if (isHovered && !wasHovered) {
+      showBubble("hover");
+    } else if (!isHovered && wasHovered) {
+      bubbleHovered.value = false;
+      if (bubbleVisible.value) {
+        scheduleHide(1400);
+      }
+    }
+  }
+);
+
+watch(
+  () => props.happy,
+  (isHappy, wasHappy) => {
+    if (isHappy && !wasHappy) {
+      showBubble(props.hovered ? "hover" : "idle");
+    }
+  }
+);
+
 onMounted(() => {
+  isUnmounted = false;
   window.addEventListener("mousemove", handleMouseMove, { passive: true });
+  document.addEventListener("visibilitychange", handleVisibilityChange);
+  scheduleNextShow(1200, 2000);
 });
 
 onBeforeUnmount(() => {
+  isUnmounted = true;
+  clearTimers();
   window.removeEventListener("mousemove", handleMouseMove);
+  document.removeEventListener("visibilitychange", handleVisibilityChange);
 });
 </script>
 
 <template>
+  <Transition name="cat-bubble">
+    <div
+      v-if="bubbleVisible"
+      role="status"
+      aria-live="polite"
+      title="点一下听下一句"
+      class="cat-speech-bubble absolute right-[14px] top-[10px] z-[3] max-w-[225px] cursor-pointer select-none rounded-[14px] border bg-[#FFFDF7] px-3 py-1.5 text-[11.5px] leading-[1.35] font-medium text-[var(--ink-primary)] shadow-[0_4px_12px_rgba(45,38,26,0.08)] transition-colors duration-200"
+      :class="bubbleMode === 'hover' ? 'border-[#E4BEB7]' : 'border-[#D9CEB8]'"
+      @click.stop="sayNext"
+      @mouseenter="handleBubbleMouseEnter"
+      @mouseleave="handleBubbleMouseLeave"
+    >
+      <span :key="bubbleSeq" class="cat-bubble-text block">{{ bubbleText }}</span>
+      <span
+        aria-hidden="true"
+        class="pointer-events-none absolute right-[44px] -bottom-[5px] h-2.5 w-2.5 rotate-45 border-r border-b bg-[#FFFDF7] transition-colors duration-200"
+        :class="bubbleMode === 'hover' ? 'border-[#E4BEB7]' : 'border-[#D9CEB8]'"
+      ></span>
+    </div>
+  </Transition>
+
   <svg
     ref="svgRef"
     class="pointer-events-none absolute right-[6px] -bottom-[8px] z-[1] h-[156px] w-[172px] overflow-visible"
@@ -203,3 +455,46 @@ onBeforeUnmount(() => {
     </g>
   </svg>
 </template>
+
+<style scoped>
+.cat-speech-bubble {
+  transform-origin: calc(100% - 48px) 100%;
+}
+
+.cat-bubble-enter-active {
+  transition:
+    opacity 0.24s ease-out,
+    transform 0.3s cubic-bezier(0.22, 1.35, 0.36, 1);
+}
+
+.cat-bubble-leave-active {
+  transition:
+    opacity 0.2s ease-in,
+    transform 0.2s ease-in;
+}
+
+.cat-bubble-enter-from {
+  opacity: 0;
+  transform: translateY(6px) scale(0.86);
+}
+
+.cat-bubble-leave-to {
+  opacity: 0;
+  transform: translateY(3px) scale(0.94);
+}
+
+.cat-bubble-text {
+  animation: catBubbleTextPop 0.24s cubic-bezier(0.22, 1.35, 0.36, 1);
+}
+
+@keyframes catBubbleTextPop {
+  0% {
+    opacity: 0.35;
+    transform: translateY(2px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+</style>
