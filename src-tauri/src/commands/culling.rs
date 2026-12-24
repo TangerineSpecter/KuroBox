@@ -392,6 +392,10 @@ fn build_scope_conditions(
     conditions: &mut Vec<String>,
     bind_values: &mut Vec<Value>,
 ) {
+    // 摄影选片全链路仅面向标记为「摄影目录 (studio)」的数据源，隔离日常图库与系统相册
+    conditions.push(
+        "EXISTS (SELECT 1 FROM scan_sources s WHERE s.path_or_id = a.source_root AND COALESCE(s.source_role, 'daily') = 'studio')".to_string(),
+    );
     if let Some(root) = source_root.map(str::trim).filter(|s| !s.is_empty()) {
         let p = bind_values.len() + 1;
         bind_values.push(Value::Text(root.to_string()));
@@ -536,57 +540,90 @@ fn run_folder_culling_sync(
 
     let preset = req.theme_preset.clone();
 
-    let computed: Vec<(i64, PhotoTheme, i32, i32, f32, f32, f32, f32, f32, String)> =
-        local_candidates
-            .par_iter()
-            .filter_map(|cand| {
-                let bytes = if cand.source_type == "local" {
-                    platform::decode_local_thumbnail(&cand.external_id, 640).ok()
-                } else {
-                    crate::ffi::swift_bridge::fetch_photokit_thumbnail(&cand.external_id, 640, false).ok()
-                }?;
-                let img = image::load_from_memory(&bytes).ok()?;
-                let optical = analyze_optical_metrics(&img);
-                let theme = detect_photo_theme(
-                    &cand.tags,
-                    cand.has_face,
-                    optical.mean_luma,
-                    preset.as_deref(),
-                );
-                let decision = evaluate_culling(&CullingInput {
-                    asset_id: cand.asset_id,
-                    theme,
-                    subject_sharpness: optical.subject_sharpness,
-                    global_sharpness: optical.global_sharpness,
-                    highlight_clip_pct: optical.highlight_clip_pct,
-                    shadow_clip_pct: optical.shadow_clip_pct,
-                    aesthetic_score: cand.aesthetic_score,
-                    overall_score: cand.overall_score,
-                    has_face: cand.has_face,
-                    face_quality: cand.face_quality,
-                    has_closed_eye: cand.has_closed_eye,
-                    has_smile: cand.has_smile,
-                    is_utility: cand.is_utility,
-                    is_raw: cand.is_raw,
-                    is_group_member: cand.is_group_member,
-                    is_group_best: cand.is_group_best,
-                });
-                let reasons_json =
-                    serde_json::to_string(&decision.reasons).unwrap_or_else(|_| "[]".into());
-                Some((
-                    decision.asset_id,
-                    decision.theme,
-                    decision.ai_rating,
-                    decision.pick_flag,
-                    decision.quality_score,
-                    optical.subject_sharpness,
-                    optical.global_sharpness,
-                    optical.highlight_clip_pct,
-                    optical.shadow_clip_pct,
-                    reasons_json,
-                ))
+    struct ComputedCullingRow {
+        asset_id: i64,
+        theme: PhotoTheme,
+        ai_rating: i32,
+        pick_flag: i32,
+        quality_score: f32,
+        subject_sharpness: f32,
+        global_sharpness: f32,
+        highlight_clip_pct: f32,
+        shadow_clip_pct: f32,
+        reasons_json: String,
+        detected_face: Option<(f32, bool, bool)>, // (face_quality, has_closed_eye, has_smile)
+    }
+
+    let computed: Vec<ComputedCullingRow> = local_candidates
+        .par_iter()
+        .filter_map(|cand| {
+            let bytes = if cand.source_type == "local" {
+                platform::decode_local_thumbnail(&cand.external_id, 640).ok()
+            } else {
+                crate::ffi::swift_bridge::fetch_photokit_thumbnail(&cand.external_id, 640, false).ok()
+            }?;
+            let img = image::load_from_memory(&bytes).ok()?;
+            let optical = analyze_optical_metrics(&img);
+
+            // 对尚未完成全库 Vision 扫描的新导入 RAW/照片，直接复用当前 640px 预览补做人脸与闭眼检测
+            let mut has_face = cand.has_face;
+            let mut face_quality = cand.face_quality;
+            let mut has_closed_eye = cand.has_closed_eye;
+            let mut has_smile = cand.has_smile;
+            let mut detected_face = None;
+            if !cand.has_face && cand.aesthetic_score.is_none() {
+                if let Ok(face) = platform::analyze_faces(&bytes) {
+                    if face.has_face {
+                        has_face = true;
+                        face_quality = Some(face.face_quality);
+                        has_closed_eye = face.has_closed_eye;
+                        has_smile = face.has_smile;
+                        detected_face = Some((face.face_quality, face.has_closed_eye, face.has_smile));
+                    }
+                }
+            }
+
+            let theme = detect_photo_theme(
+                &cand.tags,
+                has_face,
+                optical.mean_luma,
+                preset.as_deref(),
+            );
+            let decision = evaluate_culling(&CullingInput {
+                asset_id: cand.asset_id,
+                theme,
+                subject_sharpness: optical.subject_sharpness,
+                global_sharpness: optical.global_sharpness,
+                highlight_clip_pct: optical.highlight_clip_pct,
+                shadow_clip_pct: optical.shadow_clip_pct,
+                aesthetic_score: cand.aesthetic_score,
+                overall_score: cand.overall_score,
+                has_face,
+                face_quality,
+                has_closed_eye,
+                has_smile,
+                is_utility: cand.is_utility,
+                is_raw: cand.is_raw,
+                is_group_member: cand.is_group_member,
+                is_group_best: cand.is_group_best,
+            });
+            let reasons_json =
+                serde_json::to_string(&decision.reasons).unwrap_or_else(|_| "[]".into());
+            Some(ComputedCullingRow {
+                asset_id: decision.asset_id,
+                theme: decision.theme,
+                ai_rating: decision.ai_rating,
+                pick_flag: decision.pick_flag,
+                quality_score: decision.quality_score,
+                subject_sharpness: optical.subject_sharpness,
+                global_sharpness: optical.global_sharpness,
+                highlight_clip_pct: optical.highlight_clip_pct,
+                shadow_clip_pct: optical.shadow_clip_pct,
+                reasons_json,
+                detected_face,
             })
-            .collect();
+        })
+        .collect();
 
     let now = Utc::now().timestamp();
     let mut star5_count = 0usize;
@@ -606,7 +643,7 @@ fn run_folder_culling_sync(
                     photo_theme = excluded.photo_theme,
                     ai_rating = excluded.ai_rating,
                     pick_flag = CASE
-                        WHEN asset_culling.user_rating IS NOT NULL THEN asset_culling.pick_flag
+                        WHEN asset_culling.pick_locked != 0 OR asset_culling.user_rating IS NOT NULL THEN asset_culling.pick_flag
                         ELSE excluded.pick_flag
                     END,
                     quality_score = excluded.quality_score,
@@ -617,40 +654,45 @@ fn run_folder_culling_sync(
                     culling_reasons = excluded.culling_reasons,
                     updated_at = excluded.updated_at",
             )?;
-            for (
-                asset_id,
-                theme,
-                ai_rating,
-                pick_flag,
-                quality_score,
-                subj_sharp,
-                glob_sharp,
-                hi_clip,
-                sh_clip,
-                reasons_json,
-            ) in &computed
-            {
-                if *ai_rating == 5 {
+            let mut face_stmt = tx.prepare_cached(
+                "INSERT INTO asset_analysis (asset_id, has_face, face_quality, has_closed_eye, has_smile)
+                 VALUES (?1, 1, ?2, ?3, ?4)
+                 ON CONFLICT(asset_id) DO UPDATE SET
+                    has_face = 1,
+                    face_quality = COALESCE(excluded.face_quality, asset_analysis.face_quality),
+                    has_closed_eye = excluded.has_closed_eye,
+                    has_smile = excluded.has_smile",
+            )?;
+            for row in &computed {
+                if row.ai_rating == 5 {
                     star5_count += 1;
-                } else if *ai_rating == 4 {
+                } else if row.ai_rating == 4 {
                     star4_count += 1;
                 }
-                if *pick_flag < 0 {
+                if row.pick_flag < 0 {
                     reject_count += 1;
                 }
                 stmt.execute(params![
-                    asset_id,
-                    theme.as_str(),
-                    ai_rating,
-                    pick_flag,
-                    quality_score,
-                    subj_sharp,
-                    glob_sharp,
-                    hi_clip,
-                    sh_clip,
-                    reasons_json,
+                    row.asset_id,
+                    row.theme.as_str(),
+                    row.ai_rating,
+                    row.pick_flag,
+                    row.quality_score,
+                    row.subject_sharpness,
+                    row.global_sharpness,
+                    row.highlight_clip_pct,
+                    row.shadow_clip_pct,
+                    row.reasons_json,
                     now
                 ])?;
+                if let Some((fq, closed_eye, smile)) = row.detected_face {
+                    face_stmt.execute(params![
+                        row.asset_id,
+                        fq,
+                        if closed_eye { 1 } else { 0 },
+                        if smile { 1 } else { 0 }
+                    ])?;
+                }
             }
         }
         tx.commit()?;
@@ -893,13 +935,18 @@ pub fn update_asset_culling(
         let tx = conn.transaction()?;
         let mut changed = 0usize;
         {
+            // 当用户手动标记留用/废片（?4 非空）时仅置位 pick_locked，不覆盖 user_rating，避免未评星资产被锁死为 0
             let mut stmt = tx.prepare_cached(
-                "INSERT INTO asset_culling (asset_id, photo_theme, user_rating, pick_flag, updated_at)
-                 VALUES (?1, COALESCE(?2, 'general'), ?3, COALESCE(?4, 0), ?5)
+                "INSERT INTO asset_culling (asset_id, photo_theme, user_rating, pick_flag, pick_locked, updated_at)
+                 VALUES (?1, COALESCE(?2, 'general'), ?3, COALESCE(?4, 0), CASE WHEN ?4 IS NOT NULL THEN 1 ELSE 0 END, ?5)
                  ON CONFLICT(asset_id) DO UPDATE SET
                     photo_theme = COALESCE(?2, asset_culling.photo_theme),
                     user_rating = COALESCE(?3, asset_culling.user_rating),
                     pick_flag = COALESCE(?4, asset_culling.pick_flag),
+                    pick_locked = CASE
+                        WHEN ?4 IS NOT NULL THEN 1
+                        ELSE asset_culling.pick_locked
+                    END,
                     updated_at = excluded.updated_at",
             )?;
             for id in &asset_ids {
@@ -1219,6 +1266,8 @@ pub fn get_portrait_overview(
     state: State<'_, AppState>,
     person_id: Option<i64>,
     only_star4plus: Option<bool>,
+    only_raw: Option<bool>,
+    only_closed_eye: Option<bool>,
     limit: Option<usize>,
 ) -> Result<PortraitOverviewDto, String> {
     let persons = list_persons(state.clone())?;
@@ -1271,6 +1320,12 @@ pub fn get_portrait_overview(
         }
         if only_star4plus.unwrap_or(false) {
             conds.push("COALESCE(c.user_rating, c.ai_rating, 0) >= 4".to_string());
+        }
+        if only_raw.unwrap_or(false) {
+            conds.push(format!("(COALESCE(a.media_subtypes, 0) & {}) != 0", SUBTYPE_RAW));
+        }
+        if only_closed_eye.unwrap_or(false) {
+            conds.push("COALESCE(an.has_closed_eye, 0) = 1".to_string());
         }
 
         let limit_idx = binds.len() + 1;

@@ -63,6 +63,14 @@ function openCulling(node: FolderNodeDto) {
   });
 }
 
+async function promoteAndOpenCulling(node: FolderNodeDto) {
+  if (node.sourceRole !== "studio") {
+    await library.setScanSourceRole(node.sourceId, "studio");
+    await loadFolders();
+  }
+  openCulling(node);
+}
+
 async function rescanSource(node: FolderNodeDto) {
   if (node.sourceType === "photokit") {
     await library.startPhotoKitLibraryScan();
@@ -203,7 +211,7 @@ onMounted(() => {
             class="cursor-pointer rounded-full border border-[var(--card-border)] bg-[#FAF6EC] px-3 py-1.5 text-[12px] font-semibold text-[var(--ink-primary)] hover:bg-[#EFE8D8]"
             @click="toggleRole(group.root)"
           >
-            切为{{ group.root.sourceRole === 'studio' ? '日常图库' : '摄影目录' }}
+            {{ group.root.sourceRole === 'studio' ? '切为日常图库' : '设为摄影目录' }}
           </button>
           <button
             type="button"
@@ -213,6 +221,7 @@ onMounted(() => {
             仅重扫此源
           </button>
           <button
+            v-if="group.root.sourceRole === 'studio'"
             type="button"
             class="cursor-pointer rounded-full bg-[var(--card-dark)] px-4 py-1.5 text-[12px] font-bold text-[var(--ink-on-dark)] hover:opacity-90"
             @click="openCulling(group.root)"
@@ -271,18 +280,31 @@ onMounted(() => {
               <span v-else class="text-[var(--ink-muted)]">尚未自动选片</span>
             </div>
             <button
+              v-if="sub.sourceRole === 'studio'"
               type="button"
               class="cursor-pointer rounded-full bg-[var(--card-dark)] px-3 py-1 text-[11.5px] font-bold text-[var(--ink-on-dark)] transition hover:opacity-90"
               @click="openCulling(sub)"
             >
               进入选片
             </button>
+            <button
+              v-else
+              type="button"
+              class="cursor-pointer rounded-full border border-[var(--card-border)] bg-[#FAF6EC] px-3 py-1 text-[11.5px] font-semibold text-[var(--ink-primary)] transition hover:bg-[#EFE8D8]"
+              @click="promoteAndOpenCulling(sub)"
+            >
+              设为摄影并选片
+            </button>
           </div>
         </div>
       </div>
 
       <div v-else class="text-[12px] text-[var(--ink-muted)]">
-        该数据源下的照片直接位于根目录（无二级子文件夹），点击右上角“整源选片”即可开始。
+        {{
+          group.root.sourceRole === "studio"
+            ? "该数据源下的照片直接位于根目录（无二级子文件夹），点击右上角“整源选片”即可开始。"
+            : "日常图库不进入摄影选片，点击右上角“设为摄影目录”后即可开始选片。"
+        }}
       </div>
     </div>
   </div>

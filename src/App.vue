@@ -169,8 +169,8 @@ onBeforeUnmount(() => {
         :class="
           search.active
             ? 'overflow-y-auto gap-3.5 px-6 pt-4 pb-5'
-            : library.activeView === 'graph'
-              ? 'overflow-hidden gap-2.5 px-5 pt-3.5 pb-4'
+            : library.activeView === 'graph' || library.activeView === 'culling'
+              ? 'overflow-hidden gap-2.5 px-5 pt-3 pb-3'
               : library.activeView === 'smartclean'
                 ? 'overflow-hidden'
                 : library.activeView === 'swipe'

@@ -60,7 +60,7 @@ export const useLibraryStore = defineStore("library", () => {
   const cullingScope = ref<CullingScope>({
     sourceRoot: null,
     relDir: null,
-    displayName: "全部图库"
+    displayName: "全部摄影目录"
   });
 
   // 桌面原生运行时只认真实本地 SQLite 数据，绝不混入假演示数据
@@ -186,7 +186,16 @@ export const useLibraryStore = defineStore("library", () => {
     try {
       await invokeSetScanSourceRole(sourceId, role);
       const target = scanSources.value.find((s) => s.id === sourceId);
-      if (target) target.sourceRole = role;
+      if (target) {
+        target.sourceRole = role;
+        if (role !== "studio" && cullingScope.value.sourceRoot === target.pathOrId) {
+          cullingScope.value = {
+            sourceRoot: null,
+            relDir: null,
+            displayName: "全部摄影目录"
+          };
+        }
+      }
       showToast(role === "studio" ? "已标记为摄影目录" : "已标记为日常图库");
     } catch (err) {
       showToast(`切换目录角色失败：${String(err)}`);
@@ -504,8 +513,16 @@ export const useLibraryStore = defineStore("library", () => {
 
   async function removeScanSource(sourceId: number) {
     if (!isTauriRuntime()) return;
+    const removed = scanSources.value.find((s) => s.id === sourceId);
     try {
       await invokeRemoveScanSource(sourceId);
+      if (removed && cullingScope.value.sourceRoot === removed.pathOrId) {
+        cullingScope.value = {
+          sourceRoot: null,
+          relDir: null,
+          displayName: "全部摄影目录"
+        };
+      }
       await refreshFromBackend(true);
       const cleanup = useCleanupStore();
       await cleanup.refreshSwipeDeck();

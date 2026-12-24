@@ -150,18 +150,12 @@ fn apply_orientation(img: DynamicImage, orientation: u32) -> DynamicImage {
     }
 }
 
-fn read_orientation(path: &Path) -> u32 {
-    let Ok(file) = File::open(path) else {
-        return 1;
-    };
-    let mut reader = std::io::BufReader::new(file);
-    let Ok(exif_data) = exif::Reader::new().read_from_container(&mut reader) else {
-        return 1;
-    };
+fn read_orientation_from_bytes(buf: &[u8]) -> Option<u32> {
+    let mut cursor = Cursor::new(buf);
+    let exif_data = exif::Reader::new().read_from_container(&mut cursor).ok()?;
     exif_data
         .get_field(exif::Tag::Orientation, exif::In::PRIMARY)
         .and_then(|f| f.value.get_uint(0))
-        .unwrap_or(1)
 }
 
 /// 提取 RAW 内嵌预览并按 `max_pixel_size` 输出扶正后的 JPEG 字节流。
@@ -178,12 +172,25 @@ pub fn extract_raw_preview_jpeg(path: &Path, max_pixel_size: u32) -> Result<Vec<
     let jpeg_slice = find_largest_embedded_jpeg(&buf)
         .ok_or_else(|| "RAW 文件中未找到可用的内嵌 JPEG 预览".to_string())?;
 
-    let orientation = read_orientation(path);
+    let jpeg_orientation = read_orientation_from_bytes(jpeg_slice);
+    let raw_orientation = read_orientation_from_bytes(&buf);
     let img = image::load_from_memory_with_format(jpeg_slice, image::ImageFormat::Jpeg)
         .map_err(|e| format!("解码 RAW 内嵌预览失败: {e}"))?;
 
-    // 若内嵌图本身已按正确方向存储（常见于部分机身），仅在原始长宽与 EXIF 不冲突时扶正
-    let oriented = apply_orientation(img, orientation);
+    // 优先采用内嵌 JPEG 自身 EXIF 方向（覆盖 CR3/RAF 等非 TIFF 容器）；若内嵌 JPEG 标记为正向且已为竖图或容器无方向信息则不再二次旋转
+    let already_portrait = img.height() > img.width();
+    let orientation = match jpeg_orientation {
+        Some(o) if o != 1 => o,
+        Some(1) if already_portrait || raw_orientation.is_none() => 1,
+        _ => raw_orientation.unwrap_or(1),
+    };
+
+    // 部分全画幅机身（如 Sony/Canon/Nikon）的内嵌预览图本身已按竖拍预旋转，若宽高已是竖图则跳过 90°/270° 旋转防二次横倒
+    let oriented = if already_portrait && matches!(orientation, 5..=8) {
+        img
+    } else {
+        apply_orientation(img, orientation)
+    };
     let target = max_pixel_size.max(64);
     let (w, h) = (oriented.width(), oriented.height());
     let resized = if w.max(h) > target {

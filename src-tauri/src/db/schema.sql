@@ -109,19 +109,22 @@ CREATE INDEX IF NOT EXISTS idx_analysis_overall_score ON asset_analysis(overall_
 -- 专业摄影选片：自动 1~5 星评分、废片标记、主题与光学指标
 CREATE TABLE IF NOT EXISTS asset_culling (
     asset_id           INTEGER PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
-    ai_rating          INTEGER NOT NULL DEFAULT 0,   -- 0 未评 / 1..5 星
-    user_rating        INTEGER,                      -- 手动覆盖星级（NULL 表示沿用 AI）
-    pick_flag          INTEGER NOT NULL DEFAULT 0,   -- -1 废片 | 0 未标 | 1 留用
-    theme              TEXT NOT NULL DEFAULT 'general', -- portrait | landscape | animal | night | food | general
+    photo_theme        TEXT NOT NULL DEFAULT 'general', -- portrait | landscape | animal | night | food | general
+    ai_rating          INTEGER NOT NULL DEFAULT 0,      -- 0 未评 / 1..5 星
+    user_rating        INTEGER,                         -- 手动覆盖星级（NULL 表示沿用 AI）
+    pick_flag          INTEGER NOT NULL DEFAULT 0,      -- -1 废片 | 0 未标 | 1 留用
+    pick_locked        INTEGER NOT NULL DEFAULT 0,      -- 0 由 AI 控制 | 1 用户手动标记（重跑 AI 时保留 pick_flag）
+    quality_score      REAL,
     subject_sharpness  REAL,
+    global_sharpness   REAL,
     highlight_clip_pct REAL,
     shadow_clip_pct    REAL,
-    cull_reasons       TEXT NOT NULL DEFAULT '[]',
+    culling_reasons    TEXT NOT NULL DEFAULT '[]',
     xmp_synced_at      INTEGER,
     updated_at         INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_culling_pick ON asset_culling(pick_flag, ai_rating);
-CREATE INDEX IF NOT EXISTS idx_culling_theme ON asset_culling(theme);
+CREATE INDEX IF NOT EXISTS idx_culling_theme ON asset_culling(photo_theme);
 
 -- 人像与人物相册基础表
 CREATE TABLE IF NOT EXISTS persons (
@@ -130,7 +133,8 @@ CREATE TABLE IF NOT EXISTS persons (
     cover_asset_id  INTEGER,
     face_count      INTEGER NOT NULL DEFAULT 0,
     hidden          INTEGER NOT NULL DEFAULT 0,
-    created_at      INTEGER NOT NULL DEFAULT 0
+    created_at      INTEGER NOT NULL DEFAULT 0,
+    updated_at      INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS asset_faces (

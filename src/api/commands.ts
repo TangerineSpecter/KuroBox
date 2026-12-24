@@ -590,6 +590,8 @@ export async function invokeMergePersons(
 export async function fetchPortraitOverview(options?: {
   personId?: number | null;
   onlyStar4plus?: boolean;
+  onlyRaw?: boolean;
+  onlyClosedEye?: boolean;
   limit?: number;
 }): Promise<PortraitOverviewDto> {
   if (!isTauriRuntime()) {
@@ -605,6 +607,8 @@ export async function fetchPortraitOverview(options?: {
   return tauriInvoke<PortraitOverviewDto>("get_portrait_overview", {
     personId: options?.personId ?? null,
     onlyStar4plus: options?.onlyStar4plus ?? false,
+    onlyRaw: options?.onlyRaw ?? false,
+    onlyClosedEye: options?.onlyClosedEye ?? false,
     limit: options?.limit ?? 120
   });
 }

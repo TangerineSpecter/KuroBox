@@ -219,6 +219,70 @@ fn ensure_migrations(conn: &Connection) -> rusqlite::Result<()> {
         }
     }
 
+    if table_exists(conn, "asset_culling")? {
+        let cols = table_columns(conn, "asset_culling")?;
+        if !cols.contains("photo_theme") {
+            conn.execute(
+                "ALTER TABLE asset_culling ADD COLUMN photo_theme TEXT NOT NULL DEFAULT 'general'",
+                [],
+            )?;
+            if cols.contains("theme") {
+                conn.execute(
+                    "UPDATE asset_culling SET photo_theme = COALESCE(theme, 'general')",
+                    [],
+                )?;
+            }
+        }
+        if !cols.contains("pick_locked") {
+            conn.execute(
+                "ALTER TABLE asset_culling ADD COLUMN pick_locked INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+            conn.execute(
+                "UPDATE asset_culling SET pick_locked = 1 WHERE user_rating IS NOT NULL",
+                [],
+            )?;
+        }
+        if !cols.contains("quality_score") {
+            conn.execute("ALTER TABLE asset_culling ADD COLUMN quality_score REAL", [])?;
+        }
+        if !cols.contains("global_sharpness") {
+            conn.execute("ALTER TABLE asset_culling ADD COLUMN global_sharpness REAL", [])?;
+        }
+        if !cols.contains("culling_reasons") {
+            conn.execute(
+                "ALTER TABLE asset_culling ADD COLUMN culling_reasons TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+            if cols.contains("cull_reasons") {
+                conn.execute(
+                    "UPDATE asset_culling SET culling_reasons = COALESCE(cull_reasons, '[]')",
+                    [],
+                )?;
+            }
+        }
+        let theme_idx_cols: Vec<String> = {
+            let mut stmt = conn.prepare("PRAGMA index_info(idx_culling_theme)")?;
+            let mapped = stmt
+                .query_map([], |r| r.get::<_, String>(2))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            mapped
+        };
+        if !theme_idx_cols.is_empty() && !theme_idx_cols.iter().any(|c| c == "photo_theme") {
+            conn.execute("DROP INDEX IF EXISTS idx_culling_theme", [])?;
+        }
+    }
+
+    if table_exists(conn, "persons")? {
+        let cols = table_columns(conn, "persons")?;
+        if !cols.contains("updated_at") {
+            conn.execute(
+                "ALTER TABLE persons ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+    }
+
     Ok(())
 }
 
@@ -267,24 +331,40 @@ fn table_columns(conn: &Connection, table: &str) -> rusqlite::Result<HashSet<Str
     Ok(cols)
 }
 
-/// 根据 source_root 与 external_id 计算相对于根目录的标准化子目录路径（统一 `/` 分隔）。
+/// 根据 source_root 与 external_id 计算相对于根目录的标准化子目录路径（统一 `/` 分隔，兼容 Windows 盘符与大小写）。
 pub fn compute_rel_dir(source_root: &str, external_id: &str) -> String {
     if source_root.is_empty() || external_id.is_empty() {
         return String::new();
     }
-    let root = Path::new(source_root);
-    let file = Path::new(external_id);
-    let Some(parent) = file.parent() else {
+    let norm_root = source_root
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_string();
+    let norm_file = external_id.replace('\\', "/");
+    let Some((parent_raw, _filename)) = norm_file.rsplit_once('/') else {
         return String::new();
     };
-    let Ok(rel) = parent.strip_prefix(root) else {
+    let parent = parent_raw.trim_end_matches('/');
+    if parent.is_empty() || norm_root.is_empty() {
+        return String::new();
+    }
+
+    // 优先精确匹配；若前缀长度一致且忽略大小写匹配（Windows 盘符/目录大小写差异），按字节长度切片保留原目录大小写
+    let rel_raw = if parent == norm_root || parent.eq_ignore_ascii_case(&norm_root) {
+        ""
+    } else if parent.len() > norm_root.len()
+        && parent.as_bytes()[norm_root.len()] == b'/'
+        && (parent.starts_with(&norm_root)
+            || parent[..norm_root.len()].eq_ignore_ascii_case(&norm_root))
+    {
+        &parent[norm_root.len() + 1..]
+    } else {
         return String::new();
     };
-    rel.components()
-        .filter_map(|c| match c {
-            std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
-            _ => None,
-        })
+
+    rel_raw
+        .split('/')
+        .filter(|seg| !seg.is_empty() && *seg != "." && *seg != "..")
         .collect::<Vec<_>>()
         .join("/")
 }
@@ -770,6 +850,106 @@ mod tests {
             Ok(())
         })
         .expect("backfill assertions");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn compute_rel_dir_handles_windows_case_and_utf8_paths() {
+        assert_eq!(
+            compute_rel_dir("/Users/a/Photos", "/Users/a/Photos/2026/旅拍/IMG_001.JPG"),
+            "2026/旅拍"
+        );
+        assert_eq!(
+            compute_rel_dir(r"D:\Photos\", r"d:\photos\2026\日本\a.arw"),
+            "2026/日本"
+        );
+        assert_eq!(compute_rel_dir(r"D:\", r"D:\a.jpg"), "");
+        assert_eq!(
+            compute_rel_dir("/Users/a/Photos", "/Users/a/Photos2/a.jpg"),
+            ""
+        );
+        assert_eq!(
+            compute_rel_dir("/Users/a/照片库", "/Users/a/照片库/人像/精选/a.arw"),
+            "人像/精选"
+        );
+    }
+
+    #[test]
+    fn migrate_legacy_asset_culling_rebuilds_theme_index_and_adds_pick_locked() {
+        let root = std::env::temp_dir().join("kurobox_legacy_culling_migration_test");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("create temp dir");
+        let db_path = root.join("legacy.db");
+
+        {
+            let conn = Connection::open(&db_path).expect("open legacy db");
+            conn.execute_batch(
+                "CREATE TABLE assets (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source_type TEXT NOT NULL,
+                    external_id TEXT NOT NULL UNIQUE,
+                    filename TEXT NOT NULL,
+                    file_size INTEGER NOT NULL,
+                    mtime INTEGER NOT NULL
+                );
+                INSERT INTO assets (source_type, external_id, filename, file_size, mtime)
+                VALUES ('local', '/tmp/a.arw', 'a.arw', 1024, 1);
+                INSERT INTO assets (source_type, external_id, filename, file_size, mtime)
+                VALUES ('local', '/tmp/b.arw', 'b.arw', 2048, 2);
+                CREATE TABLE asset_culling (
+                    asset_id INTEGER PRIMARY KEY,
+                    ai_rating INTEGER NOT NULL DEFAULT 0,
+                    user_rating INTEGER,
+                    pick_flag INTEGER NOT NULL DEFAULT 0,
+                    theme TEXT NOT NULL DEFAULT 'general',
+                    subject_sharpness REAL,
+                    highlight_clip_pct REAL,
+                    shadow_clip_pct REAL,
+                    cull_reasons TEXT NOT NULL DEFAULT '[]',
+                    xmp_synced_at INTEGER,
+                    updated_at INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX idx_culling_theme ON asset_culling(theme);
+                INSERT INTO asset_culling (asset_id, ai_rating, user_rating, pick_flag, theme, cull_reasons, updated_at)
+                VALUES (1, 4, 5, 1, 'portrait', '[\"主体锐利\"]', 100);
+                INSERT INTO asset_culling (asset_id, ai_rating, user_rating, pick_flag, theme, cull_reasons, updated_at)
+                VALUES (2, 2, NULL, -1, 'night', '[\"暗部噪点\"]', 200);",
+            )
+            .expect("seed legacy schema");
+        }
+
+        let db = Database::open(&db_path).expect("reopen and migrate db");
+        db.with_conn(|conn| {
+            let row1: (String, String, i32) = conn.query_row(
+                "SELECT photo_theme, culling_reasons, pick_locked FROM asset_culling WHERE asset_id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(row1.0, "portrait");
+            assert_eq!(row1.1, "[\"主体锐利\"]");
+            assert_eq!(row1.2, 1);
+
+            let row2: (String, String, i32) = conn.query_row(
+                "SELECT photo_theme, culling_reasons, pick_locked FROM asset_culling WHERE asset_id = 2",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(row2.0, "night");
+            assert_eq!(row2.1, "[\"暗部噪点\"]");
+            assert_eq!(row2.2, 0);
+
+            let idx_cols: Vec<String> = {
+                let mut stmt = conn.prepare("PRAGMA index_info(idx_culling_theme)")?;
+                let mapped = stmt
+                    .query_map([], |r| r.get::<_, String>(2))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                mapped
+            };
+            assert_eq!(idx_cols, vec!["photo_theme".to_string()]);
+            Ok(())
+        })
+        .expect("verify migrated schema");
 
         let _ = std::fs::remove_dir_all(&root);
     }
