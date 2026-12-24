@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "macos")]
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
+#[cfg(target_os = "macos")]
 use std::ptr;
 
 #[repr(C)]

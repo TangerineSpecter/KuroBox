@@ -778,6 +778,7 @@ fn run_vision_item<'a>(
         ocr_summary: vision.ocr_text.as_deref(),
     });
 
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let (is_util, util_cat, mut util_reason) = match util_class {
         Some(u) => (u.is_utility, Some(u.category), Some(u.reason)),
         None => (vision.is_utility, None, None),

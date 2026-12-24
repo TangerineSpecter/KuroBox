@@ -269,7 +269,7 @@ fn recognize_line(rec: &mut Session, dict: &[String], crop: &RgbImage) -> Option
     }
 
     let trimmed = text.trim();
-    if trimmed.is_empty() || (conf_cnt > 0 && conf_sum / conf_cnt as f32 < 0.45) {
+    if trimmed.is_empty() || (conf_cnt > 0 && conf_sum / (conf_cnt as f32) < 0.45) {
         None
     } else {
         Some(trimmed.to_string())

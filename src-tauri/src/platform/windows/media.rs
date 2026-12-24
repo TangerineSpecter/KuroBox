@@ -46,7 +46,7 @@ fn hbitmap_to_jpeg(hbitmap: HBITMAP) -> Result<Vec<u8>, String> {
     unsafe {
         let mut bmp = BITMAP::default();
         if GetObjectW(
-            hbitmap.into(),
+            hbitmap,
             std::mem::size_of::<BITMAP>() as i32,
             Some(&mut bmp as *mut _ as *mut _),
         ) == 0
@@ -141,7 +141,7 @@ pub fn decode_shell_thumbnail(
 
     let result = hbitmap_to_jpeg(hbitmap);
     unsafe {
-        let _ = DeleteObject(hbitmap.into());
+        let _ = DeleteObject(hbitmap);
     }
     result
 }
