@@ -134,6 +134,23 @@ async function handleRescanSource(path: string, type: "local" | "photokit") {
                 <div class="flex shrink-0 items-center gap-1.5">
                   <button
                     type="button"
+                    class="cursor-pointer rounded-full border px-2.5 py-1 text-[11px] font-bold transition"
+                    :class="
+                      (src.sourceRole ?? 'daily') === 'studio'
+                        ? 'border-[#C9A45C] bg-[#FDF6E3] text-[#8E691E]'
+                        : 'border-[var(--card-border)] bg-[var(--card-light)] text-[var(--ink-secondary)] hover:bg-[#EFE8D8]'
+                    "
+                    :title="
+                      (src.sourceRole ?? 'daily') === 'studio'
+                        ? '当前为摄影目录（选片与目录树优先置顶），点击切回日常图库'
+                        : '当前为日常图库，点击标记为摄影目录（RAW 选片优先）'
+                    "
+                    @click="library.setScanSourceRole(src.id, (src.sourceRole ?? 'daily') === 'studio' ? 'daily' : 'studio')"
+                  >
+                    {{ (src.sourceRole ?? 'daily') === 'studio' ? '摄影目录' : '日常图库' }}
+                  </button>
+                  <button
+                    type="button"
                     class="cursor-pointer rounded-full border border-[var(--card-border)] bg-[var(--card-light)] px-3 py-1 text-[11.5px] font-semibold text-[var(--ink-primary)] hover:bg-[#EFE8D8]"
                     @click="handleRescanSource(src.pathOrId, src.sourceType)"
                   >

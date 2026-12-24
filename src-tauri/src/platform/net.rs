@@ -54,11 +54,18 @@ pub fn download_file(
     let mut file = File::create(dest).map_err(|e| format!("创建临时下载文件失败: {e}"))?;
     let mut buf = [0u8; 64 * 1024];
     let mut total: u64 = 0;
+    let mut last_report = std::time::Instant::now();
+    let mut last_reported_bytes: u64 = 0;
+    const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(120);
+    const PROGRESS_MIN_BYTES: u64 = 512 * 1024;
+
+    if !on_progress(0) {
+        drop(file);
+        let _ = fs::remove_file(dest);
+        return Err("已取消".into());
+    }
 
     let download_result: Result<u64, String> = (|| loop {
-        if !on_progress(total) {
-            return Err("已取消".into());
-        }
         let n = resp
             .read(&mut buf)
             .map_err(|e| format!("读取下载数据失败: {e}"))?;
@@ -71,6 +78,15 @@ pub fn download_file(
         }
         file.write_all(&buf[..n])
             .map_err(|e| format!("写入临时文件失败: {e}"))?;
+        if last_report.elapsed() >= PROGRESS_MIN_INTERVAL
+            || total.saturating_sub(last_reported_bytes) >= PROGRESS_MIN_BYTES
+        {
+            last_report = std::time::Instant::now();
+            last_reported_bytes = total;
+            if !on_progress(total) {
+                return Err("已取消".into());
+            }
+        }
     })();
     match download_result {
         Ok(bytes) => {

@@ -69,8 +69,9 @@ pub async fn start_ocr_backfill(
             return Ok(0);
         }
 
+        let ocr_threads = if cfg!(target_os = "windows") { 2 } else { 4 };
         let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(4)
+            .num_threads(ocr_threads)
             .build()
             .map_err(|e| format!("无法创建 OCR 识别线程池: {e}"))?;
 
@@ -129,22 +130,24 @@ pub async fn start_ocr_backfill(
                     .collect()
             });
 
+            let mut batch_to_save: Vec<(i64, Option<String>)> = Vec::with_capacity(results.len());
             for (asset_id, outcome) in results {
                 let Some(ocr_res) = outcome else {
                     continue;
                 };
                 total_done += 1;
                 match ocr_res {
-                    Ok(text) => {
-                        if let Err(err) = worker.db.upsert_asset_ocr_text(asset_id, text.as_deref()) {
-                            tracing::warn!("写入 OCR 文本失败 (asset_id={asset_id}): {err}");
-                            skipped_errors += 1;
-                        }
-                    }
+                    Ok(text) => batch_to_save.push((asset_id, text)),
                     Err(err) => {
                         tracing::debug!("跳过 OCR 识别失败资产 (asset_id={asset_id}): {err}");
                         skipped_errors += 1;
                     }
+                }
+            }
+            if !batch_to_save.is_empty() {
+                if let Err(err) = worker.db.upsert_asset_ocr_text_batch(&batch_to_save) {
+                    tracing::warn!("批量写入 OCR 文本失败 ({} 项): {err}", batch_to_save.len());
+                    skipped_errors += batch_to_save.len();
                 }
             }
         }
@@ -506,8 +509,10 @@ pub async fn manage_ocr_model(
             if !crate::commands::storage::safe_root(&dst_dir) {
                 return Err("OCR 模型目录路径异常".into());
             }
-            std::fs::create_dir_all(&dst_dir).map_err(|e| e.to_string())?;
-            let temp = crate::commands::storage::work(&dst_dir)?;
+            // 临时下载与解压目录必须位于 dst_dir 的父级目录，避免 publish_package 检查 dst_dir 白名单时被 .kuro-work-* 阻塞。
+            let parent = dst_dir.parent().ok_or("OCR 模型目录路径异常")?;
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            let temp = crate::commands::storage::work(parent)?;
             let archive = temp.path().join("ppocr-v4.zip");
             let url = ocr_release_url();
             let dl = crate::platform::net::download_file(&url, &archive, OCR_ARCHIVE_SIZE, |n| {

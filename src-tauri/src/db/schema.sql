@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS assets (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     source_type     TEXT NOT NULL,          -- 'local' | 'photokit'
     source_root     TEXT DEFAULT '',        -- 所属根目录路径或 'macos-photos-library'
+    rel_dir         TEXT NOT NULL DEFAULT '', -- 相对于 source_root 的子目录路径（统一 '/' 分隔）
     external_id     TEXT NOT NULL UNIQUE,   -- 文件绝对路径 或 PHAsset.localIdentifier
     filename        TEXT NOT NULL,
     format_ext      TEXT DEFAULT '',        -- 'heic' | 'jpg' | 'png' | 'mov' | 'mp4' | 'raw' ...
@@ -71,6 +72,7 @@ CREATE TABLE IF NOT EXISTS scan_sources (
     source_type     TEXT NOT NULL,          -- 'local' | 'photokit'
     path_or_id      TEXT NOT NULL UNIQUE,
     display_name    TEXT NOT NULL,
+    source_role     TEXT NOT NULL DEFAULT 'daily', -- 'daily' 日常图库 | 'studio' 摄影目录
     last_scanned_at INTEGER,
     asset_count     INTEGER DEFAULT 0
 );
@@ -100,8 +102,49 @@ CREATE INDEX IF NOT EXISTS idx_assets_stage ON assets(scan_stage);
 CREATE INDEX IF NOT EXISTS idx_assets_deleted ON assets(deleted_at);
 CREATE INDEX IF NOT EXISTS idx_assets_phash ON assets(phash);
 CREATE INDEX IF NOT EXISTS idx_assets_source_root ON assets(source_root);
+CREATE INDEX IF NOT EXISTS idx_assets_folder ON assets(source_root, rel_dir);
 CREATE INDEX IF NOT EXISTS idx_groups_type ON asset_groups(group_type);
 CREATE INDEX IF NOT EXISTS idx_analysis_overall_score ON asset_analysis(overall_score);
+
+-- 专业摄影选片：自动 1~5 星评分、废片标记、主题与光学指标
+CREATE TABLE IF NOT EXISTS asset_culling (
+    asset_id           INTEGER PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+    ai_rating          INTEGER NOT NULL DEFAULT 0,   -- 0 未评 / 1..5 星
+    user_rating        INTEGER,                      -- 手动覆盖星级（NULL 表示沿用 AI）
+    pick_flag          INTEGER NOT NULL DEFAULT 0,   -- -1 废片 | 0 未标 | 1 留用
+    theme              TEXT NOT NULL DEFAULT 'general', -- portrait | landscape | animal | night | food | general
+    subject_sharpness  REAL,
+    highlight_clip_pct REAL,
+    shadow_clip_pct    REAL,
+    cull_reasons       TEXT NOT NULL DEFAULT '[]',
+    xmp_synced_at      INTEGER,
+    updated_at         INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_culling_pick ON asset_culling(pick_flag, ai_rating);
+CREATE INDEX IF NOT EXISTS idx_culling_theme ON asset_culling(theme);
+
+-- 人像与人物相册基础表
+CREATE TABLE IF NOT EXISTS persons (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    name            TEXT NOT NULL DEFAULT '',
+    cover_asset_id  INTEGER,
+    face_count      INTEGER NOT NULL DEFAULT 0,
+    hidden          INTEGER NOT NULL DEFAULT 0,
+    created_at      INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS asset_faces (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    asset_id        INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    person_id       INTEGER REFERENCES persons(id) ON DELETE SET NULL,
+    bbox_json       TEXT NOT NULL DEFAULT '{}',
+    eye_sharpness   REAL,
+    is_closed_eye   INTEGER NOT NULL DEFAULT 0,
+    face_quality    REAL,
+    embedding       BLOB
+);
+CREATE INDEX IF NOT EXISTS idx_asset_faces_asset ON asset_faces(asset_id);
+CREATE INDEX IF NOT EXISTS idx_asset_faces_person ON asset_faces(person_id);
 
 -- 内容标签独立于清理建议，一张照片可有多个标签。
 CREATE TABLE IF NOT EXISTS asset_tags (

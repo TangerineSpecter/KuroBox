@@ -6,6 +6,12 @@ pub fn read_media_metadata(file_path: &str, is_video: bool) -> Result<MediaMetad
 }
 
 pub fn decode_local_thumbnail(file_path: &str, max_pixel_size: u32) -> Result<Vec<u8>, String> {
+    let path = std::path::Path::new(file_path);
+    if crate::platform::raw_preview::is_raw_path(path) {
+        if let Ok(bytes) = crate::platform::raw_preview::extract_raw_preview_jpeg(path, max_pixel_size) {
+            return Ok(bytes);
+        }
+    }
     swift_bridge::decode_local_thumbnail(file_path, max_pixel_size)
 }
 

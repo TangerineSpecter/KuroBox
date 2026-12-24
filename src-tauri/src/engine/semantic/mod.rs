@@ -133,6 +133,7 @@ pub fn analyze(state: &AppState, app: Option<&AppHandle>, install: bool) -> Resu
         if rows.is_empty() {
             break;
         }
+        let mut batch_vectors: Vec<(i64, Vec<u8>, String)> = Vec::with_capacity(rows.len());
         for (id, source, external, old) in rows {
             if cancelled() {
                 break;
@@ -166,12 +167,22 @@ pub fn analyze(state: &AppState, app: Option<&AppHandle>, install: bool) -> Resu
             };
             let tags = serde_json::to_string(&classify(&index::unpack(&blob)))
                 .map_err(|e| e.to_string())?;
+            batch_vectors.push((id, blob, tags));
+        }
+        if !batch_vectors.is_empty() {
             state.db.with_conn(|c| {
-                c.execute("INSERT INTO semantic_vectors(asset_id,model,embedding,prompts,tags)
-                    SELECT id,?2,?3,?4,?5 FROM assets WHERE id=?1 AND deleted_at IS NULL
-                    ON CONFLICT(asset_id) DO UPDATE SET model=excluded.model,embedding=excluded.embedding,prompts=excluded.prompts,tags=excluded.tags",
-                    (id,MODEL,blob,&version,tags))?;
-                Ok(())
+                let tx = c.transaction()?;
+                {
+                    let mut stmt = tx.prepare_cached(
+                        "INSERT INTO semantic_vectors(asset_id,model,embedding,prompts,tags)
+                         SELECT id,?2,?3,?4,?5 FROM assets WHERE id=?1 AND deleted_at IS NULL
+                         ON CONFLICT(asset_id) DO UPDATE SET model=excluded.model,embedding=excluded.embedding,prompts=excluded.prompts,tags=excluded.tags",
+                    )?;
+                    for (id, blob, tags) in &batch_vectors {
+                        stmt.execute((id, MODEL, blob, &version, tags))?;
+                    }
+                }
+                tx.commit()
             })?;
         }
     }

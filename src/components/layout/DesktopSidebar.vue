@@ -185,18 +185,56 @@ function openQuickCategory(cat: CategoryKey) {
       </button>
     </div>
 
-    <!-- 专项快捷清理 -->
+    <!-- 摄影与管理 -->
     <div class="flex flex-col gap-1">
       <div class="px-2.5 pb-1 text-[11px] font-bold tracking-[0.04em] text-[var(--ink-muted)]">
-        专项快捷清理
+        摄影与管理
       </div>
-      <button type="button" class="desk-nav-btn" @click="openQuickCategory('screenshots')">
-        <span>系统截图</span>
-        <span class="desk-badge">{{ library.overview.screenshotsCount }}</span>
+      <button
+        type="button"
+        class="desk-nav-btn"
+        :class="{ active: library.activeView === 'culling' }"
+        @click="selectView('culling')"
+      >
+        <span class="flex items-center gap-2.5">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+          </svg>
+          <span>摄影选片</span>
+        </span>
+        <span v-if="library.overview.insights.device.rawCount > 0" class="desk-badge">
+          {{ library.overview.insights.device.rawCount }} RAW
+        </span>
       </button>
-      <button type="button" class="desk-nav-btn" @click="openQuickCategory('videos')">
-        <span>视频清理</span>
-        <span class="desk-badge">{{ library.overview.videosCount }}</span>
+      <button
+        type="button"
+        class="desk-nav-btn"
+        :class="{ active: library.activeView === 'folders' }"
+        @click="selectView('folders')"
+      >
+        <span class="flex items-center gap-2.5">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+          </svg>
+          <span>文件夹目录</span>
+        </span>
+        <span class="desk-badge">{{ library.scanSources.length }}</span>
+      </button>
+      <button
+        type="button"
+        class="desk-nav-btn"
+        :class="{ active: library.activeView === 'people' }"
+        @click="selectView('people')"
+      >
+        <span class="flex items-center gap-2.5">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+            <circle cx="9" cy="7" r="4" />
+            <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+            <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+          </svg>
+          <span>人物管理</span>
+        </span>
       </button>
     </div>
 

@@ -6,7 +6,10 @@ export type DesktopViewKey =
   | "smartclean"
   | "albums"
   | "swipe"
-  | "graph";
+  | "graph"
+  | "culling"
+  | "folders"
+  | "people";
 
 export type CategoryKey =
   | "smart_recommend"
@@ -277,11 +280,14 @@ export interface AssetGroupDto {
   members: GroupMemberDto[];
 }
 
+export type ScanSourceRole = "daily" | "studio";
+
 export interface ScanSourceDto {
   id: number;
   sourceType: "local" | "photokit";
   pathOrId: string;
   displayName: string;
+  sourceRole?: ScanSourceRole;
   lastScannedAt: number | null;
   assetCount: number;
 }
@@ -470,4 +476,178 @@ export interface OcrModelStatusDto {
   required: boolean;
   installed: boolean;
   releaseUrl: string;
+}
+
+export type PhotoThemeKey =
+  | "portrait"
+  | "landscape"
+  | "animal"
+  | "night"
+  | "food"
+  | "general";
+
+export interface FolderNodeDto {
+  sourceId: number;
+  sourceType: "local" | "photokit";
+  sourceRole: ScanSourceRole;
+  sourceName: string;
+  sourceRoot: string;
+  relDir: string;
+  displayName: string;
+  isSourceRoot: boolean;
+  totalCount: number;
+  imageCount: number;
+  rawCount: number;
+  totalBytes: number;
+  culledCount: number;
+  star5Count: number;
+  star4Count: number;
+  rejectCount: number;
+  latestTakenAt: number;
+  coverThumbUrl: string | null;
+}
+
+export interface CullingScope {
+  sourceRoot: string | null;
+  relDir: string | null;
+  displayName: string;
+}
+
+export interface CullingAssetDto {
+  id: number;
+  sourceType: "local" | "photokit" | "demo";
+  sourceRoot: string;
+  relDir: string;
+  externalId: string;
+  filename: string;
+  formatExt: string;
+  fileSize: number;
+  takenAt: number;
+  width: number;
+  height: number;
+  isRaw: boolean;
+  isCloudOnly: boolean;
+  contentId: string | null;
+  thumbUrl: string;
+  hdThumbUrl: string;
+  photoTheme: PhotoThemeKey;
+  aiRating: number | null;
+  userRating: number | null;
+  effectiveRating: number;
+  pickFlag: number;
+  qualityScore: number | null;
+  subjectSharpness: number | null;
+  globalSharpness: number | null;
+  highlightClipPct: number | null;
+  shadowClipPct: number | null;
+  reasons: string[];
+  hasFace: boolean;
+  hasClosedEye: boolean;
+  hasSmile: boolean;
+  xmpSyncedAt: number | null;
+  contentTags: string[];
+}
+
+export interface CullingSummaryDto {
+  totalCount: number;
+  rawCount: number;
+  culledCount: number;
+  picksCount: number;
+  rejectsCount: number;
+  rejectBytes: number;
+  star5Count: number;
+  star4Count: number;
+  star3Count: number;
+  star2Count: number;
+  star1Count: number;
+  unratedCount: number;
+  portraitCount: number;
+  landscapeCount: number;
+  animalCount: number;
+  nightCount: number;
+  otherThemeCount: number;
+}
+
+export interface CullingPageDto {
+  items: CullingAssetDto[];
+  totalCount: number;
+  summary: CullingSummaryDto;
+}
+
+export interface CullingQueryFilter {
+  sourceRoot?: string | null;
+  relDir?: string | null;
+  includeSubfolders?: boolean;
+  filterMode?: "all" | "picks" | "rejects" | "star5" | "star4plus" | "star3plus" | "unrated";
+  theme?: "all" | PhotoThemeKey;
+  onlyRaw?: boolean;
+  sortBy?: "date_desc" | "date_asc" | "rating_desc" | "sharpness_desc" | "filename_asc";
+  limit?: number;
+  offset?: number;
+}
+
+export interface CullingRunRequest {
+  sourceRoot?: string | null;
+  relDir?: string | null;
+  includeSubfolders?: boolean;
+  themePreset?: "auto" | PhotoThemeKey;
+  onlyUnrated?: boolean;
+  limit?: number;
+}
+
+export interface CullingRunResult {
+  processedCount: number;
+  star5Count: number;
+  star4Count: number;
+  rejectCount: number;
+  skippedCloudCount: number;
+  elapsedMs: number;
+}
+
+export interface XmpExportRequest {
+  sourceRoot?: string | null;
+  relDir?: string | null;
+  includeSubfolders?: boolean;
+  assetIds?: number[];
+  minRating?: number;
+  includeRejects?: boolean;
+}
+
+export interface XmpExportResult {
+  exportedCount: number;
+  skippedCount: number;
+  failedCount: number;
+}
+
+export interface RejectCleanupRequest {
+  sourceRoot?: string | null;
+  relDir?: string | null;
+  includeSubfolders?: boolean;
+  assetIds?: number[];
+  includeRawJpgPairs: boolean;
+}
+
+export interface RejectCleanupResult {
+  deletedCount: number;
+  pairedExtraCount: number;
+  freedBytes: number;
+  failedIds: number[];
+}
+
+export interface PersonDto {
+  id: number;
+  name: string;
+  photoCount: number;
+  star4plusCount: number;
+  coverThumbUrl: string | null;
+  updatedAt: number;
+}
+
+export interface PortraitOverviewDto {
+  totalPortraitCount: number;
+  rawPortraitCount: number;
+  star4plusPortraitCount: number;
+  closedEyeCount: number;
+  persons: PersonDto[];
+  recentPortraits: CullingAssetDto[];
 }

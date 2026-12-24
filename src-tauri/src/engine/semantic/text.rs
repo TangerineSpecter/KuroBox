@@ -631,6 +631,36 @@ pub fn unload_cached_encoder() {
     }
 }
 
+fn spawn_idle_reaper() {
+    use std::sync::atomic::AtomicBool;
+    static REAPER_STARTED: AtomicBool = AtomicBool::new(false);
+    if REAPER_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("kuro-siglip-text-reaper".into())
+        .spawn(|| loop {
+            std::thread::sleep(Duration::from_secs(60));
+            let should_stop = if let Ok(mut guard) = RUNTIME.lock() {
+                if guard
+                    .as_ref()
+                    .is_some_and(|rt| rt.last_used.elapsed() > Duration::from_secs(IDLE_UNLOAD_SECS))
+                {
+                    *guard = None;
+                    true
+                } else {
+                    guard.is_none()
+                }
+            } else {
+                true
+            };
+            if should_stop {
+                REAPER_STARTED.store(false, Ordering::Release);
+                break;
+            }
+        });
+}
+
 /// 将自然语言查询编码为 768 维 L2 归一化向量（懒加载文本塔，5 分钟闲置自动释放）。
 pub fn encode_query(state: &AppState, query: &str) -> Result<Option<[f32; DIM]>, String> {
     if !is_installed(&state.model_dir) {
@@ -656,6 +686,7 @@ pub fn encode_query(state: &AppState, query: &str) -> Result<Option<[f32; DIM]>,
             encoder,
             last_used: Instant::now(),
         });
+        spawn_idle_reaper();
     }
     let rt = guard.as_mut().unwrap();
     rt.last_used = Instant::now();

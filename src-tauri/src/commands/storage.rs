@@ -613,8 +613,9 @@ pub(crate) fn schedule(s: &AppState, scan: bool) {
     }
     let s = s.clone();
     tauri::async_runtime::spawn(async move {
+        let mut busy_backoff_secs: u64 = 3;
         loop {
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            tokio::time::sleep(Duration::from_secs(busy_backoff_secs)).await;
             let check = s.orphans.swap(false, Ordering::AcqRel);
             let worker = s.clone();
             let result = tauri::async_runtime::spawn_blocking(move || maintenance(&worker, check))
@@ -625,10 +626,12 @@ pub(crate) fn schedule(s: &AppState, scan: bool) {
                     if check {
                         s.orphans.store(true, Ordering::Release)
                     }
+                    busy_backoff_secs = (busy_backoff_secs * 2).min(30);
                     continue;
                 }
                 Err(e) => tracing::warn!("缓存回收延后 {e}"),
                 Ok(true) => {
+                    busy_backoff_secs = 3;
                     tokio::time::sleep(Duration::from_secs(60)).await;
                     continue;
                 }

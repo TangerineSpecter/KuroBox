@@ -4,6 +4,7 @@
 
 pub mod exif_util;
 pub mod net;
+pub mod raw_preview;
 
 #[cfg(target_os = "macos")]
 mod macos;

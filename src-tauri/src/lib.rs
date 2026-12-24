@@ -145,6 +145,17 @@ pub fn run() {
             commands::search::manage_semantic_text,
             commands::search::ocr_model_status,
             commands::search::manage_ocr_model,
+            commands::culling::set_scan_source_role,
+            commands::culling::list_folder_nodes,
+            commands::culling::run_folder_culling,
+            commands::culling::query_culling_assets,
+            commands::culling::update_asset_culling,
+            commands::culling::export_culling_xmp,
+            commands::culling::cleanup_culling_rejects,
+            commands::culling::list_persons,
+            commands::culling::rename_person,
+            commands::culling::merge_persons,
+            commands::culling::get_portrait_overview,
         ])
         .run(tauri::generate_context!())
         .expect("error while running KuroBox desktop application");

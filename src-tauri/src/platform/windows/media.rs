@@ -207,10 +207,16 @@ pub fn decode_local_thumbnail(file_path: &str, max_pixel_size: u32) -> Result<Ve
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
-    let is_native_shell_first = matches!(
-        ext.as_str(),
-        "heic" | "heif" | "avif" | "dng" | "arw" | "cr2" | "cr3" | "nef" | "raf" | "orf" | "rw2"
-    );
+    let is_raw = crate::platform::raw_preview::is_raw_path(path);
+    if is_raw {
+        if let Ok(bytes) =
+            crate::platform::raw_preview::extract_raw_preview_jpeg(path, max_pixel_size)
+        {
+            return Ok(bytes);
+        }
+    }
+    let is_native_shell_first = is_raw
+        || matches!(ext.as_str(), "heic" | "heif" | "avif");
     if is_native_shell_first {
         return decode_shell_thumbnail(path, max_pixel_size, false)
             .or_else(|_| decode_thumbnail_rust_oriented(path, max_pixel_size));

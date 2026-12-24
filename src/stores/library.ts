@@ -19,6 +19,7 @@ import {
   invokeRescanAllSources,
   invokeRevealInFinder,
   invokeSetAssetLocked,
+  invokeSetScanSourceRole,
   invokeSlimLivePhotos,
   invokeStartLocalScan,
   invokeStartPhotoKitScan,
@@ -41,12 +42,14 @@ import type {
   CategoryKey,
   CleanupLogDto,
   CleanupResult,
+  CullingScope,
   DesktopViewKey,
   LibraryOverview,
   MediaAssetDto,
   PhotoKitAlbumDto,
   ScanProgress,
-  ScanSourceDto
+  ScanSourceDto,
+  ScanSourceRole
 } from "@/types/media";
 import { formatBytes } from "@/utils/format";
 
@@ -54,6 +57,11 @@ export const useLibraryStore = defineStore("library", () => {
   const inTauri = isTauriRuntime();
   const activeView = ref<DesktopViewKey>("workspace");
   const sortBy = ref<"size" | "count">("size");
+  const cullingScope = ref<CullingScope>({
+    sourceRoot: null,
+    relDir: null,
+    displayName: "全部图库"
+  });
 
   // 桌面原生运行时只认真实本地 SQLite 数据，绝不混入假演示数据
   const isDemoMode = ref(!inTauri);
@@ -166,6 +174,23 @@ export const useLibraryStore = defineStore("library", () => {
 
   function setActiveView(view: DesktopViewKey) {
     activeView.value = view;
+  }
+
+  function openFolderForCulling(scope: CullingScope) {
+    cullingScope.value = scope;
+    activeView.value = "culling";
+  }
+
+  async function setScanSourceRole(sourceId: number, role: ScanSourceRole) {
+    if (!isTauriRuntime()) return;
+    try {
+      await invokeSetScanSourceRole(sourceId, role);
+      const target = scanSources.value.find((s) => s.id === sourceId);
+      if (target) target.sourceRole = role;
+      showToast(role === "studio" ? "已标记为摄影目录" : "已标记为日常图库");
+    } catch (err) {
+      showToast(`切换目录角色失败：${String(err)}`);
+    }
   }
 
   function toggleSortBy() {
@@ -601,11 +626,49 @@ export const useLibraryStore = defineStore("library", () => {
     };
   }
 
-  async function markAssetsReviewed(assetIds: number[], reviewed: boolean) {
+  let deferredRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function scheduleDeferredRefresh() {
+    if (deferredRefreshTimer) clearTimeout(deferredRefreshTimer);
+    deferredRefreshTimer = setTimeout(() => {
+      deferredRefreshTimer = null;
+      void refreshFromBackend(true);
+    }, 1800);
+  }
+
+  async function markAssetsReviewed(
+    assetIds: number[],
+    reviewed: boolean,
+    options?: { deferRefresh?: boolean }
+  ) {
     if (assetIds.length === 0) return;
     if (!isDemoMode.value && isTauriRuntime()) {
       await invokeMarkAssetsReviewed(assetIds, reviewed);
-      await refreshFromBackend(true);
+      if (options?.deferRefresh) {
+        const idSet = new Set(assetIds);
+        let newlyReviewed = 0;
+        for (const item of galleryAssets.value) {
+          if (idSet.has(item.id)) {
+            if (reviewed && !item.reviewed) newlyReviewed += 1;
+            item.reviewed = reviewed;
+            if (reviewed) item.keepCount = (item.keepCount ?? 0) + 1;
+          }
+        }
+        if (reviewed) {
+          const delta = newlyReviewed > 0 ? newlyReviewed : assetIds.length;
+          overview.value.unreviewedTotal = Math.max(
+            0,
+            overview.value.unreviewedTotal - delta
+          );
+        }
+        scheduleDeferredRefresh();
+      } else {
+        if (deferredRefreshTimer) {
+          clearTimeout(deferredRefreshTimer);
+          deferredRefreshTimer = null;
+        }
+        await refreshFromBackend(true);
+      }
       return;
     }
     const idSet = new Set(assetIds);
@@ -827,6 +890,7 @@ export const useLibraryStore = defineStore("library", () => {
   return {
     activeView,
     sortBy,
+    cullingScope,
     isDemoMode,
     overview,
     assetGroups,
@@ -847,6 +911,8 @@ export const useLibraryStore = defineStore("library", () => {
     showToast,
     triggerCatHappy,
     setActiveView,
+    openFolderForCulling,
+    setScanSourceRole,
     toggleSortBy,
     initLibrary,
     galleryLoading,

@@ -316,7 +316,8 @@ export const useCleanupStore = defineStore("cleanup", () => {
     const library = useLibraryStore();
     const nextCount = (cur.keepCount ?? 0) + 1;
     const cooldownDays = nextCount === 1 ? 30 : nextCount === 2 ? 90 : 365;
-    await library.markAssetsReviewed([cur.id], true);
+    // 单张划卡保留采用乐观更新 + 防抖刷新，避免每次点击都阻塞在全量 6+ 次 IPC 上。
+    await library.markAssetsReviewed([cur.id], true, { deferRefresh: true });
     cur.keepCount = nextCount;
     cur.reviewed = true;
     swipeMarkedIds.value = swipeMarkedIds.value.filter((id) => id !== cur.id);

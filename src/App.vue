@@ -19,6 +19,9 @@ import { useSettingsStore } from "@/stores/settings";
 import { formatBytes } from "@/utils/format";
 import AlbumsView from "@/views/AlbumsView.vue";
 import AnalyticsView from "@/views/AnalyticsView.vue";
+import CullingView from "@/views/CullingView.vue";
+import FoldersView from "@/views/FoldersView.vue";
+import PeopleView from "@/views/PeopleView.vue";
 import SemanticGraphView from "@/views/SemanticGraphView.vue";
 import SmartCleanView from "@/views/SmartCleanView.vue";
 import SwipeView from "@/views/SwipeView.vue";
@@ -78,6 +81,21 @@ const headerMeta = computed(() => {
             : "按画面内容自动串联相似照片与拍摄主题"
       };
     }
+    case "culling":
+      return {
+        title: "摄影选片",
+        sub: `当前范围：${library.cullingScope.displayName} · RAW 内嵌预览直出 · 分主题 1~5 星自动评级与 XMP 互通`
+      };
+    case "folders":
+      return {
+        title: "文件夹目录",
+        sub: "按日期或活动子目录独立选片、评星与废片清理，告别全库混在一起"
+      };
+    case "people":
+      return {
+        title: "人物管理",
+        sub: "人像高星精选、闭眼排查与人物分组管理"
+      };
     default:
       return {
         title: "整理工作台",
@@ -186,6 +204,9 @@ onBeforeUnmount(() => {
         <AlbumsView v-else-if="library.activeView === 'albums'" />
         <SwipeView v-else-if="library.activeView === 'swipe'" />
         <SemanticGraphView v-else-if="library.activeView === 'graph'" />
+        <CullingView v-else-if="library.activeView === 'culling'" />
+        <FoldersView v-else-if="library.activeView === 'folders'" />
+        <PeopleView v-else-if="library.activeView === 'people'" />
       </main>
     </div>
 

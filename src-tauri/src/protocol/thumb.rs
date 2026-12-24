@@ -222,11 +222,12 @@ pub fn handle_thumb_protocol<R: Runtime>(
             &cache_file,
             true,
         ) {
+            // 先将图像字节返回给 WebView，再在后台线程执行缓存调度与高清目录淘汰，避免阻塞灯箱出图。
+            responder.respond(build_image_response("image/jpeg", jpeg_bytes, CACHE_CONTROL_IMMUTABLE));
             crate::commands::storage::schedule(&state, false);
             if is_hd {
                 prune_hd_cache_if_needed(&state.thumb_cache_dir.join("hd"), 400);
             }
-            responder.respond(build_image_response("image/jpeg", jpeg_bytes, CACHE_CONTROL_IMMUTABLE));
             return;
         }
 
@@ -362,10 +363,7 @@ fn generate_and_cache_thumbnail_checked(
         return None;
     }
 
-    if let Some(parent) = cache_file.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let _ = std::fs::write(cache_file, &bytes);
+    write_cache_atomic(cache_file, &bytes);
     Some(bytes)
 }
 
@@ -392,6 +390,26 @@ fn is_thumb_undersized(bytes: &[u8], max_pixel_size: u32, asset_max_side: u32) -
         return false;
     };
     actual_max_side < min_acceptable_side(max_pixel_size, asset_max_side)
+}
+
+/// 同目录临时文件原子写入缩略图缓存，避免后台流水线与前端并发读写造成半截损坏 JPEG。
+fn write_cache_atomic(cache_file: &Path, bytes: &[u8]) {
+    use std::io::Write;
+    let Some(parent) = cache_file.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    if let Ok(mut tmp) = tempfile::Builder::new()
+        .prefix(".thumb-")
+        .suffix(".tmp")
+        .tempfile_in(parent)
+    {
+        if tmp.write_all(bytes).is_ok() {
+            let _ = tmp.persist(cache_file);
+        }
+    }
 }
 
 pub fn thumb_cache_file(cache_dir: &Path, asset_id: i64) -> PathBuf {

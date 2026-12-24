@@ -153,16 +153,11 @@ pub fn run_all_stages(
             })
             .collect();
 
+        // 将整批 Stage 2 计算结果合并为单事务落盘，大幅减少 SQLite WAL 写锁竞争与磁盘 fsync 次数。
+        let mut batch_updates: Vec<(i64, bool, &'static str, i64, i32, i32, f32, f32, f32)> =
+            Vec::with_capacity(results.len());
         for (asset, computed) in results {
             if let Some((dhash, w, h, blur, exposure, tone)) = computed {
-                if asset.media_type == "image" {
-                    state.db.with_conn(|c| c.execute(
-                        "INSERT INTO ink_analysis(asset_id,tone,tone_version) VALUES (?1,?2,2)
-                         ON CONFLICT(asset_id) DO UPDATE SET tone=excluded.tone, tone_version=2
-                         WHERE ink_analysis.tone='unknown'",
-                        (asset.id, tone),
-                    ))?;
-                }
                 let ext = Path::new(&asset.filename)
                     .extension()
                     .and_then(|e| e.to_str())
@@ -182,15 +177,17 @@ pub fn run_all_stages(
                     has_smile: asset.has_smile,
                     is_utility: asset.is_utility,
                 });
-                let _ = state.db.update_asset_phash_and_dims(
+                batch_updates.push((
                     asset.id,
+                    asset.media_type == "image",
+                    tone,
                     dhash,
                     w,
                     h,
                     blur,
                     exposure,
                     overall,
-                );
+                ));
             }
             let done = processed_counter.fetch_add(1, Ordering::Relaxed) + 1;
             if done % 16 == 0 || done == pending_total {
@@ -203,6 +200,44 @@ pub fn run_all_stages(
                     pending_total,
                 );
             }
+        }
+        if !batch_updates.is_empty() {
+            state.db.with_conn(|conn| {
+                let tx = conn.transaction()?;
+                {
+                    let mut ink_stmt = tx.prepare_cached(
+                        "INSERT INTO ink_analysis(asset_id,tone,tone_version) VALUES (?1,?2,2)
+                         ON CONFLICT(asset_id) DO UPDATE SET tone=excluded.tone, tone_version=2
+                         WHERE ink_analysis.tone='unknown'",
+                    )?;
+                    let mut asset_stmt = tx.prepare_cached(
+                        "UPDATE assets SET phash = ?2,
+                                           width = CASE WHEN width = 0 THEN ?3 ELSE width END,
+                                           height = CASE WHEN height = 0 THEN ?4 ELSE height END,
+                                           scan_stage = MAX(scan_stage, 2)
+                         WHERE id = ?1",
+                    )?;
+                    let mut analysis_stmt = tx.prepare_cached(
+                        "INSERT INTO asset_analysis (asset_id, blur_score, exposure_score, overall_score)
+                         VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT(asset_id) DO UPDATE SET
+                           blur_score = excluded.blur_score,
+                           exposure_score = excluded.exposure_score,
+                           overall_score = CASE
+                             WHEN asset_analysis.aesthetic_score IS NULL THEN excluded.overall_score
+                             ELSE asset_analysis.overall_score
+                           END",
+                    )?;
+                    for &(id, is_img, tone, dhash, w, h, blur, exposure, overall) in &batch_updates {
+                        if is_img {
+                            ink_stmt.execute((id, tone))?;
+                        }
+                        asset_stmt.execute((id, dhash, w, h))?;
+                        analysis_stmt.execute((id, blur, exposure, overall))?;
+                    }
+                }
+                tx.commit()
+            })?;
         }
     }
 
@@ -988,11 +1023,26 @@ fn run_stage1_exact_dedup(state: &AppState, assets: &[AssetScanRow]) -> Vec<Vec<
         .collect();
 
     let mut partial_buckets: HashMap<[u8; 32], Vec<(i64, String)>> = HashMap::new();
+    let mut partial_to_save: Vec<(i64, [u8; 32])> = Vec::new();
     for (id, path, hash_opt) in partial_results {
         if let Some(h) = hash_opt {
-            let _ = state.db.update_asset_hashes(id, Some(&h), None, 1);
+            partial_to_save.push((id, h));
             partial_buckets.entry(h).or_default().push((id, path));
         }
+    }
+    if !partial_to_save.is_empty() {
+        let _ = state.db.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "UPDATE assets SET partial_hash = ?2, scan_stage = MAX(scan_stage, 1) WHERE id = ?1",
+                )?;
+                for (id, h) in &partial_to_save {
+                    stmt.execute(rusqlite::params![id, h.as_slice()])?;
+                }
+            }
+            tx.commit()
+        });
     }
 
     let collision_candidates: Vec<(i64, String)> = partial_buckets
@@ -1008,11 +1058,26 @@ fn run_stage1_exact_dedup(state: &AppState, assets: &[AssetScanRow]) -> Vec<Vec<
         .collect();
 
     let mut exact_buckets: HashMap<[u8; 32], Vec<i64>> = HashMap::new();
+    let mut full_to_save: Vec<(i64, [u8; 32])> = Vec::new();
     for (id, hash_opt) in full_results {
         if let Some(h) = hash_opt {
-            let _ = state.db.update_asset_hashes(id, None, Some(&h), 1);
+            full_to_save.push((id, h));
             exact_buckets.entry(h).or_default().push(id);
         }
+    }
+    if !full_to_save.is_empty() {
+        let _ = state.db.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "UPDATE assets SET blake3_hash = ?2, scan_stage = MAX(scan_stage, 1) WHERE id = ?1",
+                )?;
+                for (id, h) in &full_to_save {
+                    stmt.execute(rusqlite::params![id, h.as_slice()])?;
+                }
+            }
+            tx.commit()
+        });
     }
 
     exact_buckets

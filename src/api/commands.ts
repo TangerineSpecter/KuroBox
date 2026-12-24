@@ -8,19 +8,31 @@ import type {
   CategoryKey,
   CleanupLogDto,
   CleanupResult,
+  CullingPageDto,
+  CullingQueryFilter,
+  CullingRunRequest,
+  CullingRunResult,
+  FolderNodeDto,
   LibraryOverview,
   MediaAssetDto,
   OcrIndexStatusDto,
   OcrModelStatusDto,
+  PersonDto,
   PhotoKitAlbumDto,
+  PortraitOverviewDto,
   PreferenceModelStatsDto,
+  RejectCleanupRequest,
+  RejectCleanupResult,
   ScanProgress,
   ScanSourceDto,
+  ScanSourceRole,
   SearchRequest,
   SearchResponseDto,
   SemanticGraphDto,
   SystemCapabilities,
-  TextModelStatusDto
+  TextModelStatusDto,
+  XmpExportRequest,
+  XmpExportResult
 } from "@/types/media";
 import {
   buildDemoOverviewGraph,
@@ -459,5 +471,140 @@ export async function invokeManageOcrModel(
   return tauriInvoke("manage_ocr_model", {
     action,
     directory: directory ?? null
+  });
+}
+
+export async function invokeSetScanSourceRole(
+  sourceId: number,
+  role: ScanSourceRole
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await tauriInvoke<void>("set_scan_source_role", { sourceId, role });
+}
+
+export async function fetchFolderNodes(
+  roleFilter?: "all" | ScanSourceRole
+): Promise<FolderNodeDto[]> {
+  if (!isTauriRuntime()) return [];
+  return tauriInvoke<FolderNodeDto[]>("list_folder_nodes", {
+    roleFilter: roleFilter ?? "all"
+  });
+}
+
+export async function invokeRunFolderCulling(
+  request: CullingRunRequest
+): Promise<CullingRunResult> {
+  if (!isTauriRuntime()) {
+    return {
+      processedCount: 0,
+      star5Count: 0,
+      star4Count: 0,
+      rejectCount: 0,
+      skippedCloudCount: 0,
+      elapsedMs: 0
+    };
+  }
+  return tauriInvoke<CullingRunResult>("run_folder_culling", { request });
+}
+
+export async function fetchCullingAssets(
+  filter: CullingQueryFilter
+): Promise<CullingPageDto> {
+  if (!isTauriRuntime()) {
+    return {
+      items: [],
+      totalCount: 0,
+      summary: {
+        totalCount: 0,
+        rawCount: 0,
+        culledCount: 0,
+        picksCount: 0,
+        rejectsCount: 0,
+        rejectBytes: 0,
+        star5Count: 0,
+        star4Count: 0,
+        star3Count: 0,
+        star2Count: 0,
+        star1Count: 0,
+        unratedCount: 0,
+        portraitCount: 0,
+        landscapeCount: 0,
+        animalCount: 0,
+        nightCount: 0,
+        otherThemeCount: 0
+      }
+    };
+  }
+  return tauriInvoke<CullingPageDto>("query_culling_assets", { filter });
+}
+
+export async function invokeUpdateAssetCulling(
+  assetIds: number[],
+  patch: { userRating?: number | null; pickFlag?: number | null; photoTheme?: string | null }
+): Promise<number> {
+  if (!isTauriRuntime()) return assetIds.length;
+  return tauriInvoke<number>("update_asset_culling", {
+    assetIds,
+    userRating: patch.userRating ?? null,
+    pickFlag: patch.pickFlag ?? null,
+    photoTheme: patch.photoTheme ?? null
+  });
+}
+
+export async function invokeExportCullingXmp(
+  request: XmpExportRequest
+): Promise<XmpExportResult> {
+  if (!isTauriRuntime()) {
+    return { exportedCount: 0, skippedCount: 0, failedCount: 0 };
+  }
+  return tauriInvoke<XmpExportResult>("export_culling_xmp", { request });
+}
+
+export async function invokeCleanupCullingRejects(
+  request: RejectCleanupRequest
+): Promise<RejectCleanupResult> {
+  if (!isTauriRuntime()) {
+    return { deletedCount: 0, pairedExtraCount: 0, freedBytes: 0, failedIds: [] };
+  }
+  return tauriInvoke<RejectCleanupResult>("cleanup_culling_rejects", { request });
+}
+
+export async function fetchPersons(): Promise<PersonDto[]> {
+  if (!isTauriRuntime()) return [];
+  return tauriInvoke<PersonDto[]>("list_persons");
+}
+
+export async function invokeRenamePerson(personId: number, name: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await tauriInvoke<void>("rename_person", { personId, name });
+}
+
+export async function invokeMergePersons(
+  sourcePersonId: number,
+  targetPersonId: number
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await tauriInvoke<void>("merge_persons", { sourcePersonId, targetPersonId });
+}
+
+export async function fetchPortraitOverview(options?: {
+  personId?: number | null;
+  onlyStar4plus?: boolean;
+  limit?: number;
+}): Promise<PortraitOverviewDto> {
+  if (!isTauriRuntime()) {
+    return {
+      totalPortraitCount: 0,
+      rawPortraitCount: 0,
+      star4plusPortraitCount: 0,
+      closedEyeCount: 0,
+      persons: [],
+      recentPortraits: []
+    };
+  }
+  return tauriInvoke<PortraitOverviewDto>("get_portrait_overview", {
+    personId: options?.personId ?? null,
+    onlyStar4plus: options?.onlyStar4plus ?? false,
+    limit: options?.limit ?? 120
   });
 }

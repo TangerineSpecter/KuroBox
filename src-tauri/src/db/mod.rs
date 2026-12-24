@@ -1,20 +1,27 @@
 pub mod repository;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+const MIGRATION_VERSION_KEY: &str = "db_migration_version";
+const CURRENT_MIGRATION_VERSION: i64 = 1;
+
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
+    read_conn: Arc<Mutex<Option<Connection>>>,
 }
 
 impl Database {
     pub fn open(db_path: &Path) -> Result<Self, String> {
-        if let Some(parent) = db_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("failed to create db directory: {e}"))?;
+        let is_memory = db_path == Path::new(":memory:");
+        if !is_memory {
+            if let Some(parent) = db_path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("failed to create db directory: {e}"))?;
+            }
         }
 
         let conn = Connection::open(db_path)
@@ -25,27 +32,76 @@ impl Database {
         conn.execute_batch(include_str!("schema.sql"))
             .map_err(|e| format!("failed to initialize SQLite schema: {e}"))?;
 
-        backfill_overall_scores(&conn)
-            .map_err(|e| format!("failed to backfill overall scores: {e}"))?;
+        let current_ver: i64 = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = ?1",
+                [MIGRATION_VERSION_KEY],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
 
-        reconcile_blurry_utility_rules(&conn)
-            .map_err(|e| format!("failed to reconcile blurry utility rules: {e}"))?;
+        if current_ver < CURRENT_MIGRATION_VERSION {
+            backfill_overall_scores(&conn)
+                .map_err(|e| format!("failed to backfill overall scores: {e}"))?;
 
-        backfill_extended_utility_rules(&conn)
-            .map_err(|e| format!("failed to backfill extended utility rules: {e}"))?;
+            reconcile_blurry_utility_rules(&conn)
+                .map_err(|e| format!("failed to reconcile blurry utility rules: {e}"))?;
 
-        backfill_ocr_fts_index(&conn)
-            .map_err(|e| format!("failed to backfill OCR FTS index: {e}"))?;
+            backfill_extended_utility_rules(&conn)
+                .map_err(|e| format!("failed to backfill extended utility rules: {e}"))?;
 
-        backfill_cleanup_log_filenames(&conn)
-            .map_err(|e| format!("failed to backfill cleanup log filenames: {e}"))?;
+            backfill_ocr_fts_index(&conn)
+                .map_err(|e| format!("failed to backfill OCR FTS index: {e}"))?;
+
+            backfill_cleanup_log_filenames(&conn)
+                .map_err(|e| format!("failed to backfill cleanup log filenames: {e}"))?;
+
+            conn.execute(
+                "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (MIGRATION_VERSION_KEY, CURRENT_MIGRATION_VERSION.to_string()),
+            )
+            .map_err(|e| format!("failed to record migration version: {e}"))?;
+        } else {
+            // 仅做轻量增量检查：将新满 90 天的普通截图归入 old_screenshot（走窄条件，不扫全表）
+            let _ = backfill_rolling_old_screenshots(&conn);
+        }
+
+        // 文件库在 WAL 模式下建立独立只读连接，避免后台批处理写入锁住前台缩略图/搜索/概览查询。
+        let reader = if is_memory {
+            None
+        } else {
+            match Connection::open_with_flags(
+                db_path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            ) {
+                Ok(rc) => {
+                    let _ = rc.execute_batch(
+                        "PRAGMA busy_timeout = 5000; PRAGMA query_only = ON; PRAGMA temp_store = MEMORY;",
+                    );
+                    Some(rc)
+                }
+                Err(_) => None,
+            }
+        };
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            read_conn: Arc::new(Mutex::new(reader)),
         })
     }
 
     pub fn detach(&self) -> Result<(), String> {
+        // 先关闭只读连接，确保 Windows/macOS 完全释放文件句柄。
+        if let Ok(mut rg) = self.read_conn.lock() {
+            if let Some(rc) = rg.take() {
+                let _ = rc.close();
+            }
+        }
         self.with_conn(|conn| {
             let old = std::mem::replace(conn, Connection::open_in_memory()?);
             if let Err((old, e)) = old.close() {
@@ -66,6 +122,19 @@ impl Database {
             .map_err(|_| "database mutex poisoned".to_string())?;
         f(&mut guard).map_err(|e| format!("sqlite error: {e}"))
     }
+
+    /// 只读查询优先走独立的 WAL 只读连接，不与后台写入争抢写连接锁；内存库或已 detach 时自动回退到主连接。
+    pub fn with_read_conn<T, F>(&self, f: F) -> Result<T, String>
+    where
+        F: FnOnce(&mut Connection) -> rusqlite::Result<T>,
+    {
+        if let Ok(mut rg) = self.read_conn.lock() {
+            if let Some(ref mut rc) = *rg {
+                return f(rc).map_err(|e| format!("sqlite error: {e}"));
+            }
+        }
+        self.with_conn(f)
+    }
 }
 
 /// 兼容旧版本已落盘数据库，按需补齐新增列（在创建新索引之前执行）。
@@ -76,10 +145,27 @@ fn ensure_migrations(conn: &Connection) -> rusqlite::Result<()> {
         conn.execute("ALTER TABLE ink_analysis ADD COLUMN tone_version INTEGER NOT NULL DEFAULT 1", [])?;
     }
 
+    if table_exists(conn, "scan_sources")? {
+        let cols = table_columns(conn, "scan_sources")?;
+        if !cols.contains("source_role") {
+            conn.execute(
+                "ALTER TABLE scan_sources ADD COLUMN source_role TEXT NOT NULL DEFAULT 'daily'",
+                [],
+            )?;
+        }
+    }
+
     if table_exists(conn, "assets")? {
         let cols = table_columns(conn, "assets")?;
         if !cols.contains("source_root") {
             conn.execute("ALTER TABLE assets ADD COLUMN source_root TEXT DEFAULT ''", [])?;
+        }
+        if !cols.contains("rel_dir") {
+            conn.execute(
+                "ALTER TABLE assets ADD COLUMN rel_dir TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+            backfill_rel_dirs(conn)?;
         }
         if !cols.contains("keep_count") {
             conn.execute(
@@ -179,6 +265,57 @@ fn table_columns(conn: &Connection, table: &str) -> rusqlite::Result<HashSet<Str
         .query_map([], |r| r.get::<_, String>(1))?
         .collect::<rusqlite::Result<HashSet<String>>>()?;
     Ok(cols)
+}
+
+/// 根据 source_root 与 external_id 计算相对于根目录的标准化子目录路径（统一 `/` 分隔）。
+pub fn compute_rel_dir(source_root: &str, external_id: &str) -> String {
+    if source_root.is_empty() || external_id.is_empty() {
+        return String::new();
+    }
+    let root = Path::new(source_root);
+    let file = Path::new(external_id);
+    let Some(parent) = file.parent() else {
+        return String::new();
+    };
+    let Ok(rel) = parent.strip_prefix(root) else {
+        return String::new();
+    };
+    rel.components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn backfill_rel_dirs(conn: &Connection) -> rusqlite::Result<()> {
+    let rows: Vec<(i64, String, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, COALESCE(source_root, ''), external_id
+             FROM assets
+             WHERE source_type = 'local' AND COALESCE(rel_dir, '') = ''",
+        )?;
+        let mapped = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        mapped
+    };
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    {
+        let mut upd = tx.prepare_cached("UPDATE assets SET rel_dir = ?2 WHERE id = ?1")?;
+        for (id, root, ext_id) in rows {
+            let rel = compute_rel_dir(&root, &ext_id);
+            if !rel.is_empty() {
+                upd.execute(rusqlite::params![id, rel])?;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 /// 幂等修正历史库中被旧规则误归入 `blurry` 的截图、非相机格式动图/网图与含 OCR 文字图片。
@@ -336,6 +473,62 @@ fn backfill_extended_utility_rules(conn: &Connection) -> rusqlite::Result<()> {
     }
     tx.commit()?;
 
+    Ok(())
+}
+
+/// 轻量增量检查：仅为新超过 90 天的非收藏普通截图补齐 `old_screenshot`（窄条件，不扫描全表）。
+fn backfill_rolling_old_screenshots(conn: &Connection) -> rusqlite::Result<()> {
+    use crate::db::repository::{SUBTYPE_FAVORITE, SUBTYPE_SCREENSHOT};
+    use crate::engine::utility::OLD_SCREENSHOT_MIN_DAYS;
+    use chrono::Utc;
+    use rusqlite::params;
+
+    let now = Utc::now().timestamp();
+    let cutoff = now - OLD_SCREENSHOT_MIN_DAYS * 86400;
+    let candidates: Vec<(i64, i64)> = {
+        let mut stmt = conn.prepare(
+            "SELECT a.id, COALESCE(a.taken_at, a.mtime)
+             FROM assets a
+             LEFT JOIN asset_analysis an ON an.asset_id = a.id
+             WHERE a.deleted_at IS NULL
+               AND a.media_type = 'image'
+               AND (COALESCE(a.media_subtypes, 0) & ?1) != 0
+               AND (COALESCE(a.media_subtypes, 0) & ?2) = 0
+               AND COALESCE(a.taken_at, a.mtime) > 0
+               AND COALESCE(a.taken_at, a.mtime) <= ?3
+               AND an.utility_category IS NULL",
+        )?;
+        let rows = stmt
+            .query_map(
+                params![SUBTYPE_SCREENSHOT as i64, SUBTYPE_FAVORITE as i64, cutoff],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+
+    if candidates.is_empty() {
+        return Ok(());
+    }
+
+    let tx = conn.unchecked_transaction()?;
+    {
+        let mut upsert = tx.prepare(
+            "INSERT INTO asset_analysis (asset_id, is_utility, utility_category, utility_reason)
+             VALUES (?1, 1, 'old_screenshot', ?2)
+             ON CONFLICT(asset_id) DO UPDATE SET
+               is_utility = 1,
+               utility_category = 'old_screenshot',
+               utility_reason = excluded.utility_reason
+             WHERE asset_analysis.utility_category IS NULL",
+        )?;
+        for (asset_id, taken_at) in candidates {
+            let age_days = ((now - taken_at) / 86400).max(OLD_SCREENSHOT_MIN_DAYS);
+            let reason = format!("超过 {OLD_SCREENSHOT_MIN_DAYS} 天的历史截图（已存放 {age_days} 天）");
+            upsert.execute(params![asset_id, reason])?;
+        }
+    }
+    tx.commit()?;
     Ok(())
 }
 

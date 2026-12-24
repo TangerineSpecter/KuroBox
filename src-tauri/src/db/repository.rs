@@ -249,6 +249,7 @@ pub struct ScanSourceDto {
     pub source_type: String,
     pub path_or_id: String,
     pub display_name: String,
+    pub source_role: String,
     pub last_scanned_at: Option<i64>,
     pub asset_count: i64,
 }
@@ -376,7 +377,8 @@ impl Database {
     pub fn list_scan_sources(&self) -> Result<Vec<ScanSourceDto>, String> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT s.id, s.source_type, s.path_or_id, s.display_name, s.last_scanned_at,
+                "SELECT s.id, s.source_type, s.path_or_id, s.display_name, COALESCE(s.source_role, 'daily'),
+                        s.last_scanned_at,
                         (SELECT COUNT(*) FROM assets a WHERE a.source_root = s.path_or_id AND a.deleted_at IS NULL) AS active_cnt,
                         s.asset_count
                  FROM scan_sources s
@@ -384,19 +386,31 @@ impl Database {
             )?;
             let rows = stmt
                 .query_map([], |row| {
-                    let active_cnt: i64 = row.get(5)?;
-                    let stored_cnt: i64 = row.get(6)?;
+                    let active_cnt: i64 = row.get(6)?;
+                    let stored_cnt: i64 = row.get(7)?;
                     Ok(ScanSourceDto {
                         id: row.get(0)?,
                         source_type: row.get(1)?,
                         path_or_id: row.get(2)?,
                         display_name: row.get(3)?,
-                        last_scanned_at: row.get(4)?,
+                        source_role: row.get(4)?,
+                        last_scanned_at: row.get(5)?,
                         asset_count: if active_cnt > 0 { active_cnt } else { stored_cnt },
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(rows)
+        })
+    }
+
+    pub fn set_scan_source_role(&self, source_id: i64, role: &str) -> Result<(), String> {
+        let normalized = if role == "studio" { "studio" } else { "daily" };
+        self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE scan_sources SET source_role = ?1 WHERE id = ?2",
+                params![normalized, source_id],
+            )?;
+            Ok(())
         })
     }
 
@@ -437,6 +451,9 @@ impl Database {
                 "DELETE FROM app_settings WHERE key='siglip_snapshot';
                  DELETE FROM assets_ocr_fts;
                  DELETE FROM ink_outputs;
+                 DELETE FROM asset_culling;
+                 DELETE FROM asset_faces;
+                 DELETE FROM persons;
                  DELETE FROM asset_groups;
                  DELETE FROM asset_analysis;
                  DELETE FROM assets;
@@ -486,7 +503,7 @@ impl Database {
         })
     }
 
-    /// Stage 0 批量增量入库：相同 (external_id, file_size, mtime) 跳过，同时确保 source_root 补齐。
+    /// Stage 0 批量增量入库：相同 (external_id, file_size, mtime) 跳过，同时确保 source_root 与 rel_dir 补齐。
     pub fn upsert_assets_batch(&self, items: &[MediaDescriptor]) -> Result<(usize, usize), String> {
         self.with_conn(|conn| {
             let tx = conn.transaction()?;
@@ -495,7 +512,7 @@ impl Database {
 
             {
                 let mut select_stmt = tx.prepare_cached(
-                    "SELECT file_size, mtime, deleted_at, source_root, width, height, taken_at, media_subtypes, is_cloud_only
+                    "SELECT file_size, mtime, deleted_at, source_root, width, height, taken_at, media_subtypes, is_cloud_only, COALESCE(rel_dir, '')
                      FROM assets WHERE external_id = ?1",
                 )?;
                 let mut fix_root_stmt = tx.prepare_cached(
@@ -505,17 +522,19 @@ impl Database {
                          height = CASE WHEN height = 0 THEN ?4 ELSE height END,
                          duration = CASE WHEN duration = 0 THEN ?5 ELSE duration END,
                          taken_at = CASE WHEN ?6 > 0 THEN ?6 ELSE taken_at END,
-                         media_subtypes = ?7, is_cloud_only = ?8
+                         media_subtypes = ?7, is_cloud_only = ?8,
+                         rel_dir = ?9
                      WHERE external_id = ?1",
                 )?;
                 let mut insert_stmt = tx.prepare_cached(
                     "INSERT INTO assets (
-                        source_type, source_root, external_id, filename, format_ext, media_type,
+                        source_type, source_root, rel_dir, external_id, filename, format_ext, media_type,
                         is_cloud_only, file_size, duration, mtime, taken_at,
                         width, height, media_subtypes, content_id, scan_stage
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0)
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 0)
                     ON CONFLICT(external_id) DO UPDATE SET
                         source_root = excluded.source_root,
+                        rel_dir = excluded.rel_dir,
                         filename = excluded.filename,
                         format_ext = excluded.format_ext,
                         is_cloud_only = excluded.is_cloud_only,
@@ -532,8 +551,13 @@ impl Database {
                         deleted_at = NULL",
                 )?;
 
-                type Existing = (i64, i64, Option<i64>, String, i32, i32, Option<i64>, u32, bool);
+                type Existing = (i64, i64, Option<i64>, String, i32, i32, Option<i64>, u32, bool, String);
                 for item in items {
+                    let rel_dir = if item.source_type == "local" {
+                        crate::db::compute_rel_dir(&item.source_root, &item.external_id)
+                    } else {
+                        String::new()
+                    };
                     let existing: Option<Existing> =
                         select_stmt
                             .query_row(params![item.external_id], |r| {
@@ -547,11 +571,12 @@ impl Database {
                                     r.get(6)?,
                                     r.get(7)?,
                                     r.get(8)?,
+                                    r.get(9)?,
                                 ))
                             })
                             .optional()?;
 
-                    if let Some((old_size, old_mtime, deleted_at, old_root, old_w, old_h, old_taken, old_types, old_cloud)) =
+                    if let Some((old_size, old_mtime, deleted_at, old_root, old_w, old_h, old_taken, old_types, old_cloud, old_rel_dir)) =
                         existing
                     {
                         if old_size == item.file_size
@@ -559,6 +584,7 @@ impl Database {
                             && deleted_at.is_none()
                         {
                             if old_root != item.source_root
+                                || old_rel_dir != rel_dir
                                 || old_cloud != item.is_cloud_only
                                 || old_types != item.media_subtypes
                                 || (old_w == 0 && item.width > 0)
@@ -574,6 +600,7 @@ impl Database {
                                     item.taken_at,
                                     item.media_subtypes as i64,
                                     item.is_cloud_only,
+                                    rel_dir,
                                 ])?;
                             }
                             skipped += 1;
@@ -584,6 +611,7 @@ impl Database {
                     insert_stmt.execute(params![
                         item.source_type,
                         item.source_root,
+                        rel_dir,
                         item.external_id,
                         item.filename,
                         item.format_ext,
@@ -981,7 +1009,7 @@ impl Database {
         &self,
         asset_id: i64,
     ) -> Result<Option<(String, String, String, bool, u32)>, String> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             conn.query_row(
                 "SELECT source_type, external_id, media_type, is_cloud_only, MAX(width, height)
                  FROM assets WHERE id = ?1 AND deleted_at IS NULL",
@@ -1131,10 +1159,11 @@ impl Database {
         let week_ago = now_ts - 7 * 86400;
         let month_ago = now_ts - 30 * 86400;
         let year_ago = now_ts - 365 * 86400;
-        let today_md = format!("{:02}-{:02}", now.month(), now.day());
+        let today_month = now.month();
+        let today_day = now.day();
         let current_year = now.year();
 
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT a.id, a.media_type, a.is_cloud_only, a.file_size,
                         COALESCE(a.taken_at, a.mtime), a.media_subtypes, a.format_ext, a.reviewed,
@@ -1187,11 +1216,9 @@ impl Database {
             let mut max_ts: Option<i64> = None;
             let mut year_counts: BTreeMap<i32, i64> = BTreeMap::new();
             let mut year_bytes: BTreeMap<i32, i64> = BTreeMap::new();
-            let mut month_counts: BTreeMap<String, i64> = BTreeMap::new();
-            let mut day_counts: BTreeMap<String, i64> = BTreeMap::new();
             let mut year_month_counts: BTreeMap<(i32, u32), i64> = BTreeMap::new();
             let mut year_month_bytes: BTreeMap<(i32, u32), i64> = BTreeMap::new();
-            let mut year_day_counts: BTreeMap<i32, BTreeMap<String, i64>> = BTreeMap::new();
+            let mut year_day_counts: BTreeMap<i32, BTreeMap<(u32, u32), i64>> = BTreeMap::new();
             let mut hourly_bins = [0i64; 24];
             let mut weekday_bins = [0i64; 7];
             let mut score_bins = [0i64; 10];
@@ -1367,20 +1394,18 @@ impl Database {
                         let d = dt.day();
                         *year_counts.entry(y).or_insert(0) += 1;
                         *year_bytes.entry(y).or_insert(0) += file_size;
-                        *month_counts.entry(format!("{y}.{m:02}")).or_insert(0) += 1;
-                        *day_counts.entry(format!("{y}.{m:02}.{d:02}")).or_insert(0) += 1;
                         *year_month_counts.entry((y, m)).or_insert(0) += 1;
                         *year_month_bytes.entry((y, m)).or_insert(0) += file_size;
                         *year_day_counts
                             .entry(y)
                             .or_default()
-                            .entry(format!("{y}-{m:02}-{d:02}"))
+                            .entry((m, d))
                             .or_insert(0) += 1;
                         let hour_idx = (dt.hour() as usize).min(23);
                         hourly_bins[hour_idx] += 1;
                         let wd_idx = (dt.weekday().num_days_from_monday() as usize).min(6);
                         weekday_bins[wd_idx] += 1;
-                        if y < current_year && format!("{m:02}-{d:02}") == today_md {
+                        if y < current_year && m == today_month && d == today_day {
                             on_this_day_count += 1;
                         }
                     }
@@ -1553,19 +1578,20 @@ impl Database {
                 .map(|(y, c)| (*y, *c))
                 .unwrap_or((0, 0));
 
-            let (peak_month, peak_month_count) = month_counts
+            let (peak_month, peak_month_count) = year_month_counts
                 .iter()
                 .max_by_key(|(_, c)| *c)
-                .map(|(m, c)| (m.clone(), *c))
+                .map(|(&(y, m), &c)| (format!("{y}.{m:02}"), c))
                 .unwrap_or_else(|| ("—".into(), 0));
 
-            let (peak_day, peak_day_count) = day_counts
+            let (peak_day, peak_day_count) = year_day_counts
                 .iter()
+                .flat_map(|(&y, days)| days.iter().map(move |(&(m, d), &c)| ((y, m, d), c)))
                 .max_by_key(|(_, c)| *c)
-                .map(|(d, c)| (d.clone(), *c))
+                .map(|((y, m, d), c)| (format!("{y}.{m:02}.{d:02}"), c))
                 .unwrap_or_else(|| ("—".into(), 0));
 
-            let active_months = month_counts.len() as i64;
+            let active_months = year_month_counts.len() as i64;
             let avg_per_month = if active_months > 0 {
                 (total_count as f64 / active_months as f64).round() as i64
             } else {
@@ -1597,9 +1623,9 @@ impl Database {
                         .get(year)
                         .map(|map| {
                             map.iter()
-                                .map(|(date, count)| DayCountItem {
-                                    date: date.clone(),
-                                    count: *count,
+                                .map(|(&(m, d), &count)| DayCountItem {
+                                    date: format!("{year}-{m:02}-{d:02}"),
+                                    count,
                                 })
                                 .collect()
                         })
@@ -1994,7 +2020,7 @@ impl Database {
              LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
         );
 
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let total_count: i64 =
                 conn.query_row(&count_sql, params_from_iter(bind_values.iter()), |r| r.get(0))?;
 
@@ -2077,7 +2103,7 @@ impl Database {
         limit: usize,
         offset: usize,
     ) -> Result<Vec<AssetGroupDto>, String> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             // 分页前排除已不足两项的组，保证偏移量与实际返回组数一致。
             let mut groups = conn.prepare(
                 "SELECT g.group_id, g.group_type
@@ -2094,46 +2120,67 @@ impl Database {
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
 
-            let mut result = Vec::with_capacity(group_ids.len());
-            let mut member_stmt = conn.prepare(
-                "SELECT a.id, a.source_type, COALESCE(a.source_root, ''), a.external_id, a.filename, a.format_ext,
-                        a.media_type, a.is_cloud_only, a.file_size, a.duration,
-                        COALESCE(a.taken_at, a.mtime), a.width, a.height,
-                        a.media_subtypes, a.scan_stage, a.reviewed,
-                        an.aesthetic_score, an.blur_score, COALESCE(an.is_utility, 0),
-                        an.utility_category, an.utility_reason, an.ocr_summary,
-                        an.overall_score,
-                        g.best_score, g.is_recommended, g.reason_tags,
-                        (SELECT json_group_array(tag) FROM asset_tags WHERE asset_id=a.id) AS content_tags
-                 FROM asset_groups g
-                 JOIN assets a ON a.id = g.asset_id
-                 LEFT JOIN asset_analysis an ON an.asset_id = a.id
-                 WHERE g.group_id = ?1 AND a.deleted_at IS NULL
-                 ORDER BY g.is_recommended DESC, g.best_score DESC, a.file_size DESC",
-            )?;
+            if group_ids.is_empty() {
+                return Ok(Vec::new());
+            }
 
-            for (group_id, group_type) in group_ids {
-                let members = member_stmt
-                    .query_map(params![group_id], |row| {
-                        let asset = map_asset_row(row)?;
-                        let best_score: f32 = row.get(23)?;
-                        let is_recommended = row.get::<_, i32>(24)? != 0;
-                        let tags_raw: String = row.get(25)?;
-                        let reason_tags: Vec<String> =
-                            serde_json::from_str(&tags_raw).unwrap_or_default();
-                        Ok(GroupMemberDto {
+            // 单次批量拉取本页所有分组的成员，消除 N+1 SQL 查询。
+            let mut members_by_group: std::collections::HashMap<i64, Vec<GroupMemberDto>> =
+                std::collections::HashMap::with_capacity(group_ids.len());
+            for chunk in group_ids.chunks(400) {
+                let placeholders: Vec<String> = (1..=chunk.len()).map(|i| format!("?{i}")).collect();
+                let sql = format!(
+                    "SELECT a.id, a.source_type, COALESCE(a.source_root, ''), a.external_id, a.filename, a.format_ext,
+                            a.media_type, a.is_cloud_only, a.file_size, a.duration,
+                            COALESCE(a.taken_at, a.mtime), a.width, a.height,
+                            a.media_subtypes, a.scan_stage, a.reviewed,
+                            an.aesthetic_score, an.blur_score, COALESCE(an.is_utility, 0),
+                            an.utility_category, an.utility_reason, an.ocr_summary,
+                            an.overall_score,
+                            g.best_score, g.is_recommended, g.reason_tags,
+                            (SELECT json_group_array(tag) FROM asset_tags WHERE asset_id=a.id) AS content_tags,
+                            g.group_id
+                     FROM asset_groups g
+                     JOIN assets a ON a.id = g.asset_id
+                     LEFT JOIN asset_analysis an ON an.asset_id = a.id
+                     WHERE g.group_id IN ({}) AND a.deleted_at IS NULL
+                     ORDER BY g.group_id ASC, g.is_recommended DESC, g.best_score DESC, a.file_size DESC",
+                    placeholders.join(", ")
+                );
+                let params_vec: Vec<Value> = chunk.iter().map(|(gid, _)| Value::Integer(*gid)).collect();
+                let mut member_stmt = conn.prepare(&sql)?;
+                let rows = member_stmt.query_map(params_from_iter(params_vec.iter()), |row| {
+                    let asset = map_asset_row(row)?;
+                    let best_score: f32 = row.get(23)?;
+                    let is_recommended = row.get::<_, i32>(24)? != 0;
+                    let tags_raw: String = row.get(25)?;
+                    let reason_tags: Vec<String> =
+                        serde_json::from_str(&tags_raw).unwrap_or_default();
+                    let gid: i64 = row.get(27)?;
+                    Ok((
+                        gid,
+                        GroupMemberDto {
                             asset,
                             best_score,
                             is_recommended,
                             reason_tags,
-                        })
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?;
+                        },
+                    ))
+                })?;
+                for row in rows {
+                    let (gid, member) = row?;
+                    members_by_group.entry(gid).or_default().push(member);
+                }
+            }
 
+            let mut result = Vec::with_capacity(group_ids.len());
+            for (group_id, group_type) in group_ids {
+                let Some(members) = members_by_group.remove(&group_id) else {
+                    continue;
+                };
                 if members.len() < 2 {
                     continue;
                 }
-
                 let reclaimable_bytes: i64 = members
                     .iter()
                     .filter(|m| !m.is_recommended)
@@ -2213,9 +2260,46 @@ impl Database {
         })
     }
 
+    /// 批量写入单批图片的 OCR 文本（合并为单事务提交，降低 WAL 写锁竞争）。
+    pub fn upsert_asset_ocr_text_batch(
+        &self,
+        items: &[(i64, Option<String>)],
+    ) -> Result<(), String> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "INSERT INTO asset_analysis (asset_id, ocr_summary, ocr_text, ocr_status)
+                     SELECT id, ?2, ?3, ?4 FROM assets WHERE id = ?1 AND deleted_at IS NULL
+                     ON CONFLICT(asset_id) DO UPDATE SET
+                       ocr_summary = COALESCE(excluded.ocr_summary, asset_analysis.ocr_summary),
+                       ocr_text = excluded.ocr_text,
+                       ocr_status = excluded.ocr_status",
+                )?;
+                for (asset_id, raw) in items {
+                    let ocr_full: Option<String> = raw
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.chars().take(4000).collect());
+                    let ocr_short: Option<String> = ocr_full
+                        .as_deref()
+                        .map(|s| s.chars().take(240).collect());
+                    let status: i32 = if ocr_full.is_some() { 1 } else { 2 };
+                    stmt.execute(params![asset_id, ocr_short, ocr_full, status])?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
     /// 读取指定资产已缓存的完整 OCR 文本与状态。
     pub fn get_asset_ocr_cached(&self, asset_id: i64) -> Result<(Option<String>, i32), String> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let row = conn
                 .query_row(
                     "SELECT COALESCE(ocr_text, ocr_summary), COALESCE(ocr_status, 0)
@@ -2291,7 +2375,7 @@ impl Database {
             return Ok(Vec::new());
         }
         let mut results: Vec<MediaAssetDto> = Vec::with_capacity(ids.len());
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             for chunk in ids.chunks(400) {
                 let mut placeholders = Vec::with_capacity(chunk.len());
                 let mut params_vec: Vec<Value> = Vec::with_capacity(chunk.len());

@@ -271,8 +271,9 @@ pub fn prepare(state: &AppState, app: Option<&AppHandle>, download: bool) -> Res
         }
         let temp = crate::commands::storage::work(&state.model_dir)?;
         let part = temp.path().join("download.zip");
+        let url = archive_url();
         let download_res = crate::platform::net::download_file(
-            ARCHIVE_URL,
+            &url,
             &part,
             ARCHIVE_SIZE,
             |downloaded| {
