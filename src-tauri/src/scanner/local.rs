@@ -305,7 +305,9 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_secs() as i64;
-        let ext_id = img_path.to_string_lossy().into_owned();
+        let ext_id = platform::normalize_local_path(&img_path)
+            .to_string_lossy()
+            .into_owned();
 
         let mut known = HashMap::new();
         known.insert(
