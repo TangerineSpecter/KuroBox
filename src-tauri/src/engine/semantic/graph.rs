@@ -1,6 +1,6 @@
 use super::{index, MODEL, PROMPTS};
 use crate::{
-    db::repository::{AssetQueryFilter, MediaAssetDto},
+    db::repository::MediaAssetDto,
     state::AppState,
 };
 use serde::Serialize;
@@ -79,11 +79,11 @@ fn prompt_vector(key: &str) -> Option<&'static [f32]> {
 }
 
 fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
+    crate::engine::preference::dot_simd(a, b)
 }
 
 fn count_library_vectors(state: &AppState) -> Result<(usize, usize), String> {
-    state.db.with_conn(|c| {
+    state.db.with_read_conn(|c| {
         c.query_row(
             "SELECT COUNT(v.asset_id), COUNT(*)
              FROM assets a
@@ -99,18 +99,8 @@ fn load_assets_map(state: &AppState, ids: &[i64]) -> Result<HashMap<i64, MediaAs
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let mut map = HashMap::with_capacity(ids.len());
-    for chunk in ids.chunks(500) {
-        let page = state.db.query_assets_page(&AssetQueryFilter {
-            semantic_ids: Some(chunk.to_vec()),
-            limit: Some(chunk.len()),
-            ..Default::default()
-        })?;
-        for item in page.items {
-            map.insert(item.id, item);
-        }
-    }
-    Ok(map)
+    let items = state.db.query_assets_by_ids(ids)?;
+    Ok(items.into_iter().map(|a| (a.id, a)).collect())
 }
 
 fn load_embeddings_map(state: &AppState, ids: &[i64]) -> Result<HashMap<i64, Vec<f32>>, String> {
@@ -119,7 +109,7 @@ fn load_embeddings_map(state: &AppState, ids: &[i64]) -> Result<HashMap<i64, Vec
     }
     let mut map = HashMap::with_capacity(ids.len());
     let json_ids = serde_json::to_string(ids).map_err(|e| e.to_string())?;
-    state.db.with_conn(|c| {
+    state.db.with_read_conn(|c| {
         let mut stmt = c.prepare(
             "SELECT asset_id, embedding
              FROM semantic_vectors
@@ -145,30 +135,31 @@ fn add_photo_similarity_edges(
     edge_set: &mut HashSet<(String, String, String)>,
     edges: &mut Vec<GraphEdgeDto>,
 ) {
-    for (i, &id_a) in photo_ids.iter().enumerate() {
+    let n = photo_ids.len();
+    let mut per_node: Vec<Vec<(i64, f32)>> = vec![Vec::new(); n];
+    // 仅计算上三角 (j > i) 并用 SIMD 点积，计算量减半
+    for i in 0..n {
+        let id_a = photo_ids[i];
         let Some(vec_a) = embeddings.get(&id_a) else {
             continue;
         };
-        let mut peers: Vec<(i64, f32)> = Vec::new();
-        for (j, &id_b) in photo_ids.iter().enumerate() {
-            if i == j {
-                continue;
-            }
+        for j in (i + 1)..n {
+            let id_b = photo_ids[j];
             let Some(vec_b) = embeddings.get(&id_b) else {
                 continue;
             };
             let sim = dot_f32(vec_a, vec_b).clamp(0.0, 1.0);
             if sim >= min_sim {
-                peers.push((id_b, sim));
+                per_node[i].push((id_b, sim));
+                per_node[j].push((id_a, sim));
             }
         }
+    }
+    for (i, mut peers) in per_node.into_iter().enumerate() {
+        let id_a = photo_ids[i];
         peers.sort_by(|a, b| b.1.total_cmp(&a.1));
         for (id_b, sim) in peers.into_iter().take(top_per_node) {
-            let (lo, hi) = if id_a < id_b {
-                (id_a, id_b)
-            } else {
-                (id_b, id_a)
-            };
+            let (lo, hi) = if id_a < id_b { (id_a, id_b) } else { (id_b, id_a) };
             let src = format!("photo:{lo}");
             let dst = format!("photo:{hi}");
             if edge_set.insert((src.clone(), dst.clone(), "photo_photo".into())) {
@@ -222,7 +213,7 @@ pub fn build_overview_graph(
     let mut buckets: HashMap<String, ConceptBucket> = HashMap::new();
     let mut co_counts: HashMap<(String, String), usize> = HashMap::new();
 
-    state.db.with_conn(|c| {
+    state.db.with_read_conn(|c| {
         let mut stmt = c.prepare(
             "SELECT a.id, a.file_size, COALESCE(an.overall_score, 0.0), v.tags
              FROM semantic_vectors v
@@ -242,6 +233,7 @@ pub fn build_overview_graph(
             ))
         })?;
 
+        let keep_cap = sample_limit.max(6);
         for row in rows {
             let (id, file_size, overall_score, tags_json) = row?;
             let parsed: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
@@ -264,7 +256,21 @@ pub fn build_overview_graph(
                 let entry = buckets.entry(tag.clone()).or_default();
                 entry.count += 1;
                 entry.total_bytes += file_size;
-                entry.candidates.push((priority, id));
+                // 在线维护 Top-keep_cap，避免存储与全排序数万条候选
+                if entry.candidates.len() < keep_cap
+                    || entry
+                        .candidates
+                        .last()
+                        .is_some_and(|&(lp, lid)| (priority, id) > (lp, lid))
+                {
+                    let pos = entry
+                        .candidates
+                        .partition_point(|&(p, cid)| (p, cid) > (priority, id));
+                    entry.candidates.insert(pos, (priority, id));
+                    if entry.candidates.len() > keep_cap {
+                        entry.candidates.pop();
+                    }
+                }
             }
             for i in 0..valid_tags.len() {
                 for j in (i + 1)..valid_tags.len() {
@@ -528,74 +534,72 @@ pub fn build_topic_graph(
     let sim_threshold = min_similarity.unwrap_or(0.76).clamp(0.55, 0.96);
     let unreviewed_only = only_unreviewed.unwrap_or(false);
 
+    let mut candidate_ids: Vec<i64> = Vec::new();
+    let mut related_counts: HashMap<String, (usize, i64)> = HashMap::new();
     let (total_topic_count, total_topic_bytes, active_concepts): (usize, i64, usize) =
-        state.db.with_conn(|c| {
+        state.db.with_read_conn(|c| {
+            // 优先走 asset_tags(tag, asset_id) 索引一次性统计与采样，避免 3 次 json_each 全表扫描
             let (cnt, bytes): (i64, i64) = c.query_row(
                 "SELECT COUNT(*), COALESCE(SUM(a.file_size), 0)
-                 FROM semantic_vectors v
-                 JOIN assets a ON a.id = v.asset_id
-                 WHERE v.model = ?1
+                 FROM asset_tags t
+                 JOIN semantic_vectors v ON v.asset_id = t.asset_id AND v.model = ?1
+                 JOIN assets a ON a.id = t.asset_id
+                 WHERE t.tag = ?3
                    AND a.deleted_at IS NULL
                    AND a.media_type = 'image'
-                   AND (?2 = 0 OR a.reviewed = 0)
-                   AND EXISTS (SELECT 1 FROM json_each(v.tags) WHERE value = ?3)",
+                   AND (?2 = 0 OR a.reviewed = 0)",
                 (MODEL, if unreviewed_only { 1 } else { 0 }, tag),
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
             let concepts: usize = c
                 .query_row(
-                    "SELECT COUNT(DISTINCT je.value)
-                     FROM semantic_vectors v
-                     JOIN assets a ON a.id = v.asset_id
-                     JOIN json_each(v.tags) je
-                     WHERE v.model = ?1 AND a.deleted_at IS NULL AND a.media_type = 'image'",
+                    "SELECT COUNT(DISTINCT t.tag)
+                     FROM asset_tags t
+                     JOIN semantic_vectors v ON v.asset_id = t.asset_id AND v.model = ?1
+                     JOIN assets a ON a.id = t.asset_id
+                     WHERE a.deleted_at IS NULL AND a.media_type = 'image'
+                       AND t.tag NOT IN ('phone', 'camera', 'raw')",
                     [MODEL],
                     |r| r.get(0),
                 )
                 .unwrap_or(0);
-            Ok((cnt.max(0) as usize, bytes, concepts))
-        })?;
-
-    let mut candidate_ids: Vec<i64> = Vec::new();
-    let mut related_counts: HashMap<String, (usize, i64)> = HashMap::new();
-    state.db.with_conn(|c| {
-        let mut stmt = c.prepare(
-            "SELECT a.id, a.file_size, v.tags
-             FROM semantic_vectors v
-             JOIN assets a ON a.id = v.asset_id
-             LEFT JOIN asset_analysis an ON an.asset_id = a.id
-             WHERE v.model = ?1
-               AND a.deleted_at IS NULL
-               AND a.media_type = 'image'
-               AND (?2 = 0 OR a.reviewed = 0)
-               AND EXISTS (SELECT 1 FROM json_each(v.tags) WHERE value = ?3)
-             ORDER BY COALESCE(an.overall_score, 0.0) DESC, COALESCE(a.taken_at, a.mtime) DESC, a.id DESC
-             LIMIT ?4",
-        )?;
-        let rows = stmt.query_map(
-            (MODEL, if unreviewed_only { 1 } else { 0 }, tag, cap as i64),
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            },
-        )?;
-        for row in rows {
-            let (id, file_size, tags_json) = row?;
-            candidate_ids.push(id);
-            let parsed: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
-            for other in parsed {
-                if other != tag && TAG_META.contains_key(&other) {
-                    let entry = related_counts.entry(other).or_insert((0, 0));
-                    entry.0 += 1;
-                    entry.1 += file_size;
+            let mut stmt = c.prepare(
+                "SELECT a.id, a.file_size, v.tags
+                 FROM asset_tags t
+                 JOIN semantic_vectors v ON v.asset_id = t.asset_id AND v.model = ?1
+                 JOIN assets a ON a.id = t.asset_id
+                 LEFT JOIN asset_analysis an ON an.asset_id = a.id
+                 WHERE t.tag = ?3
+                   AND a.deleted_at IS NULL
+                   AND a.media_type = 'image'
+                   AND (?2 = 0 OR a.reviewed = 0)
+                 ORDER BY COALESCE(an.overall_score, 0.0) DESC, COALESCE(a.taken_at, a.mtime) DESC, a.id DESC
+                 LIMIT ?4",
+            )?;
+            let rows = stmt.query_map(
+                (MODEL, if unreviewed_only { 1 } else { 0 }, tag, cap as i64),
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )?;
+            for row in rows {
+                let (id, file_size, tags_json) = row?;
+                candidate_ids.push(id);
+                let parsed: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+                for other in parsed {
+                    if other != tag && TAG_META.contains_key(&other) {
+                        let entry = related_counts.entry(other).or_insert((0, 0));
+                        entry.0 += 1;
+                        entry.1 += file_size;
+                    }
                 }
             }
-        }
-        Ok(())
-    })?;
+            Ok((cnt.max(0) as usize, bytes, concepts))
+        })?;
 
     let assets_map = load_assets_map(state, &candidate_ids)?;
     let embeddings = load_embeddings_map(state, &candidate_ids)?;

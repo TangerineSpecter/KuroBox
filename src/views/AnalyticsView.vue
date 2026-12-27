@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import InsightStatsCard from "@/components/common/InsightStatsCard.vue";
 import { useCleanupStore } from "@/stores/cleanup";
 import { useLibraryStore } from "@/stores/library";
 import { useLightboxStore } from "@/stores/lightbox";
+import { computePeakMonthForYear } from "@/utils/stateInvariants";
 import {
   contentTagLabels,
   type CategoryKey,
@@ -109,11 +111,17 @@ const maxScoreBucketCount = computed(() =>
 const activeYearPeakMonth = computed(() => {
   const year = activeYearEntry.value?.year ?? 0;
   let best = { month: 0, count: 0, sizeBytes: 0 };
-  for (const m of activeMonths.value) {
-    const val = activityMode.value === "size" ? (m.sizeBytes ?? 0) : m.count;
-    const bestVal = activityMode.value === "size" ? best.sizeBytes : best.count;
-    if (val > bestVal) {
-      best = { month: m.month, count: m.count, sizeBytes: m.sizeBytes ?? 0 };
+  if (activityMode.value === "size") {
+    for (const m of activeMonths.value) {
+      if ((m.sizeBytes ?? 0) > best.sizeBytes) {
+        best = { month: m.month, count: m.count, sizeBytes: m.sizeBytes ?? 0 };
+      }
+    }
+  } else {
+    const peak = computePeakMonthForYear(activeMonths.value);
+    if (peak) {
+      const match = activeMonths.value.find((m) => m.month === peak.month);
+      best = { month: peak.month, count: peak.count, sizeBytes: match?.sizeBytes ?? 0 };
     }
   }
   const label =
@@ -122,6 +130,18 @@ const activeYearPeakMonth = computed(() => {
       : "—";
   return { label, count: best.count, sizeBytes: best.sizeBytes };
 });
+
+const reclaimRows = computed(() => [
+  { label: "系统截图", bytes: library.overview.screenshotsBytes, color: "var(--accent-gold-bar)" },
+  { label: "屏幕录制", bytes: library.overview.recordingsBytes, color: "var(--accent-blue)" },
+  { label: "完全重复与废片", bytes: library.overview.duplicatesBytes + library.overview.utilityBytes, color: "var(--accent-red)" }
+]);
+
+const activityModeOptions: ReadonlyArray<{ value: "count" | "size" | "heatmap"; label: string }> = [
+  { value: "count", label: "按张数" },
+  { value: "size", label: "按体积" },
+  { value: "heatmap", label: "年度热力图" }
+];
 
 interface HeatmapCell {
   date: string;
@@ -525,62 +545,7 @@ function openCat(cat: CategoryKey) {
     <div class="grid grid-cols-2 items-stretch gap-3.5">
       <div class="flex flex-col gap-2.5">
         <h2 class="text-[16.5px] font-extrabold text-[var(--ink-primary)]">照片库小发现</h2>
-        <div class="flex-1 overflow-hidden rounded-[18px] border border-[var(--card-border)] bg-[var(--card-light)]">
-          <div class="grid grid-cols-2">
-            <div class="border-r border-b border-[var(--divider-light)] px-4 py-3.5">
-              <div class="mb-1 text-[12px] text-[var(--ink-muted)]">记录跨度</div>
-              <div class="text-[18px] font-bold tracking-[-0.01em] text-[var(--ink-primary)]">
-                <template v-if="library.overview.totalCount > 0">
-                  <span class="serif-num mr-0.5">{{ library.overview.insights.spanYears }}</span>年
-                  <span class="serif-num mr-0.5 ml-1">{{ library.overview.insights.spanMonths }}</span>个月
-                </template>
-                <template v-else>—</template>
-              </div>
-              <div class="mt-1 text-[11.5px] tabular-nums text-[#9A9385]">
-                {{ library.overview.insights.spanRange }}
-              </div>
-            </div>
-            <div class="border-b border-[var(--divider-light)] px-4 py-3.5">
-              <div class="mb-1 text-[12px] text-[var(--ink-muted)]">拍得最多的一年</div>
-              <div class="text-[18px] font-bold tracking-[-0.01em] text-[var(--ink-primary)]">
-                <template v-if="library.overview.insights.peakYear > 0">
-                  <span class="serif-num mr-0.5">{{ library.overview.insights.peakYear }}</span>年
-                </template>
-                <template v-else>—</template>
-              </div>
-              <div class="mt-1 text-[11.5px] tabular-nums text-[#9A9385]">
-                {{ library.overview.insights.peakYearCount }} 项记录
-              </div>
-            </div>
-            <div class="border-r border-b border-[var(--divider-light)] px-4 py-3.5">
-              <div class="mb-1 text-[12px] text-[var(--ink-muted)]">拍得最多的月份</div>
-              <div class="serif-num text-[18px] text-[var(--ink-primary)]">
-                {{ library.overview.insights.peakMonth }}
-              </div>
-              <div class="mt-1 text-[11.5px] tabular-nums text-[#9A9385]">
-                {{ library.overview.insights.peakMonthCount }} 项记录
-              </div>
-            </div>
-            <div class="border-b border-[var(--divider-light)] px-4 py-3.5">
-              <div class="mb-1 text-[12px] text-[var(--ink-muted)]">拍得最多的一天</div>
-              <div class="serif-num text-[18px] text-[var(--ink-primary)]">
-                {{ library.overview.insights.peakDay }}
-              </div>
-              <div class="mt-1 text-[11.5px] tabular-nums text-[#9A9385]">
-                {{ library.overview.insights.peakDayCount }} 项记录
-              </div>
-            </div>
-          </div>
-          <div class="flex items-center justify-between px-4 py-3 text-[12.5px] text-[var(--ink-muted)]">
-            <span>平均每月</span>
-            <span>
-              <strong class="serif-num text-[13.5px] text-[var(--ink-primary)]">
-                {{ library.overview.insights.avgPerMonth }} 项
-              </strong>
-              · 按 {{ library.overview.insights.activeMonths }} 个有记录月份
-            </span>
-          </div>
-        </div>
+        <InsightStatsCard />
       </div>
 
       <div class="flex flex-col gap-2.5">
@@ -636,56 +601,13 @@ function openCat(cat: CategoryKey) {
         </div>
 
         <div class="flex flex-col gap-2.5">
-          <div class="flex flex-col gap-1">
+          <div v-for="row in reclaimRows" :key="row.label" class="flex flex-col gap-1">
             <div class="flex justify-between text-[12px] text-[var(--ink-secondary)]">
-              <span>系统截图</span>
-              <strong class="serif-num text-[var(--ink-primary)]">
-                {{ formatBytes(library.overview.screenshotsBytes) }}
-              </strong>
+              <span>{{ row.label }}</span>
+              <strong class="serif-num text-[var(--ink-primary)]">{{ formatBytes(row.bytes) }}</strong>
             </div>
             <div class="h-[7px] overflow-hidden rounded-full bg-[#EAE2D3]">
-              <div
-                class="h-full rounded-full bg-[var(--accent-gold-bar)] transition-all"
-                :style="{ width: pctOfReclaim(library.overview.screenshotsBytes) }"
-              ></div>
-            </div>
-          </div>
-
-          <div class="flex flex-col gap-1">
-            <div class="flex justify-between text-[12px] text-[var(--ink-secondary)]">
-              <span>屏幕录制</span>
-              <strong class="serif-num text-[var(--ink-primary)]">
-                {{ formatBytes(library.overview.recordingsBytes) }}
-              </strong>
-            </div>
-            <div class="h-[7px] overflow-hidden rounded-full bg-[#EAE2D3]">
-              <div
-                class="h-full rounded-full bg-[var(--accent-blue)] transition-all"
-                :style="{ width: pctOfReclaim(library.overview.recordingsBytes) }"
-              ></div>
-            </div>
-          </div>
-
-          <div class="flex flex-col gap-1">
-            <div class="flex justify-between text-[12px] text-[var(--ink-secondary)]">
-              <span>完全重复与废片</span>
-              <strong class="serif-num text-[var(--ink-primary)]">
-                {{
-                  formatBytes(
-                    library.overview.duplicatesBytes + library.overview.utilityBytes
-                  )
-                }}
-              </strong>
-            </div>
-            <div class="h-[7px] overflow-hidden rounded-full bg-[#EAE2D3]">
-              <div
-                class="h-full rounded-full bg-[var(--accent-red)] transition-all"
-                :style="{
-                  width: pctOfReclaim(
-                    library.overview.duplicatesBytes + library.overview.utilityBytes
-                  )
-                }"
-              ></div>
+              <div class="h-full rounded-full transition-all" :style="{ width: pctOfReclaim(row.bytes), background: row.color }"></div>
             </div>
           </div>
         </div>
@@ -835,40 +757,18 @@ function openCat(cat: CategoryKey) {
             aria-label="视图切换"
           >
             <button
+              v-for="mode in activityModeOptions"
+              :key="mode.value"
               type="button"
               class="cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition"
               :class="
-                activityMode === 'count'
+                activityMode === mode.value
                   ? 'bg-[var(--card-dark)] text-[var(--ink-on-dark)]'
                   : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
               "
-              @click="activityMode = 'count'"
+              @click="activityMode = mode.value"
             >
-              按张数
-            </button>
-            <button
-              type="button"
-              class="cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition"
-              :class="
-                activityMode === 'size'
-                  ? 'bg-[var(--card-dark)] text-[var(--ink-on-dark)]'
-                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-              "
-              @click="activityMode = 'size'"
-            >
-              按体积
-            </button>
-            <button
-              type="button"
-              class="cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition"
-              :class="
-                activityMode === 'heatmap'
-                  ? 'bg-[var(--card-dark)] text-[var(--ink-on-dark)]'
-                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-              "
-              @click="activityMode = 'heatmap'"
-            >
-              年度热力图
+              {{ mode.label }}
             </button>
           </div>
         </div>

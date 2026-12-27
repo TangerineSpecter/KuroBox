@@ -156,7 +156,7 @@ export function normalizeAppIconBackdrop(value: unknown): AppIconBackdropKey {
   return DEFAULT_APP_ICON_BACKDROP;
 }
 
-export function getBackdropOption(backdrop: AppIconBackdropKey): AppIconBackdropOption {
+function getBackdropOption(backdrop: AppIconBackdropKey): AppIconBackdropOption {
   const normalized = normalizeAppIconBackdrop(backdrop);
   return (
     APP_ICON_BACKDROP_OPTIONS.find((item) => item.key === normalized) ??
@@ -280,7 +280,7 @@ export function buildAppIconInnerMarkup(
   }
 }
 
-export function buildAppIconSvgMarkup(
+function buildAppIconSvgMarkup(
   icon: AppIconKey,
   uid = "favicon",
   backdrop: AppIconBackdropKey = DEFAULT_APP_ICON_BACKDROP

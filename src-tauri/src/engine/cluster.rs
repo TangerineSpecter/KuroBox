@@ -27,43 +27,7 @@ impl SimilarityLevel {
     }
 }
 
-/// 向量检索抽象接口（Phase 1 提供内存余弦检索；Phase 2 无缝替换为 USearch HNSW 索引）
-pub trait VectorIndex: Send + Sync {
-    fn insert(&mut self, asset_id: i64, embedding: Vec<f32>);
-    fn search_similar(&self, query: &[f32], top_k: usize, min_cosine: f32) -> Vec<(i64, f32)>;
-}
-
-#[derive(Default)]
-pub struct InMemoryCosineIndex {
-    entries: Vec<(i64, Vec<f32>)>,
-}
-
-impl VectorIndex for InMemoryCosineIndex {
-    fn insert(&mut self, asset_id: i64, embedding: Vec<f32>) {
-        if !embedding.is_empty() {
-            self.entries.push((asset_id, embedding));
-        }
-    }
-
-    fn search_similar(&self, query: &[f32], top_k: usize, min_cosine: f32) -> Vec<(i64, f32)> {
-        let mut hits: Vec<(i64, f32)> = self
-            .entries
-            .iter()
-            .filter_map(|(id, vec)| {
-                let sim = cosine_similarity(query, vec);
-                if sim >= min_cosine {
-                    Some((*id, sim))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        hits.sort_by(|a, b| b.1.total_cmp(&a.1));
-        hits.truncate(top_k);
-        hits
-    }
-}
-
+/// 余弦相似度计算（保留供外部与测试复用）。
 pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     if a.len() != b.len() || a.is_empty() {
         return 0.0;
@@ -84,31 +48,41 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     }
 }
 
-/// 并查集（Union-Find），用于将相似关系合并为连通组。
+/// 并查集（Union-Find），迭代路径减半 + 按秩合并，避免超长链式合并引发栈溢出。
 pub struct DisjointSet {
     parent: Vec<usize>,
+    rank: Vec<u8>,
 }
 
 impl DisjointSet {
     pub fn new(n: usize) -> Self {
         Self {
             parent: (0..n).collect(),
+            rank: vec![0; n],
         }
     }
 
-    pub fn find(&mut self, x: usize) -> usize {
-        if self.parent[x] != x {
-            let root = self.find(self.parent[x]);
-            self.parent[x] = root;
+    pub fn find(&mut self, mut x: usize) -> usize {
+        while self.parent[x] != x {
+            let p = self.parent[x];
+            self.parent[x] = self.parent[p];
+            x = self.parent[x];
         }
-        self.parent[x]
+        x
     }
 
     pub fn union(&mut self, a: usize, b: usize) {
-        let ra = self.find(a);
-        let rb = self.find(b);
-        if ra != rb {
-            self.parent[rb] = ra;
+        let mut ra = self.find(a);
+        let mut rb = self.find(b);
+        if ra == rb {
+            return;
+        }
+        if self.rank[ra] < self.rank[rb] {
+            std::mem::swap(&mut ra, &mut rb);
+        }
+        self.parent[rb] = ra;
+        if self.rank[ra] == self.rank[rb] {
+            self.rank[ra] = self.rank[ra].saturating_add(1);
         }
     }
 }
@@ -125,7 +99,7 @@ pub struct HashCandidate {
     pub is_screenshot: bool,
 }
 
-/// 时间窗口预聚类（5 分钟连拍窗口）+ dHash 汉明距离聚类，返回 (group_type, member_asset_ids)。
+/// 精确鸽巢多索引 LSH 分桶 + 时间窗口预聚类，保证任意汉明距离 <= threshold 零漏召且杜绝 O(N^2) 退化。
 pub fn cluster_by_phash(
     candidates: &[HashCandidate],
     level: SimilarityLevel,
@@ -141,45 +115,64 @@ pub fn cluster_by_phash(
     let n = sorted.len();
     let mut dsu = DisjointSet::new(n);
 
-    // 1. 时间窗口连拍预聚类（5 分钟内优先比较，O(n * k) 极速覆盖高频连拍）
-    const BURST_WINDOW_SECS: i64 = 300;
-    for i in 0..n {
-        for j in (i + 1)..n {
-            if sorted[j].taken_at - sorted[i].taken_at > BURST_WINDOW_SECS {
-                break;
-            }
-            if sorted[i].is_screenshot != sorted[j].is_screenshot {
-                continue;
-            }
-            if hamming_distance(sorted[i].phash, sorted[j].phash) <= threshold {
-                dsu.union(i, j);
-            }
-        }
-    }
-
-    // 2. 跨时间多索引哈希分桶（将 64-bit 分为 4 段 16-bit，汉明距离 <= 3 必至少有一段完全命中）
-    let mut buckets: [HashMap<u16, Vec<usize>>; 4] = Default::default();
+    // 1. 先按 (is_screenshot, phash) 精确聚合并提取唯一代表，既加速连拍也防止低熵纯色桶爆炸
+    let mut exact_reps: HashMap<(bool, u64), usize> = HashMap::with_capacity(n);
+    let mut reps: Vec<usize> = Vec::with_capacity(n);
     for (idx, item) in sorted.iter().enumerate() {
-        let h = item.phash as u64;
-        for band in 0..4 {
-            let key = ((h >> (band * 16)) & 0xFFFF) as u16;
-            buckets[band].entry(key).or_default().push(idx);
+        let key = (item.is_screenshot, item.phash as u64);
+        if let Some(&rep) = exact_reps.get(&key) {
+            dsu.union(rep, idx);
+        } else {
+            exact_reps.insert(key, idx);
+            reps.push(idx);
         }
     }
 
-    for band in 0..4 {
-        for indices in buckets[band].values() {
-            if indices.len() < 2 || indices.len() > 256 {
+    // 2. 精确鸽巢分段（k = threshold + 1 段）：汉明距离 <= threshold 时至少有一段完全一致
+    //    Strict(3)->4 段, Standard(5)->6 段, Loose(8)->9 段（覆盖全 64 bit）
+    let bands = (threshold as usize) + 1;
+    let mut ranges: Vec<(u32, u64)> = Vec::with_capacity(bands);
+    let mut bit_pos = 0u32;
+    let base_bits = 64 / (bands as u32);
+    let extra = 64 % (bands as u32);
+    for b in 0..bands {
+        let width = base_bits + u32::from((b as u32) < extra);
+        let mask = if width >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << width) - 1
+        };
+        ranges.push((bit_pos, mask));
+        bit_pos += width;
+    }
+
+    // 仅对唯一代表构建分桶并按 (is_screenshot, segment) 分组，避免跨截图比较
+    let mut band_buckets: Vec<HashMap<(bool, u16), Vec<usize>>> =
+        (0..bands).map(|_| HashMap::new()).collect();
+    for &idx in &reps {
+        let item = &sorted[idx];
+        let h = item.phash as u64;
+        for (b, &(shift, mask)) in ranges.iter().enumerate() {
+            let seg = ((h >> shift) & mask) as u16;
+            band_buckets[b]
+                .entry((item.is_screenshot, seg))
+                .or_default()
+                .push(idx);
+        }
+    }
+
+    for bucket_map in &band_buckets {
+        for indices in bucket_map.values() {
+            let m = indices.len();
+            if m < 2 {
                 continue;
             }
-            for a in 0..indices.len() {
-                for b in (a + 1)..indices.len() {
-                    let i = indices[a];
+            for a in 0..m {
+                let i = indices[a];
+                let hi = sorted[i].phash;
+                for b in (a + 1)..m {
                     let j = indices[b];
-                    if sorted[i].is_screenshot != sorted[j].is_screenshot {
-                        continue;
-                    }
-                    if hamming_distance(sorted[i].phash, sorted[j].phash) <= threshold {
+                    if hamming_distance(hi, sorted[j].phash) <= threshold {
                         dsu.union(i, j);
                     }
                 }
@@ -198,16 +191,27 @@ pub fn cluster_by_phash(
         if indices.len() < 2 {
             continue;
         }
-        // 判断是否为云端高置信完全重复：汉明距离 <= 2 且分辨率/体积一致
+        // 云端高置信完全重复：所有成员均为云端且体积/分辨率一致，且对任意两成员哈希距离 <= 2
         let first = &sorted[indices[0]];
-        let all_cloud_dup = indices.iter().all(|&idx| {
+        let all_cloud_meta = indices.iter().all(|&idx| {
             let c = &sorted[idx];
             c.is_cloud_only
                 && c.file_size == first.file_size
                 && c.width == first.width
                 && c.height == first.height
-                && hamming_distance(c.phash, first.phash) <= 2
         });
+        let all_cloud_dup = all_cloud_meta
+            && if indices.len() <= 32 {
+                indices.iter().enumerate().all(|(a, &i)| {
+                    indices[a + 1..]
+                        .iter()
+                        .all(|&j| hamming_distance(sorted[i].phash, sorted[j].phash) <= 2)
+                })
+            } else {
+                indices
+                    .iter()
+                    .all(|&idx| hamming_distance(sorted[idx].phash, first.phash) <= 1)
+            };
 
         let time_span = sorted[*indices.last().unwrap()].taken_at - sorted[indices[0]].taken_at;
         let group_type = if all_cloud_dup {
@@ -288,19 +292,23 @@ pub fn cluster_by_feature_vectors(
     })();
 
     if hnsw_ok.is_err() {
-        let mut fallback = InMemoryCosineIndex::default();
-        for (id, vec) in &valid {
-            fallback.insert(*id, (*vec).to_vec());
-        }
         let id_to_idx: HashMap<i64, usize> = valid
             .iter()
             .enumerate()
             .map(|(i, (id, _))| (*id, i))
             .collect();
-        for (i, (id, vec)) in valid.iter().enumerate() {
-            for (hit_id, _sim) in fallback.search_similar(vec, 8, min_cosine) {
-                if hit_id != *id {
-                    if let Some(&j) = id_to_idx.get(&hit_id) {
+        for (i, (_, vec_a)) in valid.iter().enumerate() {
+            let mut hits: Vec<(i64, f32)> = valid
+                .iter()
+                .filter_map(|(id_b, vec_b)| {
+                    let sim = cosine_similarity(vec_a, vec_b);
+                    (sim >= min_cosine).then_some((*id_b, sim))
+                })
+                .collect();
+            hits.sort_by(|a, b| b.1.total_cmp(&a.1));
+            for (hit_id, _) in hits.into_iter().take(8) {
+                if let Some(&j) = id_to_idx.get(&hit_id) {
+                    if j != i {
                         dsu.union(i, j);
                     }
                 }

@@ -260,11 +260,21 @@ pub async fn slim_live_photos(
 
 fn find_paired_mov_file(img_path: &Path) -> Option<PathBuf> {
     let parent = img_path.parent()?;
-    let stem = img_path.file_stem()?.to_string_lossy().to_ascii_lowercase();
-    for ext in ["mov", "MOV", "Mov"] {
-        let candidate = parent.join(format!("{stem}.{ext}"));
+    let raw_stem = img_path.file_stem()?.to_string_lossy();
+    // 优先按原始大小写直探，避免区分大小写文件系统上退化为整目录扫描
+    for ext in ["MOV", "mov", "Mov"] {
+        let candidate = parent.join(format!("{raw_stem}.{ext}"));
         if candidate.exists() {
             return Some(candidate);
+        }
+    }
+    let stem = raw_stem.to_ascii_lowercase();
+    if stem != raw_stem.as_ref() {
+        for ext in ["mov", "MOV", "Mov"] {
+            let candidate = parent.join(format!("{stem}.{ext}"));
+            if candidate.exists() {
+                return Some(candidate);
+            }
         }
     }
     if let Ok(entries) = std::fs::read_dir(parent) {

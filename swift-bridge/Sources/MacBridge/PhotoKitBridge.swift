@@ -377,13 +377,22 @@ private func requestPhotoKitImageJPEG(
                 box.lock.unlock()
                 return
             }
+            box.isDegraded = false
         }
+        // 在锁外执行高开销的 JPEG 编码，避免回调线程与超时线程争抢锁
+        box.finished = true
+        box.lock.unlock()
+
+        var encodedData: Data?
+        var side = 0
         if let nsImage = image,
            let cgImage = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-            box.maxSide = max(cgImage.width, cgImage.height)
-            box.data = encodeCGImageAsJPEG(cgImage, quality: jpegQuality)
+            side = max(cgImage.width, cgImage.height)
+            encodedData = encodeCGImageAsJPEG(cgImage, quality: jpegQuality)
         }
-        box.finished = true
+        box.lock.lock()
+        box.maxSide = side
+        box.data = encodedData
         box.lock.unlock()
         semaphore.signal()
     }
@@ -399,7 +408,10 @@ private func requestPhotoKitImageJPEG(
         }
     }
 
-    return (box.data, box.inCloudMissing, box.isDegraded, box.maxSide)
+    box.lock.lock()
+    let result = (box.data, box.inCloudMissing, box.isDegraded, box.maxSide)
+    box.lock.unlock()
+    return result
 }
 
 /// PhotoKit 两阶段缩略图拉取（严格遵循零原图下载红线：固定 targetSize 最高 1600px，绝不请求 PHImageManagerMaximumSize）。

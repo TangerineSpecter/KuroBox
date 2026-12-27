@@ -177,19 +177,23 @@ impl Database {
                 let tx = conn.transaction()?;
                 let mut last = None;
                 {
-                    let mut stmt = tx.prepare("SELECT a.id, a.media_subtypes, COALESCE(an.has_face, 0),
+                    let mut stmt = tx.prepare_cached("SELECT a.id, a.media_subtypes, COALESCE(an.has_face, 0),
                         COALESCE(an.top_labels, '[]'), COALESCE(an.ocr_summary, ''),
                         MAX(a.width, a.height) BETWEEN 1 AND 599,
                         (SELECT group_concat(tag, ',') FROM (SELECT tag FROM asset_tags WHERE asset_id=a.id ORDER BY tag)),
-                        (SELECT tags FROM semantic_vectors WHERE asset_id=a.id),
-                        (SELECT tone FROM ink_analysis WHERE asset_id=a.id),
-                        (SELECT manual FROM ink_analysis WHERE asset_id=a.id),
+                        sv.tags,
+                        ia.tone,
+                        ia.manual,
                         EXISTS(SELECT 1 FROM ink_outputs WHERE target=a.external_id), a.filename,
                         COALESCE(an.has_barcode,0)
-                        FROM assets a LEFT JOIN asset_analysis an ON an.asset_id=a.id
+                        FROM assets a
+                        LEFT JOIN asset_analysis an ON an.asset_id=a.id
+                        LEFT JOIN semantic_vectors sv ON sv.asset_id=a.id
+                        LEFT JOIN ink_analysis ia ON ia.asset_id=a.id
                         WHERE a.deleted_at IS NULL AND a.media_type='image' AND a.id>?1 AND a.id<=?2 ORDER BY a.id LIMIT 256")?;
                     let mut rows = stmt.query([cursor, end])?;
-                    let mut insert = tx.prepare("INSERT INTO asset_tags(asset_id, tag) VALUES (?1, ?2)")?;
+                    let mut delete_tags = tx.prepare_cached("DELETE FROM asset_tags WHERE asset_id=?1")?;
+                    let mut insert = tx.prepare_cached("INSERT INTO asset_tags(asset_id, tag) VALUES (?1, ?2)")?;
                     while let Some(row) = rows.next()? {
                         let id: i64 = row.get(0)?;
                         last = Some(id);
@@ -216,7 +220,7 @@ impl Database {
                         if tags.iter().map(String::as_str).collect::<Vec<_>>().join(",") == row.get::<_, Option<String>>(6)?.unwrap_or_default() {
                             continue;
                         }
-                        tx.execute("DELETE FROM asset_tags WHERE asset_id=?1", [id])?;
+                        delete_tags.execute([id])?;
                         for tag in tags { insert.execute((id, tag))?; }
                     }
                 }

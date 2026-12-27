@@ -10,6 +10,7 @@ import {
 } from "@/api/commands";
 import { isTauriRuntime, openExternalUrl } from "@/api/tauri";
 import AppLogoIcon from "@/components/common/AppLogoIcon.vue";
+import ModelPackageCard from "@/components/common/ModelPackageCard.vue";
 import {
   APP_ICON_BACKDROP_OPTIONS,
   APP_ICON_OPTIONS,
@@ -761,7 +762,7 @@ async function openLink(url: string) {
                   </button>
                   <button
                     type="button"
-                    class="toggle-switch"
+                    class="kuro-switch"
                     :class="{ on: updates.automatic }"
                     :aria-pressed="updates.automatic"
                     aria-label="自动检查更新"
@@ -784,7 +785,7 @@ async function openLink(url: string) {
                   </div>
                   <button
                     type="button"
-                    class="toggle-switch"
+                    class="kuro-switch"
                     :class="{ on: settingsStore.settings.scanUnreviewedOnly }"
                     :aria-pressed="settingsStore.settings.scanUnreviewedOnly"
                     @click="
@@ -856,7 +857,7 @@ async function openLink(url: string) {
                   </div>
                   <button
                     type="button"
-                    class="toggle-switch"
+                    class="kuro-switch"
                     :class="{ on: settingsStore.settings.enableVisionAi }"
                     :aria-pressed="settingsStore.settings.enableVisionAi"
                     @click="
@@ -1064,222 +1065,122 @@ async function openLink(url: string) {
                 </div>
 
                 <!-- 中英裁剪版 SigLIP 2 文本搜图包 -->
-                <div class="rounded-[10px] border border-[var(--divider-light)] bg-[#F7F2E7] px-3 py-2.5">
-                  <div class="flex items-center justify-between gap-2 text-[11.5px]">
-                    <span class="font-semibold text-[var(--ink-primary)]">中英文画面搜图扩展包</span>
-                    <span class="text-[11px] text-[var(--ink-muted)]">
-                      {{ searchStore.textModelStatus.installed ? "已安装 · 支持中英文" : "约 109 MB · 可选" }}
-                    </span>
-                  </div>
-                  <p class="mt-1 text-[11px] text-[var(--ink-muted)]">
-                    复用「增强内容分类」已完成的画面分析，无需重扫全库，输入「海边日落」「草坪上的猫」等日常描述即可找图。
-                  </p>
-
-                  <template v-if="searchStore.textModelBusy">
-                    <div class="mt-2 flex items-center justify-between gap-2 text-[11.5px]" role="status">
-                      <span class="font-semibold text-[var(--ink-primary)]">
-                        {{ library.scanProgress.isRunning ? library.scanProgress.stageLabel : "正在处理搜图包…" }}
-                      </span>
-                      <div class="flex items-center gap-2">
-                        <span v-if="library.scanProgress.total > 0" class="serif-num text-[11px] font-bold text-[var(--ink-secondary)]">
-                          {{ formatBytes(library.scanProgress.processed) }} / {{ formatBytes(library.scanProgress.total) }} ({{ textDownloadPercent }}%)
-                        </span>
-                        <button
-                          type="button"
-                          class="cursor-pointer rounded-[7px] border border-[var(--card-border)] bg-[var(--card-light)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ink-secondary)] hover:bg-[#EFE8D8]"
-                          @click="library.cancelActiveScan()"
-                        >
-                          取消
-                        </button>
-                      </div>
-                    </div>
-                    <div class="mt-1.5 h-[6px] overflow-hidden rounded-full bg-[#E5DEC9]">
-                      <div
-                        class="h-full rounded-full bg-[var(--accent-gold-bar)] transition-all duration-300"
-                        :class="{ 'animate-pulse': library.scanProgress.total === 0 }"
-                        :style="{ width: `${library.scanProgress.total > 0 ? textDownloadPercent : 35}%` }"
-                      ></div>
+                <ModelPackageCard
+                  compact
+                  title="中英文画面搜图扩展包"
+                  :badge="searchStore.textModelStatus.installed ? '已安装 · 支持中英文' : '约 109 MB · 可选'"
+                  :badge-tone="searchStore.textModelStatus.installed ? 'ok' : 'muted'"
+                  description="复用「增强内容分类」已完成的画面分析，无需重扫全库，输入「海边日落」「草坪上的猫」等日常描述即可找图。"
+                  :busy="searchStore.textModelBusy"
+                  :busy-label="library.scanProgress.isRunning ? library.scanProgress.stageLabel : '正在处理搜图包…'"
+                  :busy-progress="library.scanProgress.total > 0 ? `${formatBytes(library.scanProgress.processed)} / ${formatBytes(library.scanProgress.total)} (${textDownloadPercent}%)` : ''"
+                  :percent="library.scanProgress.total > 0 ? textDownloadPercent : null"
+                  :confirm-remove="confirmRemoveTextModel"
+                  confirm-text="卸载中英文画面搜图扩展包？（已识别的文字索引与原图保留）"
+                  @cancel="library.cancelActiveScan()"
+                  @cancel-remove="confirmRemoveTextModel = false"
+                  @confirm-remove="confirmRemoveTextModel = false; searchStore.manageTextModel('remove')"
+                >
+                  <template #actions>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <button
+                        v-if="!searchStore.textModelStatus.installed"
+                        type="button"
+                        class="cursor-pointer rounded-[8px] bg-[var(--card-dark)] px-2.5 py-1 text-[11px] font-bold text-[var(--ink-on-dark)] hover:opacity-90 disabled:opacity-45"
+                        :disabled="searchStore.textModelBusy || library.scanProgress.isRunning"
+                        @click="searchStore.manageTextModel('download')"
+                      >
+                        下载并启用
+                      </button>
+                      <button
+                        v-if="!searchStore.textModelStatus.installed"
+                        type="button"
+                        class="cursor-pointer rounded-[8px] border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[#EFE8D8] disabled:opacity-45"
+                        :disabled="searchStore.textModelBusy || library.scanProgress.isRunning"
+                        @click="handleImportTextModel"
+                      >
+                        离线导入
+                      </button>
+                      <button
+                        v-if="!searchStore.textModelStatus.installed && searchStore.textModelStatus.releaseUrl"
+                        type="button"
+                        class="cursor-pointer rounded-[8px] border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-blue)] hover:bg-[#EFE8D8]"
+                        @click="openLink(searchStore.textModelStatus.releaseUrl)"
+                      >
+                        下载离线包
+                      </button>
+                      <button
+                        v-if="searchStore.textModelStatus.installed"
+                        type="button"
+                        class="cursor-pointer rounded-[8px] border border-[#E5C8BE] bg-[#FAF0EC]/75 px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-red)] hover:bg-[#FAF0EC] disabled:opacity-45"
+                        :disabled="searchStore.textModelBusy || library.scanProgress.isRunning"
+                        @click="confirmRemoveTextModel = true"
+                      >
+                        卸载搜图包
+                      </button>
                     </div>
                   </template>
-
-                  <div
-                    v-else-if="confirmRemoveTextModel"
-                    class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#E5C8BE] bg-[#FAF0EC] px-3 py-2 text-[11.5px]"
-                  >
-                    <span class="font-medium text-[var(--accent-red)]">
-                      卸载中英文画面搜图扩展包？（已识别的文字索引与原图保留）
-                    </span>
-                    <div class="flex shrink-0 items-center gap-1.5">
-                      <button
-                        type="button"
-                        class="cursor-pointer rounded-[8px] border border-[var(--card-border)] bg-[var(--card-light)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-secondary)] hover:bg-[#EFE8D8]"
-                        @click="confirmRemoveTextModel = false"
-                      >
-                        取消
-                      </button>
-                      <button
-                        type="button"
-                        class="cursor-pointer rounded-[8px] bg-[var(--accent-red)] px-2.5 py-1 text-[11px] font-bold text-[#FAF6EE] hover:bg-[var(--accent-red-dark)]"
-                        @click="confirmRemoveTextModel = false; searchStore.manageTextModel('remove')"
-                      >
-                        确认卸载
-                      </button>
-                    </div>
-                  </div>
-
-                  <div v-else class="mt-2 flex flex-wrap items-center gap-1.5">
-                    <button
-                      v-if="!searchStore.textModelStatus.installed"
-                      type="button"
-                      class="cursor-pointer rounded-[8px] bg-[var(--card-dark)] px-2.5 py-1 text-[11px] font-bold text-[var(--ink-on-dark)] hover:opacity-90 disabled:opacity-45"
-                      :disabled="searchStore.textModelBusy || library.scanProgress.isRunning"
-                      @click="searchStore.manageTextModel('download')"
-                    >
-                      下载并启用
-                    </button>
-                    <button
-                      v-if="!searchStore.textModelStatus.installed"
-                      type="button"
-                      class="cursor-pointer rounded-[8px] border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[#EFE8D8] disabled:opacity-45"
-                      :disabled="searchStore.textModelBusy || library.scanProgress.isRunning"
-                      @click="handleImportTextModel"
-                    >
-                      离线导入
-                    </button>
-                    <button
-                      v-if="!searchStore.textModelStatus.installed && searchStore.textModelStatus.releaseUrl"
-                      type="button"
-                      class="cursor-pointer rounded-[8px] border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-blue)] hover:bg-[#EFE8D8]"
-                      @click="openLink(searchStore.textModelStatus.releaseUrl)"
-                    >
-                      下载离线包
-                    </button>
-                    <button
-                      v-if="searchStore.textModelStatus.installed"
-                      type="button"
-                      class="cursor-pointer rounded-[8px] border border-[#E5C8BE] bg-[#FAF0EC]/75 px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-red)] hover:bg-[#FAF0EC] disabled:opacity-45"
-                      :disabled="searchStore.textModelBusy || library.scanProgress.isRunning"
-                      @click="confirmRemoveTextModel = true"
-                    >
-                      卸载搜图包
-                    </button>
-                  </div>
-                </div>
+                </ModelPackageCard>
 
                 <!-- Windows 端 PP-OCRv4 文字识别模型包管理 -->
-                <div
+                <ModelPackageCard
                   v-if="inTauri && settingsStore.isWindows"
-                  class="mt-2.5 rounded-[12px] border border-[var(--card-border)] bg-[#FAF6EC] px-3 py-2.5"
+                  compact
+                  title="Windows 图内文字识别包（PP-OCRv4）"
+                  :badge="ocrModelStatus.installed ? '已安装' : '未安装'"
+                  :badge-tone="ocrModelStatus.installed ? 'ok' : 'muted'"
+                  description="支持中英文离线文字识别（约 14 MB），安装后即可在 Windows 端建立全库图内文字索引与灯箱文字提取。"
+                  :busy="ocrModelBusy"
+                  :busy-label="library.scanProgress.stageLabel || '正在处理 OCR 文字识别包…'"
+                  :busy-progress="library.scanProgress.total > 0 ? `${formatBytes(library.scanProgress.processed)} / ${formatBytes(library.scanProgress.total)}` : ''"
+                  :percent="library.scanProgress.total > 0 ? semanticScanPercent : null"
+                  :confirm-remove="confirmRemoveOcrModel && ocrModelStatus.installed"
+                  confirm-text="卸载 PP-OCRv4 识别包？已提取的图内文字索引仍会保留。"
+                  :error="ocrModelError"
+                  @cancel="library.cancelActiveScan()"
+                  @cancel-remove="confirmRemoveOcrModel = false"
+                  @confirm-remove="confirmRemoveOcrModel = false; handleManageOcrModel('remove')"
                 >
-                  <div class="flex flex-wrap items-center justify-between gap-2">
-                    <div class="flex items-center gap-2">
-                      <span class="text-[12.5px] font-bold text-[var(--ink-primary)]">
-                        Windows 图内文字识别包（PP-OCRv4）
-                      </span>
-                      <span
-                        class="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold"
-                        :class="
-                          ocrModelStatus.installed
-                            ? 'border-[#CFE0C0] bg-[#EEF3E8] text-[#476633]'
-                            : 'border-[var(--card-border)] bg-[#F4EFE2] text-[var(--ink-muted)]'
-                        "
-                      >
-                        {{ ocrModelStatus.installed ? "已安装" : "未安装" }}
-                      </span>
-                    </div>
-                  </div>
-                  <p class="mt-1 text-[11px] leading-relaxed text-[var(--ink-muted)]">
-                    支持中英文离线文字识别（约 14 MB），安装后即可在 Windows 端建立全库图内文字索引与灯箱文字提取。
-                  </p>
-                  <div v-if="ocrModelBusy" class="mt-2">
-                    <div class="flex items-center justify-between gap-2 text-[11px] text-[var(--ink-secondary)]">
-                      <span>{{ library.scanProgress.stageLabel || "正在处理 OCR 文字识别包…" }}</span>
-                      <div class="flex items-center gap-2">
-                        <span v-if="library.scanProgress.total > 0" class="serif-num font-bold">
-                          {{ formatBytes(library.scanProgress.processed) }} / {{ formatBytes(library.scanProgress.total) }}
-                        </span>
-                        <button
-                          type="button"
-                          class="cursor-pointer rounded px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--accent-red)] hover:bg-black/5"
-                          @click="library.cancelActiveScan()"
-                        >
-                          取消
-                        </button>
-                      </div>
-                    </div>
-                    <div class="mt-1 h-[5px] overflow-hidden rounded-full bg-[#E5DEC9]">
-                      <div
-                        class="h-full rounded-full bg-[var(--accent-gold-bar)] transition-all duration-300"
-                        :class="{ 'animate-pulse': library.scanProgress.total === 0 }"
-                        :style="{ width: `${library.scanProgress.total > 0 ? semanticScanPercent : 35}%` }"
-                      ></div>
-                    </div>
-                  </div>
-                  <p v-if="ocrModelError" class="mt-1 text-[11px] text-[var(--accent-red)]">
-                    {{ ocrModelError }}
-                  </p>
-                  <div
-                    v-if="confirmRemoveOcrModel && ocrModelStatus.installed"
-                    class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#E5C8BE] bg-[#FAF0EC] px-3 py-2 text-[11px]"
-                  >
-                    <span class="font-medium text-[var(--accent-red)]">
-                      卸载 PP-OCRv4 识别包？已提取的图内文字索引仍会保留。
-                    </span>
-                    <div class="flex items-center gap-1.5">
+                  <template #actions>
+                    <div class="flex flex-wrap items-center gap-1.5">
                       <button
+                        v-if="!ocrModelStatus.installed"
                         type="button"
-                        class="cursor-pointer rounded-[8px] border border-[var(--card-border)] bg-[var(--card-light)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-secondary)]"
-                        @click="confirmRemoveOcrModel = false"
+                        class="cursor-pointer rounded-[8px] bg-[var(--card-dark)] px-2.5 py-1 text-[11px] font-bold text-[var(--ink-on-dark)] hover:opacity-90 disabled:opacity-45"
+                        :disabled="ocrModelBusy || library.scanProgress.isRunning"
+                        @click="handleManageOcrModel('download')"
                       >
-                        取消
+                        {{ ocrModelBusy ? "正在下载…" : "下载并启用" }}
                       </button>
                       <button
+                        v-if="!ocrModelStatus.installed"
                         type="button"
-                        class="cursor-pointer rounded-[8px] bg-[var(--accent-red)] px-2.5 py-1 text-[11px] font-bold text-[#FAF6EE]"
-                        @click="confirmRemoveOcrModel = false; handleManageOcrModel('remove')"
+                        class="cursor-pointer rounded-[8px] border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[#EFE8D8] disabled:opacity-45"
+                        :disabled="ocrModelBusy || library.scanProgress.isRunning"
+                        @click="handleManageOcrModel('import')"
                       >
-                        确认卸载
+                        离线导入
+                      </button>
+                      <button
+                        v-if="!ocrModelStatus.installed && ocrModelStatus.releaseUrl"
+                        type="button"
+                        class="cursor-pointer rounded-[8px] border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-blue)] hover:bg-[#EFE8D8]"
+                        @click="openLink(ocrModelStatus.releaseUrl)"
+                      >
+                        下载离线包
+                      </button>
+                      <button
+                        v-if="ocrModelStatus.installed"
+                        type="button"
+                        class="cursor-pointer rounded-[8px] border border-[#E5C8BE] bg-[#FAF0EC]/75 px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-red)] hover:bg-[#FAF0EC] disabled:opacity-45"
+                        :disabled="ocrModelBusy || library.scanProgress.isRunning"
+                        @click="confirmRemoveOcrModel = true"
+                      >
+                        卸载识别包
                       </button>
                     </div>
-                  </div>
-                  <div v-else class="mt-2 flex flex-wrap items-center gap-1.5">
-                    <button
-                      v-if="!ocrModelStatus.installed"
-                      type="button"
-                      class="cursor-pointer rounded-[8px] bg-[var(--card-dark)] px-2.5 py-1 text-[11px] font-bold text-[var(--ink-on-dark)] hover:opacity-90 disabled:opacity-45"
-                      :disabled="ocrModelBusy || library.scanProgress.isRunning"
-                      @click="handleManageOcrModel('download')"
-                    >
-                      {{ ocrModelBusy ? "正在下载…" : "下载并启用" }}
-                    </button>
-                    <button
-                      v-if="!ocrModelStatus.installed"
-                      type="button"
-                      class="cursor-pointer rounded-[8px] border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[#EFE8D8] disabled:opacity-45"
-                      :disabled="ocrModelBusy || library.scanProgress.isRunning"
-                      @click="handleManageOcrModel('import')"
-                    >
-                      离线导入
-                    </button>
-                    <button
-                      v-if="!ocrModelStatus.installed && ocrModelStatus.releaseUrl"
-                      type="button"
-                      class="cursor-pointer rounded-[8px] border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-blue)] hover:bg-[#EFE8D8]"
-                      @click="openLink(ocrModelStatus.releaseUrl)"
-                    >
-                      下载离线包
-                    </button>
-                    <button
-                      v-if="ocrModelStatus.installed"
-                      type="button"
-                      class="cursor-pointer rounded-[8px] border border-[#E5C8BE] bg-[#FAF0EC]/75 px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-red)] hover:bg-[#FAF0EC] disabled:opacity-45"
-                      :disabled="ocrModelBusy || library.scanProgress.isRunning"
-                      @click="confirmRemoveOcrModel = true"
-                    >
-                      卸载识别包
-                    </button>
-                  </div>
-                </div>
+                  </template>
+                </ModelPackageCard>
               </section>
             </template>
 
@@ -1296,7 +1197,7 @@ async function openLink(url: string) {
                   </div>
                   <button
                     type="button"
-                    class="toggle-switch"
+                    class="kuro-switch"
                     :class="{ on: settingsStore.settings.enableVisionAi }"
                     :aria-pressed="settingsStore.settings.enableVisionAi"
                     @click="
@@ -1311,37 +1212,30 @@ async function openLink(url: string) {
               <div class="settings-group">
                 <div class="settings-group-title">离线扩展包</div>
 
-                <section
+                <ModelPackageCard
                   id="classification-settings"
-                  tabindex="-1"
-                  class="rounded-[14px] border border-[var(--card-border)] bg-[var(--card-light)] px-3.5 py-3 transition-shadow focus:outline-none"
-                  :class="{ 'section-highlight': highlightedSectionId === 'classification-settings' }"
+                  title="增强内容分类"
+                  :badge="settingsStore.semantic.enabled ? '已开启' : settingsStore.semantic.installed ? '已暂停' : '未安装'"
+                  :badge-tone="settingsStore.semantic.enabled ? 'ok' : settingsStore.semantic.installed ? 'neutral' : 'muted'"
+                  description="本地识别 46 类画面内容，辅助查找相似与主题照片"
+                  :highlighted="highlightedSectionId === 'classification-settings'"
+                  :busy="settingsStore.semanticBusy"
+                  :busy-label="library.scanProgress.isRunning ? library.scanProgress.stageLabel : '准备中…'"
+                  :busy-progress="library.scanProgress.total > 0 ? `${library.scanProgress.stageLabel === '正在下载分类包' ? `${formatBytes(library.scanProgress.processed)} / ${formatBytes(library.scanProgress.total)}` : `${library.scanProgress.processed.toLocaleString()} / ${library.scanProgress.total.toLocaleString()}`} (${semanticScanPercent}%)` : ''"
+                  :percent="library.scanProgress.total > 0 ? semanticScanPercent : null"
+                  :confirm-remove="confirmRemove"
+                  confirm-text="移除内容分类扩展包及相关分类、相似搜索数据？原图保留。如需暂停，可只关闭开关。"
+                  confirm-button-label="确认移除"
+                  :error="settingsStore.semanticError"
+                  @cancel="library.cancelActiveScan()"
+                  @cancel-remove="confirmRemove = false"
+                  @confirm-remove="confirmRemove = false; settingsStore.manageSemantic('remove')"
                 >
-                  <div class="flex items-start justify-between gap-3">
-                    <div class="min-w-0">
-                      <div class="flex flex-wrap items-center gap-2">
-                        <strong class="text-[13.5px] font-bold text-[var(--ink-primary)]">增强内容分类</strong>
-                        <span
-                          class="inline-flex items-center rounded-full border px-2 py-0.5 text-[10.5px] font-semibold"
-                          :class="
-                            settingsStore.semantic.enabled
-                              ? 'border-[#CFE0C0] bg-[#EEF3E8] text-[#476633]'
-                              : settingsStore.semantic.installed
-                                ? 'border-[#DFD5C2] bg-[#F2ECE0] text-[var(--ink-secondary)]'
-                                : 'border-[var(--card-border)] bg-[#F4EFE2] text-[var(--ink-muted)]'
-                          "
-                        >
-                          {{ settingsStore.semantic.enabled ? "已开启" : settingsStore.semantic.installed ? "已暂停" : "未安装" }}
-                        </span>
-                      </div>
-                      <p class="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
-                        本地识别 46 类画面内容，辅助查找相似与主题照片
-                      </p>
-                    </div>
+                  <template #header-right>
                     <button
                       v-if="settingsStore.semantic.installed"
                       type="button"
-                      class="toggle-switch mt-0.5"
+                      class="kuro-switch mt-0.5"
                       :class="{
                         on: settingsStore.semantic.enabled,
                         'opacity-50 cursor-not-allowed': settingsStore.semanticBusy || library.scanProgress.isRunning
@@ -1351,42 +1245,9 @@ async function openLink(url: string) {
                       aria-label="开启或暂停增强内容分类"
                       @click="handleToggleSemantic"
                     ></button>
-                  </div>
-
-                  <div class="mt-2.5 rounded-[10px] border border-[var(--divider-light)] bg-[#F7F2E7] px-3 py-2">
-                    <template v-if="settingsStore.semanticBusy">
-                      <div class="flex items-center justify-between gap-2 text-[11.5px]" role="status">
-                        <span class="font-semibold text-[var(--ink-primary)]">
-                          {{ library.scanProgress.isRunning ? library.scanProgress.stageLabel : "准备中…" }}
-                        </span>
-                        <div class="flex items-center gap-2">
-                          <span v-if="library.scanProgress.total > 0" class="serif-num text-[11px] font-bold text-[var(--ink-secondary)]">
-                            {{
-                              library.scanProgress.stageLabel === "正在下载分类包"
-                                ? `${formatBytes(library.scanProgress.processed)} / ${formatBytes(library.scanProgress.total)}`
-                                : `${library.scanProgress.processed.toLocaleString()} / ${library.scanProgress.total.toLocaleString()}`
-                            }}
-                            ({{ semanticScanPercent }}%)
-                          </span>
-                          <button
-                            type="button"
-                            class="cursor-pointer rounded-[7px] border border-[var(--card-border)] bg-[var(--card-light)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ink-secondary)] hover:bg-[#EFE8D8]"
-                            @click="library.cancelActiveScan()"
-                          >
-                            取消
-                          </button>
-                        </div>
-                      </div>
-                      <div class="mt-1.5 h-[6px] overflow-hidden rounded-full bg-[#E5DEC9]">
-                        <div
-                          class="h-full rounded-full bg-[var(--accent-gold-bar)] transition-all duration-300"
-                          :class="{ 'animate-pulse': library.scanProgress.total === 0 }"
-                          :style="{ width: `${library.scanProgress.total > 0 ? semanticScanPercent : 35}%` }"
-                        ></div>
-                      </div>
-                    </template>
-
-                    <template v-else-if="settingsStore.semantic.installed">
+                  </template>
+                  <template #body>
+                    <template v-if="settingsStore.semantic.installed">
                       <div class="flex items-center justify-between gap-2 text-[11.5px]">
                         <span class="text-[var(--ink-secondary)]">已分析照片</span>
                         <span class="flex items-center gap-1.5">
@@ -1397,98 +1258,57 @@ async function openLink(url: string) {
                         </span>
                       </div>
                       <div class="mt-1.5 h-[5px] overflow-hidden rounded-full bg-[#E5DEC9]">
-                        <div
-                          class="h-full rounded-full bg-[var(--accent-gold-bar)] transition-all duration-300"
-                          :style="{ width: `${semanticPercent}%` }"
-                        ></div>
+                        <div class="h-full rounded-full bg-[var(--accent-gold-bar)] transition-all duration-300" :style="{ width: `${semanticPercent}%` }"></div>
                       </div>
                     </template>
-
                     <p v-else class="text-[11.5px] text-[var(--ink-secondary)]">
                       {{ settingsStore.isWindows ? "首次开启需下载约 80 MB 离线分类包，全程在本机运行。" : "首次开启需下载约 82 MB 离线分类包，全程在本地 Mac 运行。" }}
                     </p>
-                  </div>
-
-                  <template v-if="!settingsStore.semanticBusy">
-                    <div
-                      v-if="confirmRemove"
-                      class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#E5C8BE] bg-[#FAF0EC] px-3 py-2 text-[11.5px]"
-                    >
-                      <span class="font-medium text-[var(--accent-red)]">
-                        移除内容分类扩展包及相关分类、相似搜索数据？原图保留。如需暂停，可只关闭开关。
-                      </span>
-                      <div class="flex shrink-0 items-center gap-1.5">
-                        <button
-                          type="button"
-                          class="cursor-pointer rounded-[8px] border border-[var(--card-border)] bg-[var(--card-light)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-secondary)] hover:bg-[#EFE8D8]"
-                          @click="confirmRemove = false"
-                        >
-                          取消
-                        </button>
-                        <button
-                          type="button"
-                          class="cursor-pointer rounded-[8px] bg-[var(--accent-red)] px-2.5 py-1 text-[11px] font-bold text-[#FAF6EE] hover:bg-[var(--accent-red-dark)]"
-                          @click="confirmRemove = false; settingsStore.manageSemantic('remove')"
-                        >
-                          确认移除
-                        </button>
-                      </div>
-                    </div>
-
-                    <div v-else class="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-                      <div class="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          class="cursor-pointer rounded-[9px] bg-[var(--card-dark)] px-3 py-1.5 text-[11.5px] font-bold text-[var(--ink-on-dark)] transition hover:opacity-90 disabled:opacity-50"
-                          :disabled="library.scanProgress.isRunning"
-                          @click="settingsStore.manageSemantic('enable')"
-                        >
-                          {{ !settingsStore.semantic.installed ? "下载并开启" : settingsStore.semantic.enabled ? "补全分类" : "开启并分类" }}
-                        </button>
-                        <button
-                          v-if="!settingsStore.semantic.installed || settingsStore.semanticError"
-                          type="button"
-                          class="cursor-pointer rounded-[9px] border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1.5 text-[11.5px] font-semibold text-[var(--ink-primary)] transition hover:bg-[#EFE8D8] disabled:opacity-50"
-                          :disabled="library.scanProgress.isRunning"
-                          title="解压离线包后，选择解压得到的文件夹"
-                          @click="settingsStore.manageSemantic('import')"
-                        >
-                          离线导入
-                        </button>
-                        <button
-                          v-if="!settingsStore.semantic.installed || settingsStore.semanticError"
-                          type="button"
-                          class="inline-flex cursor-pointer items-center gap-1 rounded-[9px] border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1.5 text-[11.5px] font-semibold text-[var(--accent-blue)] transition hover:bg-[#EFE8D8]"
-                          title="下载离线包，解压后即可导入"
-                          @click="openLink(SIGLIP_DOWNLOAD_URL)"
-                        >
-                          <span>下载离线包</span>
-                          <svg aria-hidden="true" width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M2 10 10 2M3.5 2H10v6.5" />
-                          </svg>
-                        </button>
-                      </div>
-
+                  </template>
+                  <template #actions>
+                    <div class="flex flex-wrap items-center gap-1.5">
                       <button
-                        v-if="settingsStore.semantic.installed || settingsStore.semantic.count"
                         type="button"
-                        class="cursor-pointer rounded-[9px] border border-[#E5C8BE] bg-[#FAF0EC]/75 px-2.5 py-1.5 text-[11.5px] font-semibold text-[var(--accent-red)] transition hover:bg-[#FAF0EC] disabled:opacity-50"
+                        class="cursor-pointer rounded-[9px] bg-[var(--card-dark)] px-3 py-1.5 text-[11.5px] font-bold text-[var(--ink-on-dark)] transition hover:opacity-90 disabled:opacity-50"
                         :disabled="library.scanProgress.isRunning"
-                        @click="confirmRemove = true"
+                        @click="settingsStore.manageSemantic('enable')"
                       >
-                        移除分类包
+                        {{ !settingsStore.semantic.installed ? "下载并开启" : settingsStore.semantic.enabled ? "补全分类" : "开启并分类" }}
+                      </button>
+                      <button
+                        v-if="!settingsStore.semantic.installed || settingsStore.semanticError"
+                        type="button"
+                        class="cursor-pointer rounded-[9px] border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1.5 text-[11.5px] font-semibold text-[var(--ink-primary)] transition hover:bg-[#EFE8D8] disabled:opacity-50"
+                        :disabled="library.scanProgress.isRunning"
+                        title="解压离线包后，选择解压得到的文件夹"
+                        @click="settingsStore.manageSemantic('import')"
+                      >
+                        离线导入
+                      </button>
+                      <button
+                        v-if="!settingsStore.semantic.installed || settingsStore.semanticError"
+                        type="button"
+                        class="inline-flex cursor-pointer items-center gap-1 rounded-[9px] border border-[var(--card-border)] bg-[#FAF6EC] px-2.5 py-1.5 text-[11.5px] font-semibold text-[var(--accent-blue)] transition hover:bg-[#EFE8D8]"
+                        title="下载离线包，解压后即可导入"
+                        @click="openLink(SIGLIP_DOWNLOAD_URL)"
+                      >
+                        <span>下载离线包</span>
+                        <svg aria-hidden="true" width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                          <path d="M2 10 10 2M3.5 2H10v6.5" />
+                        </svg>
                       </button>
                     </div>
+                    <button
+                      v-if="settingsStore.semantic.installed || settingsStore.semantic.count"
+                      type="button"
+                      class="cursor-pointer rounded-[9px] border border-[#E5C8BE] bg-[#FAF0EC]/75 px-2.5 py-1.5 text-[11.5px] font-semibold text-[var(--accent-red)] transition hover:bg-[#FAF0EC] disabled:opacity-50"
+                      :disabled="library.scanProgress.isRunning"
+                      @click="confirmRemove = true"
+                    >
+                      移除分类包
+                    </button>
                   </template>
-
-                  <p
-                    v-if="settingsStore.semanticError"
-                    role="alert"
-                    class="mt-2 rounded-[9px] border border-[#E5C8BE] bg-[#FAF0EC] px-2.5 py-1.5 text-[11.5px] text-[var(--accent-red)]"
-                  >
-                    {{ settingsStore.semanticError }}
-                  </p>
-                </section>
+                </ModelPackageCard>
 
                 <div
                   class="rounded-[14px] transition-shadow"
@@ -1533,7 +1353,7 @@ async function openLink(url: string) {
                   </div>
                   <button
                     type="button"
-                    class="toggle-switch on opacity-90"
+                    class="kuro-switch on opacity-90"
                     aria-pressed="true"
                     disabled
                     title="安全删除始终开启"
@@ -1605,38 +1425,5 @@ async function openLink(url: string) {
 .setting-row > :first-child {
   min-width: 0;
   flex: 1;
-}
-
-.toggle-switch {
-  width: 42px;
-  height: 24px;
-  border-radius: 999px;
-  background: #D6CEBE;
-  border: none;
-  position: relative;
-  cursor: pointer;
-  transition: background-color 0.2s ease;
-  flex-shrink: 0;
-}
-
-.toggle-switch::after {
-  content: "";
-  position: absolute;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: #FCF9F2;
-  top: 3px;
-  left: 3px;
-  transition: transform 0.2s ease;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
-}
-
-.toggle-switch.on {
-  background: var(--accent-red);
-}
-
-.toggle-switch.on::after {
-  transform: translateX(18px);
 }
 </style>

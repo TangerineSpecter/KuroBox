@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
+import { computeDefaultGroupSelection } from "@/utils/stateInvariants";
 import ThumbImage from "@/components/gallery/ThumbImage.vue";
 import { useLibraryStore } from "@/stores/library";
 import { useLightboxStore } from "@/stores/lightbox";
@@ -20,7 +21,18 @@ const library = useLibraryStore();
 const lightbox = useLightboxStore();
 
 const selectedIds = ref<Set<number>>(
-  new Set(props.group.members.filter((m) => !m.isRecommended).map((m) => m.asset.id))
+  computeDefaultGroupSelection(
+    props.group.members.map((m) => ({ assetId: m.asset.id, isRecommended: m.isRecommended }))
+  )
+);
+
+watch(
+  () => props.group.members,
+  (members) => {
+    selectedIds.value = computeDefaultGroupSelection(
+      members.map((m) => ({ assetId: m.asset.id, isRecommended: m.isRecommended }))
+    );
+  }
 );
 
 const selectedTargets = computed(() =>

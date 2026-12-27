@@ -1,7 +1,3 @@
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
-PRAGMA foreign_keys = ON;
-
 -- 资产主表（支持断点续传、增量比对与云端状态标记）
 CREATE TABLE IF NOT EXISTS assets (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -104,7 +100,10 @@ CREATE INDEX IF NOT EXISTS idx_assets_phash ON assets(phash);
 CREATE INDEX IF NOT EXISTS idx_assets_source_root ON assets(source_root);
 CREATE INDEX IF NOT EXISTS idx_assets_folder ON assets(source_root, rel_dir);
 CREATE INDEX IF NOT EXISTS idx_groups_type ON asset_groups(group_type);
+CREATE INDEX IF NOT EXISTS idx_groups_asset ON asset_groups(asset_id, is_recommended);
 CREATE INDEX IF NOT EXISTS idx_analysis_overall_score ON asset_analysis(overall_score);
+CREATE INDEX IF NOT EXISTS idx_analysis_utility ON asset_analysis(utility_category) WHERE is_utility = 1;
+CREATE INDEX IF NOT EXISTS idx_analysis_ocr_has_text ON asset_analysis(asset_id) WHERE ocr_status = 1;
 
 -- 专业摄影选片：自动 1~5 星评分、废片标记、主题与光学指标
 CREATE TABLE IF NOT EXISTS asset_culling (
@@ -164,6 +163,11 @@ WHEN OLD.file_size <> NEW.file_size OR OLD.mtime <> NEW.mtime
 BEGIN
     DELETE FROM asset_tags WHERE asset_id = NEW.id;
     DELETE FROM asset_analysis WHERE asset_id = NEW.id;
+    DELETE FROM asset_culling WHERE asset_id = NEW.id;
+    -- 扫描中断时也不能继续展示已被替换的成员或缺少推荐保留项的旧组。
+    DELETE FROM asset_groups WHERE group_id IN (
+        SELECT group_id FROM asset_groups WHERE asset_id = NEW.id
+    );
 END;
 
 -- SigLIP 向量与 Vision FeaturePrint 使用不同的向量空间。
@@ -257,14 +261,14 @@ END;
 
 CREATE TRIGGER IF NOT EXISTS assets_ocr_fts_an_ai
 AFTER INSERT ON asset_analysis
+WHEN TRIM(COALESCE(NEW.ocr_text, '')) != ''
 BEGIN
     DELETE FROM assets_ocr_fts WHERE rowid = NEW.asset_id;
     INSERT INTO assets_ocr_fts(rowid, filename, ocr_text)
     SELECT a.id, COALESCE(a.filename, ''), COALESCE(NEW.ocr_text, '')
     FROM assets a
     WHERE a.id = NEW.asset_id
-      AND a.deleted_at IS NULL
-      AND (TRIM(COALESCE(a.filename, '')) != '' OR TRIM(COALESCE(NEW.ocr_text, '')) != '');
+      AND a.deleted_at IS NULL;
 END;
 
 CREATE TRIGGER IF NOT EXISTS assets_ocr_fts_an_au

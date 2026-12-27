@@ -134,7 +134,11 @@ pub struct UtilityClassification {
 
 /// 低价值内容（废片）多信号识别矩阵（对齐架构方案 5.3 节，带时间衰减因子）
 pub fn classify_utility(sig: &UtilitySignals<'_>) -> Option<UtilityClassification> {
-    let now = Utc::now().timestamp();
+    classify_utility_at(sig, Utc::now().timestamp())
+}
+
+/// 可注入时间戳的纯函数入口，供属性测试与确定性重算使用。
+pub fn classify_utility_at(sig: &UtilitySignals<'_>, now: i64) -> Option<UtilityClassification> {
     let age_days = if sig.taken_at > 0 && now > sig.taken_at {
         (now - sig.taken_at) / 86400
     } else {
@@ -181,7 +185,10 @@ pub fn classify_utility(sig: &UtilitySignals<'_>) -> Option<UtilityClassificatio
         && !is_non_camera_image_format(sig.format_ext, sig.filename)
         && !has_meaningful_ocr_text(sig.ocr_summary);
     if is_camera_photo_candidate {
-        if let (Some(blur), Some(exp)) = (sig.blur_score, sig.exposure_score) {
+        if let (Some(blur), Some(exp)) = (
+            sig.blur_score.filter(|v| v.is_finite()),
+            sig.exposure_score.filter(|v| v.is_finite()),
+        ) {
             if blur < 14.0 || exp < 20.0 {
                 return Some(UtilityClassification {
                     is_utility: true,
@@ -235,9 +242,13 @@ pub fn classify_utility(sig: &UtilitySignals<'_>) -> Option<UtilityClassificatio
         });
     }
 
-    // 8. 低清表情包与梗图（长边 < 600px 且非系统截图）
+    // 8. 低清表情包与梗图（长边 < 600px 且排除系统截图与收藏）
     let long_edge = sig.width.max(sig.height);
-    if sig.media_type == "image" && long_edge > 0 && long_edge < 600 {
+    if sig.media_type == "image"
+        && (sig.media_subtypes & (SUBTYPE_SCREENSHOT | SUBTYPE_FAVORITE)) == 0
+        && long_edge > 0
+        && long_edge < 600
+    {
         return Some(UtilityClassification {
             is_utility: true,
             category: "meme".into(),

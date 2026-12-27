@@ -137,22 +137,30 @@ async function handleBatchCleanup() {
       if (!res.cancelled) {
         const failed = new Set(res.failedIds);
         const removed = ids.filter((id) => !failed.has(id));
-        search.removeHitsByAssetIds(removed);
-        selectedIds.value = new Set();
+        if (removed.length > 0) {
+          search.removeHitsByAssetIds(removed);
+        }
+        // 仅保留失败项的选中状态，绝不全失败时清空选区并误报成功
+        selectedIds.value = new Set(res.failedIds);
         confirmCleanup.value = false;
-        await Promise.all([
-          library.refreshFromBackend(true),
-          search.refreshStatuses(),
-          cleanup.refreshSwipeDeck()
-        ]);
-        const trashName = settingsStore.trashName;
-        const targetLabel =
-          hasPhotoKit && hasLocal
-            ? `${trashName} / 最近删除`
-            : hasPhotoKit
-              ? "「最近删除」"
-              : trashName;
-        library.showToast(`已移入${targetLabel} ${res.deletedCount} 项`);
+        if (res.deletedCount === 0) {
+          library.showToast(`移入${settingsStore.trashName}失败（${res.failedIds.length} 项），已保留选中状态`);
+        } else {
+          await Promise.all([
+            library.refreshFromBackend(true),
+            search.refreshStatuses(),
+            cleanup.refreshSwipeDeck()
+          ]);
+          const trashName = settingsStore.trashName;
+          const targetLabel =
+            hasPhotoKit && hasLocal
+              ? `${trashName} / 最近删除`
+              : hasPhotoKit
+                ? "「最近删除」"
+                : trashName;
+          const suffix = failed.size > 0 ? `，失败 ${failed.size} 项已保留` : "";
+          library.showToast(`已移入${targetLabel} ${res.deletedCount} 项${suffix}`);
+        }
       }
     } else {
       search.removeHitsByAssetIds(ids);

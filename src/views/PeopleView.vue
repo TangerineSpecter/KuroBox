@@ -79,20 +79,29 @@ function toggleQuickFilter(target: PortraitQuickFilter) {
   }
 }
 
+let peopleLoadSeq = 0;
+
 async function loadData() {
+  const seq = ++peopleLoadSeq;
   loading.value = true;
   try {
-    overview.value = await fetchPortraitOverview({
+    const result = await fetchPortraitOverview({
       personId: selectedPersonId.value,
       onlyStar4plus: quickFilter.value === "star4plus",
       onlyRaw: quickFilter.value === "raw",
       onlyClosedEye: quickFilter.value === "closed_eye",
       limit: 120
     });
+    if (seq !== peopleLoadSeq) return;
+    overview.value = result;
   } catch (err) {
-    library.showToast(`读取人物管理数据失败：${String(err)}`);
+    if (seq === peopleLoadSeq) {
+      library.showToast(`读取人物管理数据失败：${String(err)}`);
+    }
   } finally {
-    loading.value = false;
+    if (seq === peopleLoadSeq) {
+      loading.value = false;
+    }
   }
 }
 
@@ -602,6 +611,7 @@ onBeforeUnmount(() => {
     <Teleport to="body">
       <div
         v-if="pendingMerge"
+        data-modal-open="true"
         class="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(24,22,18,0.5)] p-4 backdrop-blur-[2px]"
         role="dialog"
         aria-modal="true"

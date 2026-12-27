@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
 pub const VISION_ONNX_FILENAME: &str = "siglip2-vision.onnx";
-pub const TEXT_ONNX_FILENAME: &str = "siglip2-text-zh-en.onnx";
 
 static SHARED_MODEL_DIR: LazyLock<Mutex<Option<PathBuf>>> = LazyLock::new(|| Mutex::new(None));
 

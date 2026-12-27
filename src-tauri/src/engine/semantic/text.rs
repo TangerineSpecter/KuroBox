@@ -1,7 +1,6 @@
 use super::{progress, DIM};
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs,
@@ -158,12 +157,16 @@ impl ZhEnTokenizer {
     /// SigLIP 2（GemmaTokenizer）BPE 预处理：小写化、压缩内部空白为 `▁`（不加句首 `▁`）、
     /// 未知字符按 UTF-8 字节回退（不参与合并）、按最高分贪心合并相邻对、补齐到 64 token。
     pub fn encode(&self, text: &str) -> Vec<i32> {
-        let lowered = text.trim().to_lowercase();
-        if lowered.is_empty() {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
             let mut out = vec![self.pad_id; self.max_len];
             out[0] = self.eos_id;
             return out;
         }
+        // 在进入 O(L^2) BPE 合并前按字符上限安全截断，防止超长粘贴文本阻塞检索线程
+        let max_input_chars = (self.max_len * 8).min(512);
+        let bounded: String = trimmed.chars().take(max_input_chars).collect();
+        let lowered = bounded.to_lowercase();
         let mut normalized = String::with_capacity(lowered.len() + 8);
         let mut prev_space = false;
         for ch in lowered.chars() {
@@ -345,14 +348,7 @@ pub fn status(state: &AppState) -> Result<TextModelStatus, String> {
 }
 
 fn verify_sha(path: &Path, sha: &str) -> bool {
-    if sha.is_empty() {
-        return false;
-    }
-    let Ok(mut input) = fs::File::open(path) else {
-        return false;
-    };
-    let mut digest = Sha256::new();
-    std::io::copy(&mut input, &mut digest).is_ok() && format!("{:x}", digest.finalize()) == sha
+    crate::platform::model_pkg::verify_file_sha256(path, sha)
 }
 
 /// 从本地解压目录导入中英双语文本搜索模型包（强校验大小与 SHA-256，拒绝符号链接）。

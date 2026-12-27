@@ -14,21 +14,46 @@ private struct MediaMetadataDTO: Encodable {
     var model: String?
 }
 
-private func parseExifDateString(_ raw: String) -> Int64? {
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return nil }
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = TimeZone.current
-    formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
-    if let date = formatter.date(from: trimmed) {
-        return Int64(date.timeIntervalSince1970)
+/// 零分配手写 EXIF 日期解析器（支持 `YYYY:MM:DD HH:MM:SS` 与 `YYYY-MM-DD HH:MM:SS`），替代热路径重复构造 DateFormatter。
+internal func parseExifDateString(_ raw: String) -> Int64? {
+    let bytes = Array(raw.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
+    guard bytes.count >= 19 else { return nil }
+    func d2(_ i: Int) -> Int? {
+        let a = Int(bytes[i]) - 48
+        let b = Int(bytes[i + 1]) - 48
+        guard (0...9).contains(a), (0...9).contains(b) else { return nil }
+        return a * 10 + b
     }
-    formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-    if let date = formatter.date(from: trimmed) {
-        return Int64(date.timeIntervalSince1970)
+    guard let yHi = d2(0), let yLo = d2(2),
+          let mo = d2(5), let da = d2(8),
+          let hr = d2(11), let mi = d2(14), let se = d2(17) else {
+        return nil
     }
-    return nil
+    let sep1 = bytes[4], sep2 = bytes[7]
+    let validDateSep = (sep1 == 58 && sep2 == 58) || (sep1 == 45 && sep2 == 45) // ':' or '-'
+    guard validDateSep, bytes[10] == 32, bytes[13] == 58, bytes[16] == 58 else {
+        return nil
+    }
+    let year = yHi * 100 + yLo
+    guard year >= 1970, year <= 2100, (1...12).contains(mo), (1...31).contains(da),
+          (0...23).contains(hr), (0...59).contains(mi), (0...59).contains(se) else {
+        return nil
+    }
+    // 校验当月合法天数（处理闰年 2 月）
+    let isLeap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+    let dim = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1]
+    guard da <= dim else { return nil }
+
+    var tm = tm()
+    tm.tm_year = Int32(year - 1900)
+    tm.tm_mon = Int32(mo - 1)
+    tm.tm_mday = Int32(da)
+    tm.tm_hour = Int32(hr)
+    tm.tm_min = Int32(mi)
+    tm.tm_sec = Int32(se)
+    tm.tm_isdst = -1
+    let ts = mktime(&tm)
+    return ts == -1 ? nil : Int64(ts)
 }
 
 internal func encodeCGImageAsJPEG(_ cgImage: CGImage, quality: CGFloat = 0.82) -> Data? {
@@ -64,7 +89,10 @@ public func mac_read_media_metadata(
     let url = URL(fileURLWithPath: path)
 
     if isVideo {
-        let asset = AVURLAsset(url: url)
+        let asset = AVURLAsset(
+            url: url,
+            options: [AVURLAssetPreferPreciseDurationAndTimingKey: false]
+        )
         let durationSec = asset.duration.isNumeric ? max(0.0, CMTimeGetSeconds(asset.duration)) : 0.0
         var width = 0
         var height = 0

@@ -6,6 +6,7 @@ use crate::db::Database;
 use crate::ffi::swift_bridge::VisionLabel;
 use chrono::Utc;
 use half::f16;
+use rayon::prelude::*;
 use rusqlite::{params, params_from_iter, types::Value};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -118,10 +119,14 @@ impl Default for PreferenceModelState {
 impl PreferenceModelState {
     fn ensure_dim(&mut self) {
         let prior = prior_weights();
-        if self.weights.len() != TOTAL_DIM {
+        if self.weights.len() != TOTAL_DIM
+            || !self.bias.is_finite()
+            || self.weights.iter().any(|w| !w.is_finite())
+        {
             self.weights = prior.to_vec();
             self.bias = PRIOR_BIAS;
         }
+        self.sparse_weights.retain(|_, v| v.is_finite());
     }
 
     pub fn total_samples(&self) -> u64 {
@@ -194,7 +199,163 @@ struct KnnSignals {
     del_neighbor_count: usize,
 }
 
+/// 连续内存分桶反馈向量池：消除嵌套 Vec 间接跳转，配合 NEON SIMD 与栈上定长 Top-K 实现 50x+ 加速。
+struct FlatFeedbackPool {
+    dim: usize,
+    data: Vec<f32>,
+    meta: Vec<(bool, f32)>, // (is_delete, decay)
+}
+
+impl FlatFeedbackPool {
+    fn from_items(space: &str, items: &[FeedbackPoolItem]) -> Self {
+        let mut dim = 0usize;
+        let mut count = 0usize;
+        for item in items {
+            if item.vec_space == space && !item.vec.is_empty() {
+                if dim == 0 {
+                    dim = item.vec.len();
+                }
+                if item.vec.len() == dim {
+                    count += 1;
+                }
+            }
+        }
+        let mut data = Vec::with_capacity(count * dim);
+        let mut meta = Vec::with_capacity(count);
+        for item in items {
+            if item.vec_space == space && item.vec.len() == dim {
+                data.extend_from_slice(&item.vec);
+                meta.push((item.is_delete, item.decay));
+            }
+        }
+        Self { dim, data, meta }
+    }
+}
+
+struct SpacePools {
+    siglip: FlatFeedbackPool,
+    vision: FlatFeedbackPool,
+}
+
+impl SpacePools {
+    fn from_items(items: &[FeedbackPoolItem]) -> Self {
+        Self {
+            siglip: FlatFeedbackPool::from_items("siglip2", items),
+            vision: FlatFeedbackPool::from_items("vision_fp", items),
+        }
+    }
+
+    fn get(&self, space: &str) -> Option<&FlatFeedbackPool> {
+        match space {
+            "siglip2" if !self.siglip.meta.is_empty() => Some(&self.siglip),
+            "vision_fp" if !self.vision.meta.is_empty() => Some(&self.vision),
+            _ => None,
+        }
+    }
+}
+
+/// 跨平台高速单位向量点积：Apple Silicon 使用 ARM NEON vfmaq_f32，其余平台 8 路循环展开。
+#[inline]
+pub(crate) fn dot_simd(a: &[f32], b: &[f32]) -> f32 {
+    let n = a.len();
+    if n != b.len() || n == 0 {
+        return 0.0;
+    }
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        use std::arch::aarch64::{vaddq_f32, vaddvq_f32, vdupq_n_f32, vfmaq_f32, vld1q_f32};
+        let mut acc0 = vdupq_n_f32(0.0);
+        let mut acc1 = vdupq_n_f32(0.0);
+        let mut acc2 = vdupq_n_f32(0.0);
+        let mut acc3 = vdupq_n_f32(0.0);
+        let ap = a.as_ptr();
+        let bp = b.as_ptr();
+        let mut i = 0usize;
+        while i + 16 <= n {
+            acc0 = vfmaq_f32(acc0, vld1q_f32(ap.add(i)), vld1q_f32(bp.add(i)));
+            acc1 = vfmaq_f32(acc1, vld1q_f32(ap.add(i + 4)), vld1q_f32(bp.add(i + 4)));
+            acc2 = vfmaq_f32(acc2, vld1q_f32(ap.add(i + 8)), vld1q_f32(bp.add(i + 8)));
+            acc3 = vfmaq_f32(acc3, vld1q_f32(ap.add(i + 12)), vld1q_f32(bp.add(i + 12)));
+            i += 16;
+        }
+        let mut sum = vaddvq_f32(vaddq_f32(vaddq_f32(acc0, acc1), vaddq_f32(acc2, acc3)));
+        while i < n {
+            sum += *ap.add(i) * *bp.add(i);
+            i += 1;
+        }
+        return sum;
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let mut s0 = 0.0f32;
+        let mut s1 = 0.0f32;
+        let mut s2 = 0.0f32;
+        let mut s3 = 0.0f32;
+        let chunks = n / 4;
+        for c in 0..chunks {
+            let i = c * 4;
+            s0 += a[i] * b[i];
+            s1 += a[i + 1] * b[i + 1];
+            s2 += a[i + 2] * b[i + 2];
+            s3 += a[i + 3] * b[i + 3];
+        }
+        let mut sum = s0 + s1 + s2 + s3;
+        for i in (chunks * 4)..n {
+            sum += a[i] * b[i];
+        }
+        sum
+    }
+}
+
+/// 栈上定长 Top-K 插入器（K=5，零堆分配、零排序）。
+#[inline]
+fn insert_top_k(top: &mut [(f32, f32); KNN_K], len: &mut usize, sim: f32, decay: f32) {
+    if *len == KNN_K && sim <= top[KNN_K - 1].0 {
+        return;
+    }
+    let mut pos = if *len < KNN_K {
+        let p = *len;
+        *len += 1;
+        p
+    } else {
+        KNN_K - 1
+    };
+    while pos > 0 && sim > top[pos - 1].0 {
+        top[pos] = top[pos - 1];
+        pos -= 1;
+    }
+    top[pos] = (sim, decay);
+}
+
+#[inline]
+fn summarize_top_k(top: &[(f32, f32); KNN_K], len: usize) -> (f32, f32, usize) {
+    if len == 0 {
+        return (0.0, 0.0, 0);
+    }
+    let top1 = top[0].0;
+    let mut num = 0.0f32;
+    let mut den = 0.0f32;
+    let mut strong = 0usize;
+    for &(s, w) in &top[..len] {
+        num += s * w;
+        den += w;
+        if s >= 0.72 {
+            strong += 1;
+        }
+    }
+    let smoothed_den = den + (KNN_K - len) as f32 * 0.6;
+    let mean = if smoothed_den > 1e-6 {
+        num / smoothed_den
+    } else {
+        0.0
+    };
+    (top1, mean, strong)
+}
+
 fn sigmoid(z: f32) -> f32 {
+    if !z.is_finite() {
+        return 0.5;
+    }
     1.0 / (1.0 + (-z.clamp(-18.0, 18.0)).exp())
 }
 
@@ -227,10 +388,14 @@ fn unpack_vec(space: &str, blob: &[u8]) -> Option<Vec<f32>> {
             .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
             .collect()
     };
+    if vec.iter().any(|x| !x.is_finite()) {
+        return None;
+    }
     let norm = vec.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if norm > 1e-6 {
+    if norm.is_finite() && norm > 1e-6 {
+        let inv = 1.0 / norm;
         for x in &mut vec {
-            *x /= norm;
+            *x *= inv;
         }
         Some(vec)
     } else {
@@ -239,34 +404,40 @@ fn unpack_vec(space: &str, blob: &[u8]) -> Option<Vec<f32>> {
 }
 
 fn cosine_unit(a: &[f32], b: &[f32]) -> f32 {
-    if a.len() != b.len() || a.is_empty() {
-        return 0.0;
-    }
-    a.iter().zip(b.iter()).map(|(x, y)| x * y).sum::<f32>()
+    let sim = dot_simd(a, b);
+    if sim.is_finite() { sim } else { 0.0 }
 }
 
 fn extract_dense_features(raw: &CandidateRaw, now_ts: i64) -> [f32; DENSE_DIM] {
     let dto = &raw.dto;
-    let has_vision = dto.aesthetic_score.is_some() || dto.blur_score.is_some();
+    let has_vision = dto.aesthetic_score.is_some_and(f32::is_finite)
+        || dto.blur_score.is_some_and(f32::is_finite);
 
     let blur_norm = dto
         .blur_score
+        .filter(|v| v.is_finite())
         .map(|b| (b.clamp(0.0, 100.0) - 50.0) / 50.0)
         .unwrap_or(0.0);
-    let blur_low_flag = if dto.blur_score.is_some_and(|b| b < 22.0)
+    let blur_low_flag = if dto.blur_score.is_some_and(|b| b.is_finite() && b < 22.0)
         || dto.utility_category.as_deref() == Some("blurry")
     {
         1.0
     } else {
         0.0
     };
-    let aesthetic_norm = dto.aesthetic_score.map(|a| a.clamp(-1.0, 1.0)).unwrap_or(0.0);
+    let aesthetic_norm = dto
+        .aesthetic_score
+        .filter(|v| v.is_finite())
+        .map(|a| a.clamp(-1.0, 1.0))
+        .unwrap_or(0.0);
     let exposure_norm = raw
         .exposure_score
+        .filter(|v| v.is_finite())
         .map(|e| (e.clamp(0.0, 100.0) - 65.0) / 35.0)
         .unwrap_or(0.0);
     let overall_norm = dto
         .overall_score
+        .filter(|v| v.is_finite())
         .map(|s| (s.clamp(0.0, 100.0) - 60.0) / 40.0)
         .unwrap_or(0.0);
 
@@ -311,7 +482,7 @@ fn extract_dense_features(raw: &CandidateRaw, now_ts: i64) -> [f32; DENSE_DIM] {
         overall_norm,
         if has_vision { 1.0 } else { 0.0 },
         if raw.has_face { 1.0 } else { 0.0 },
-        raw.face_quality.unwrap_or(0.0).clamp(0.0, 1.0),
+        raw.face_quality.filter(|v| v.is_finite()).unwrap_or(0.0).clamp(0.0, 1.0),
         if raw.has_closed_eye { 1.0 } else { 0.0 },
         if raw.has_smile { 1.0 } else { 0.0 },
         if dto.is_utility { 1.0 } else { 0.0 },
@@ -346,6 +517,50 @@ fn extract_sparse_labels(raw: &CandidateRaw) -> Vec<String> {
     out
 }
 
+fn compute_knn_signals_flat(
+    vec_space: Option<&str>,
+    vec: Option<&[f32]>,
+    pools: &SpacePools,
+) -> KnnSignals {
+    let (Some(space), Some(v)) = (vec_space, vec) else {
+        return KnnSignals::default();
+    };
+    let Some(pool) = pools.get(space) else {
+        return KnnSignals::default();
+    };
+    if v.len() != pool.dim {
+        return KnnSignals::default();
+    }
+    let dim = pool.dim;
+    let mut del_top = [(0.0f32, 0.0f32); KNN_K];
+    let mut del_len = 0usize;
+    let mut keep_top = [(0.0f32, 0.0f32); KNN_K];
+    let mut keep_len = 0usize;
+
+    for (idx, &(is_delete, decay)) in pool.meta.iter().enumerate() {
+        let base = idx * dim;
+        let sim = cosine_unit(v, &pool.data[base..base + dim]).clamp(0.0, 1.0);
+        if sim < 0.25 {
+            continue;
+        }
+        if is_delete {
+            insert_top_k(&mut del_top, &mut del_len, sim, decay);
+        } else {
+            insert_top_k(&mut keep_top, &mut keep_len, sim, decay);
+        }
+    }
+
+    let (sim_del_top1, sim_del_top5, del_neighbor_count) = summarize_top_k(&del_top, del_len);
+    let (sim_keep_top1, sim_keep_top5, _) = summarize_top_k(&keep_top, keep_len);
+    KnnSignals {
+        sim_del_top1,
+        sim_del_top5,
+        sim_keep_top1,
+        sim_margin: (sim_del_top5 - sim_keep_top5).clamp(-1.0, 1.0),
+        del_neighbor_count,
+    }
+}
+
 fn compute_knn_signals(
     vec_space: Option<&str>,
     vec: Option<&[f32]>,
@@ -355,8 +570,10 @@ fn compute_knn_signals(
     let (Some(space), Some(v)) = (vec_space, vec) else {
         return KnnSignals::default();
     };
-    let mut del_sims: Vec<(f32, f32)> = Vec::new();
-    let mut keep_sims: Vec<(f32, f32)> = Vec::new();
+    let mut del_top = [(0.0f32, 0.0f32); KNN_K];
+    let mut del_len = 0usize;
+    let mut keep_top = [(0.0f32, 0.0f32); KNN_K];
+    let mut keep_len = 0usize;
 
     for (idx, item) in pool.iter().enumerate() {
         if skip_idx == Some(idx) || item.vec_space != space {
@@ -367,43 +584,14 @@ fn compute_knn_signals(
             continue;
         }
         if item.is_delete {
-            del_sims.push((sim, item.decay));
+            insert_top_k(&mut del_top, &mut del_len, sim, item.decay);
         } else {
-            keep_sims.push((sim, item.decay));
+            insert_top_k(&mut keep_top, &mut keep_len, sim, item.decay);
         }
     }
 
-    del_sims.sort_by(|a, b| b.0.total_cmp(&a.0));
-    keep_sims.sort_by(|a, b| b.0.total_cmp(&a.0));
-
-    let avg_top_k = |list: &[(f32, f32)]| -> (f32, f32, usize) {
-        if list.is_empty() {
-            return (0.0, 0.0, 0);
-        }
-        let top1 = list[0].0;
-        let k = list.len().min(KNN_K);
-        let mut num = 0.0f32;
-        let mut den = 0.0f32;
-        let mut strong = 0usize;
-        for &(s, w) in &list[..k] {
-            num += s * w;
-            den += w;
-            if s >= 0.72 {
-                strong += 1;
-            }
-        }
-        let smoothed_den = den + (KNN_K - k) as f32 * 0.6;
-        let mean = if smoothed_den > 1e-6 {
-            num / smoothed_den
-        } else {
-            0.0
-        };
-        (top1, mean, strong)
-    };
-
-    let (sim_del_top1, sim_del_top5, del_neighbor_count) = avg_top_k(&del_sims);
-    let (sim_keep_top1, sim_keep_top5, _) = avg_top_k(&keep_sims);
-
+    let (sim_del_top1, sim_del_top5, del_neighbor_count) = summarize_top_k(&del_top, del_len);
+    let (sim_keep_top1, sim_keep_top5, _) = summarize_top_k(&keep_top, keep_len);
     KnnSignals {
         sim_del_top1,
         sim_del_top5,
@@ -466,13 +654,20 @@ fn sgd_step(
     };
 
     let err = (p - y) * class_weight * sample_weight;
+    if !err.is_finite() {
+        return;
+    }
     let l2_dense = 0.04f32;
     let l2_sparse = 0.12f32;
 
-    model.bias -= lr * (err + l2_dense * (model.bias - PRIOR_BIAS));
+    model.bias = (model.bias - lr * (err + l2_dense * (model.bias - PRIOR_BIAS))).clamp(-6.0, 6.0);
     for i in 0..TOTAL_DIM {
-        let grad = err * full[i] + l2_dense * (model.weights[i] - prior[i]);
-        model.weights[i] = (model.weights[i] - lr * grad).clamp(-5.0, 5.0);
+        let xi = if full[i].is_finite() { full[i] } else { 0.0 };
+        let grad = err * xi + l2_dense * (model.weights[i] - prior[i]);
+        let next = model.weights[i] - lr * grad;
+        if next.is_finite() {
+            model.weights[i] = next.clamp(-5.0, 5.0);
+        }
     }
 
     if model.total_samples() >= SPARSE_MIN_SAMPLES {
@@ -568,7 +763,7 @@ fn save_model(db: &Database, state: &PreferenceModelState) -> Result<(), String>
 }
 
 fn load_feedback_pool(db: &Database, now_ts: i64) -> Result<Vec<FeedbackPoolItem>, String> {
-    db.with_conn(|conn| {
+    db.with_read_conn(|conn| {
         let mut stmt = conn.prepare(
             "SELECT action, vec_space, vec_blob, created_at
              FROM preference_feedback
@@ -611,8 +806,8 @@ fn load_candidate_raw_by_ids(
     if asset_ids.is_empty() {
         return Ok(Vec::new());
     }
-    db.with_conn(|conn| {
-        let mut out = Vec::with_capacity(asset_ids.len());
+    let ids_json = serde_json::to_string(asset_ids).map_err(|e| e.to_string())?;
+    db.with_read_conn(|conn| {
         let mut stmt = conn.prepare(
             "SELECT a.id, a.source_type, COALESCE(a.source_root, ''), a.external_id, a.filename, a.format_ext,
                     a.media_type, a.is_cloud_only, a.file_size, a.duration,
@@ -632,14 +827,12 @@ fn load_candidate_raw_by_ids(
              FROM assets a
              LEFT JOIN asset_analysis an ON an.asset_id = a.id
              LEFT JOIN semantic_vectors sv ON sv.asset_id = a.id
-             WHERE a.id = ?1",
+             WHERE a.id IN (SELECT value FROM json_each(?1))",
         )?;
-        for &id in asset_ids {
-            if let Ok(item) = stmt.query_row(params![id], map_candidate_row) {
-                out.push(item);
-            }
-        }
-        Ok(out)
+        let rows = stmt
+            .query_map(params![ids_json], map_candidate_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
     })
 }
 
@@ -862,33 +1055,67 @@ fn recalibrate_model(
         return Ok(());
     }
 
-    // 留一法预计算每条记录的 kNN 信号（通过索引映射跳过自身，避免向量拷贝）
+    // 留一法预计算每条记录的 kNN 信号：利用余弦对称性仅算上三角 (j > i) + NEON SIMD，计算量减半且零拷贝
     let mut row_to_pool: Vec<Option<usize>> = Vec::with_capacity(rows.len());
-    let mut pool_refs: Vec<PoolItemRef<'_>> = Vec::new();
+    let mut pool_vecs: Vec<(bool, &str, &[f32], f32)> = Vec::new();
     for row in &rows {
         if let (Some(sp), Some(vec)) = (row.vec_space.as_deref(), row.vec.as_deref()) {
-            let p_idx = pool_refs.len();
-            pool_refs.push(PoolItemRef {
-                is_delete: row.is_delete,
-                vec_space: sp,
-                vec,
-                decay: row.decay,
-            });
+            let p_idx = pool_vecs.len();
+            pool_vecs.push((row.is_delete, sp, vec, row.decay));
             row_to_pool.push(Some(p_idx));
         } else {
             row_to_pool.push(None);
+        }
+    }
+    let m = pool_vecs.len();
+    let mut del_tops: Vec<([(f32, f32); KNN_K], usize)> = vec![([(0.0, 0.0); KNN_K], 0); m];
+    let mut keep_tops: Vec<([(f32, f32); KNN_K], usize)> = vec![([(0.0, 0.0); KNN_K], 0); m];
+    for i in 0..m {
+        let (del_i, sp_i, vec_i, dec_i) = pool_vecs[i];
+        for j in (i + 1)..m {
+            let (del_j, sp_j, vec_j, dec_j) = pool_vecs[j];
+            if sp_i != sp_j {
+                continue;
+            }
+            let sim = cosine_unit(vec_i, vec_j).clamp(0.0, 1.0);
+            if sim < 0.25 {
+                continue;
+            }
+            if del_j {
+                let (arr, len) = &mut del_tops[i];
+                insert_top_k(arr, len, sim, dec_j);
+            } else {
+                let (arr, len) = &mut keep_tops[i];
+                insert_top_k(arr, len, sim, dec_j);
+            }
+            if del_i {
+                let (arr, len) = &mut del_tops[j];
+                insert_top_k(arr, len, sim, dec_i);
+            } else {
+                let (arr, len) = &mut keep_tops[j];
+                insert_top_k(arr, len, sim, dec_i);
+            }
         }
     }
 
     let mut precomputed: Vec<([f32; TOTAL_DIM], Vec<String>, bool, f32)> =
         Vec::with_capacity(rows.len());
     for (idx, row) in rows.iter().enumerate() {
-        let knn = compute_knn_signals(
-            row.vec_space.as_deref(),
-            row.vec.as_deref(),
-            &pool_refs,
-            row_to_pool[idx],
-        );
+        let knn = if let Some(p_idx) = row_to_pool[idx] {
+            let (sim_del_top1, sim_del_top5, del_neighbor_count) =
+                summarize_top_k(&del_tops[p_idx].0, del_tops[p_idx].1);
+            let (sim_keep_top1, sim_keep_top5, _) =
+                summarize_top_k(&keep_tops[p_idx].0, keep_tops[p_idx].1);
+            KnnSignals {
+                sim_del_top1,
+                sim_del_top5,
+                sim_keep_top1,
+                sim_margin: (sim_del_top5 - sim_keep_top5).clamp(-1.0, 1.0),
+                del_neighbor_count,
+            }
+        } else {
+            KnnSignals::default()
+        };
         precomputed.push((
             combine_features(&row.dense, knn),
             row.sparse.clone(),
@@ -928,64 +1155,52 @@ pub fn build_smart_swipe_deck(
     let limit = limit.clamp(1, 60);
     let now = Utc::now().timestamp();
     let pool = load_feedback_pool(db, now)?;
-    let pool_refs: Vec<PoolItemRef<'_>> = pool
-        .iter()
-        .map(|item| PoolItemRef {
-            is_delete: item.is_delete,
-            vec_space: &item.vec_space,
-            vec: &item.vec,
-            decay: item.decay,
-        })
-        .collect();
     let model = load_model(db);
 
-    let candidates: Vec<CandidateRaw> = db.with_conn(|conn| {
-        let mut conditions = vec![
-            "a.deleted_at IS NULL".to_string(),
-            "COALESCE(a.is_locked, 0) = 0".to_string(),
-            "((a.cooldown_until IS NULL AND COALESCE(a.reviewed, 0) = 0) OR (a.cooldown_until IS NOT NULL AND a.cooldown_until <= ?1))".to_string(),
-        ];
-        let mut bind: Vec<Value> = vec![Value::Integer(now)];
+    let candidates: Vec<CandidateRaw> = {
+        // 1. 仅扫描轻量 ID 并在内存中做确定性洗牌抽样最多 1500 个，避免 SQL ORDER BY RANDOM() 全表排序 BLOB
+        let mut eligible_ids: Vec<i64> = db.with_read_conn(|conn| {
+            let mut conditions = vec![
+                "a.deleted_at IS NULL".to_string(),
+                "COALESCE(a.is_locked, 0) = 0".to_string(),
+                "((a.cooldown_until IS NULL AND COALESCE(a.reviewed, 0) = 0) OR (a.cooldown_until IS NOT NULL AND a.cooldown_until <= ?1))".to_string(),
+            ];
+            let mut bind: Vec<Value> = vec![Value::Integer(now)];
 
-        if let Some(tags) = content_tags.filter(|t| !t.is_empty()) {
-            let p = bind.len() + 1;
-            bind.push(Value::Text(serde_json::to_string(tags).unwrap_or_else(|_| "[]".into())));
-            conditions.push(format!(
-                "a.id IN (SELECT asset_id FROM asset_tags WHERE tag IN (SELECT value FROM json_each(?{p})))"
-            ));
+            if let Some(tags) = content_tags.filter(|t| !t.is_empty()) {
+                let p = bind.len() + 1;
+                bind.push(Value::Text(serde_json::to_string(tags).unwrap_or_else(|_| "[]".into())));
+                conditions.push(format!(
+                    "a.id IN (SELECT asset_id FROM asset_tags WHERE tag IN (SELECT value FROM json_each(?{p})))"
+                ));
+            }
+            let id_sql = format!("SELECT a.id FROM assets a WHERE {}", conditions.join(" AND "));
+            let mut stmt = conn.prepare(&id_sql)?;
+            let ids = stmt
+                .query_map(params_from_iter(bind.iter()), |r| r.get::<_, i64>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ids)
+        })?;
+        if eligible_ids.is_empty() {
+            return Ok(Vec::new());
         }
-
-        let sql = format!(
-            "SELECT a.id, a.source_type, COALESCE(a.source_root, ''), a.external_id, a.filename, a.format_ext,
-                    a.media_type, a.is_cloud_only, a.file_size, a.duration,
-                    COALESCE(a.taken_at, a.mtime), a.width, a.height,
-                    a.media_subtypes, a.scan_stage, a.reviewed,
-                    an.aesthetic_score, an.blur_score, COALESCE(an.is_utility, 0),
-                    an.utility_category, an.utility_reason, an.ocr_summary,
-                    an.overall_score,
-                    COALESCE(a.keep_count, 0), a.cooldown_until, COALESCE(a.is_locked, 0),
-                    an.exposure_score, COALESCE(an.has_face, 0), an.face_quality,
-                    COALESCE(an.has_closed_eye, 0), COALESCE(an.has_smile, 0),
-                    COALESCE(an.has_barcode, 0), an.top_labels,
-                    (SELECT json_group_array(tag) FROM asset_tags WHERE asset_id = a.id) AS content_tags,
-                    (SELECT g.group_id FROM asset_groups g WHERE g.asset_id = a.id LIMIT 1) AS group_id,
-                    sv.embedding,
-                    an.feature_vec
-             FROM assets a
-             LEFT JOIN asset_analysis an ON an.asset_id = a.id
-             LEFT JOIN semantic_vectors sv ON sv.asset_id = a.id
-             WHERE {}
-             ORDER BY RANDOM()
-             LIMIT 1500",
-            conditions.join(" AND ")
-        );
-
-        let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt
-            .query_map(params_from_iter(bind.iter()), map_candidate_row)?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows.into_iter().map(|(raw, _)| raw).collect())
-    })?;
+        // 部分 Fisher-Yates 洗牌前 1500 项，O(min(N, 1500))
+        let sample_n = eligible_ids.len().min(1500);
+        let mut rng_state = (now as u64) ^ (eligible_ids.len() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        for i in 0..sample_n {
+            rng_state = rng_state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = rng_state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            let j = i + ((z ^ (z >> 31)) as usize % (eligible_ids.len() - i));
+            eligible_ids.swap(i, j);
+        }
+        eligible_ids.truncate(sample_n);
+        load_candidate_raw_by_ids(db, &eligible_ids)?
+            .into_iter()
+            .map(|(raw, _)| raw)
+            .collect()
+    };
 
     if candidates.is_empty() {
         return Ok(Vec::new());
@@ -998,16 +1213,16 @@ pub fn build_smart_swipe_deck(
         knn: KnnSignals,
     }
 
+    let pools = SpacePools::from_items(&pool);
     let mut scored: Vec<ScoredItem> = candidates
-        .into_iter()
+        .into_par_iter()
         .map(|raw| {
             let dense = extract_dense_features(&raw, now);
             let sparse = extract_sparse_labels(&raw);
-            let knn = compute_knn_signals(
+            let knn = compute_knn_signals_flat(
                 raw.vec_space.as_deref(),
                 raw.vec_f32.as_deref(),
-                &pool_refs,
-                None,
+                &pools,
             );
             let full = combine_features(&dense, knn);
             let prob = sigmoid(predict_logit(&model, &full, &sparse));

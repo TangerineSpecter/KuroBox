@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { decideSwipeKeyAction } from "@/utils/stateInvariants";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useCleanupStore } from "@/stores/cleanup";
 import AssetPreview from "@/components/gallery/AssetPreview.vue";
@@ -86,11 +87,16 @@ watch(
   { immediate: true }
 );
 
-function runAnimated(cls: string, action: () => void | Promise<void>) {
+let animTimer: ReturnType<typeof setTimeout> | null = null;
+let deletingDirect = false;
+
+function runAnimated(cls: string, action: () => void | Promise<unknown>) {
   if (animClass.value || cleanup.swipeLoading) return;
   const id = currentAsset.value?.id;
   animClass.value = cls;
-  setTimeout(async () => {
+  if (animTimer) clearTimeout(animTimer);
+  animTimer = setTimeout(async () => {
+    animTimer = null;
     try {
       if (id === currentAsset.value?.id) await action();
     } finally {
@@ -135,13 +141,20 @@ function handleToggleMark() {
 }
 
 async function handleDeleteDirect() {
-  if (!currentAsset.value) return;
-  const deleted = await cleanup.swipeDeleteCurrentDirect();
-  if (deleted) {
-    animClass.value = "anim-down";
-    setTimeout(() => {
-      animClass.value = "";
-    }, 150);
+  if (!currentAsset.value || deletingDirect) return;
+  deletingDirect = true;
+  try {
+    const deleted = await cleanup.swipeDeleteCurrentDirect();
+    if (deleted) {
+      animClass.value = "anim-down";
+      if (animTimer) clearTimeout(animTimer);
+      animTimer = setTimeout(() => {
+        animTimer = null;
+        animClass.value = "";
+      }, 150);
+    }
+  } finally {
+    deletingDirect = false;
   }
 }
 
@@ -165,28 +178,31 @@ function openSwipeLightbox() {
 function onKeyDown(e: KeyboardEvent) {
   if (library.activeView !== "swipe") return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
-  if (
+  const inputFocused =
     e.target instanceof HTMLElement &&
     (e.target.isContentEditable ||
       e.target.tagName === "INPUT" ||
       e.target.tagName === "TEXTAREA" ||
-      e.target.tagName === "SELECT")
-  ) {
-    return;
-  }
-  if (filterPanel.value?.open) {
-    if (e.key === "Escape") filterPanel.value.open = false;
+      e.target.tagName === "SELECT");
+  const decision = decideSwipeKeyAction(e.key, {
+    defaultPrevented: e.defaultPrevented,
+    isComposing: e.isComposing,
+    lightboxOpen: lightbox.isOpen,
+    studioWorking: false,
+    cleanupModalOpen: cleanup.modalOpen,
+    settingsOpen: settingsStore.settingsModalOpen,
+    scanSourceOpen: settingsStore.scanSourceModalOpen,
+    domModalOpen: Boolean(document.querySelector('dialog[open], [data-modal-open="true"]')),
+    swipeFilterOpen: Boolean(filterPanel.value?.open),
+    inputFocused
+  });
+  if (decision === "ignore") return;
+  if (decision === "close_filter") {
+    e.preventDefault();
+    if (filterPanel.value) filterPanel.value.open = false;
     return;
   }
   if (e.target instanceof Element && e.target.closest("details") && e.key === " ") return;
-  if (
-    lightbox.isOpen ||
-    cleanup.modalOpen ||
-    settingsStore.settingsModalOpen ||
-    settingsStore.scanSourceModalOpen
-  ) {
-    return;
-  }
 
   if (e.key === "ArrowLeft") {
     e.preventDefault();

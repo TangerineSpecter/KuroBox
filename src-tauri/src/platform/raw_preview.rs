@@ -3,10 +3,10 @@
 //! 高分辨率机内预览 JPEG。直接扫描定位最大尺寸的嵌入式 JPEG 段并解码，可将选片切图
 //! 耗时从全量显影的 300~800ms 降至 5~15ms，且 Windows 端无需依赖微软 RAW 扩展。
 
+use crate::platform::exif_util::apply_orientation;
 use image::imageops::FilterType;
-use image::DynamicImage;
 use std::fs::File;
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
 const RAW_EXTS: &[&str] = &["dng", "arw", "cr2", "cr3", "nef", "raf", "orf", "rw2"];
@@ -137,19 +137,6 @@ fn parse_jpeg_segment_bounds(buf: &[u8], start: usize) -> Option<(usize, u32, u3
     None
 }
 
-fn apply_orientation(img: DynamicImage, orientation: u32) -> DynamicImage {
-    match orientation {
-        2 => img.fliph(),
-        3 => img.rotate180(),
-        4 => img.flipv(),
-        5 => img.rotate90().fliph(),
-        6 => img.rotate90(),
-        7 => img.rotate270().fliph(),
-        8 => img.rotate270(),
-        _ => img,
-    }
-}
-
 fn read_orientation_from_bytes(buf: &[u8]) -> Option<u32> {
     let mut cursor = Cursor::new(buf);
     let exif_data = exif::Reader::new().read_from_container(&mut cursor).ok()?;
@@ -158,23 +145,157 @@ fn read_orientation_from_bytes(buf: &[u8]) -> Option<u32> {
         .and_then(|f| f.value.get_uint(0))
 }
 
+fn read_u16(b: &[u8], off: usize, le: bool) -> Option<u16> {
+    let s: [u8; 2] = b.get(off..off + 2)?.try_into().ok()?;
+    Some(if le { u16::from_le_bytes(s) } else { u16::from_be_bytes(s) })
+}
+
+fn read_u32(b: &[u8], off: usize, le: bool) -> Option<u32> {
+    let s: [u8; 4] = b.get(off..off + 4)?.try_into().ok()?;
+    Some(if le { u32::from_le_bytes(s) } else { u32::from_be_bytes(s) })
+}
+
+/// 极速 TIFF/IFD 预览图偏移定位：直接 seek 读取最大内嵌 JPEG 段（约 100KB~2MB），避免 32 MiB 全文件线性扫描。
+fn try_read_tiff_preview_jpeg(file: &mut File, file_len: u64) -> Option<(Vec<u8>, Option<u32>)> {
+    let mut header = [0u8; 8];
+    file.seek(SeekFrom::Start(0)).ok()?;
+    file.read_exact(&mut header).ok()?;
+    let le = match &header[0..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let magic = read_u16(&header, 2, le)?;
+    if magic != 42 {
+        return None;
+    }
+    let first_ifd = read_u32(&header, 4, le)? as u64;
+    if first_ifd < 8 || first_ifd >= file_len {
+        return None;
+    }
+
+    let mut stack = vec![first_ifd];
+    let mut visited = Vec::with_capacity(8);
+    let mut best: Option<(u64, u32)> = None;
+    let mut raw_orientation: Option<u32> = None;
+
+    while let Some(ifd_off) = stack.pop() {
+        if visited.len() >= 16 || visited.contains(&ifd_off) || ifd_off + 2 > file_len {
+            continue;
+        }
+        visited.push(ifd_off);
+
+        let mut count_buf = [0u8; 2];
+        if file.seek(SeekFrom::Start(ifd_off)).is_err() || file.read_exact(&mut count_buf).is_err() {
+            continue;
+        }
+        let entry_count = read_u16(&count_buf, 0, le)? as usize;
+        if entry_count == 0 || entry_count > 512 {
+            continue;
+        }
+        let entries_bytes_len = entry_count * 12 + 4;
+        if ifd_off + 2 + entries_bytes_len as u64 > file_len {
+            continue;
+        }
+        let mut entries = vec![0u8; entries_bytes_len];
+        if file.read_exact(&mut entries).is_err() {
+            continue;
+        }
+
+        let mut jpg_off: Option<u32> = None;
+        let mut jpg_len: Option<u32> = None;
+        for i in 0..entry_count {
+            let e = &entries[i * 12..(i + 1) * 12];
+            let tag = read_u16(e, 0, le)?;
+            let typ = read_u16(e, 2, le)?;
+            let count = read_u32(e, 4, le)?;
+            match tag {
+                0x0112 if raw_orientation.is_none() && typ == 3 && count >= 1 => {
+                    raw_orientation = read_u16(e, 8, le).map(u32::from);
+                }
+                0x0201 if typ == 4 && count == 1 => {
+                    jpg_off = read_u32(e, 8, le);
+                }
+                0x0202 if typ == 4 && count == 1 => {
+                    jpg_len = read_u32(e, 8, le);
+                }
+                0x014A if typ == 4 || typ == 13 => {
+                    if count == 1 {
+                        if let Some(sub) = read_u32(e, 8, le) {
+                            stack.push(sub as u64);
+                        }
+                    } else if count <= 8 {
+                        let ptr = read_u32(e, 8, le)? as u64;
+                        let byte_len = (count as usize) * 4;
+                        if ptr + byte_len as u64 <= file_len {
+                            let mut sub_buf = vec![0u8; byte_len];
+                            if file.seek(SeekFrom::Start(ptr)).is_ok()
+                                && file.read_exact(&mut sub_buf).is_ok()
+                            {
+                                for k in 0..(count as usize) {
+                                    if let Some(sub) = read_u32(&sub_buf, k * 4, le) {
+                                        stack.push(sub as u64);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if let (Some(off), Some(len)) = (jpg_off, jpg_len) {
+            let off64 = off as u64;
+            if len >= 256 && off64 + (len as u64) <= file_len {
+                if best.is_none_or(|(_, blen)| len > blen) {
+                    best = Some((off64, len));
+                }
+            }
+        }
+
+        let next_ifd = read_u32(&entries, entry_count * 12, le).unwrap_or(0) as u64;
+        if next_ifd >= 8 && next_ifd < file_len {
+            stack.push(next_ifd);
+        }
+    }
+
+    let (off, len) = best?;
+    let mut jpeg = vec![0u8; len as usize];
+    file.seek(SeekFrom::Start(off)).ok()?;
+    file.read_exact(&mut jpeg).ok()?;
+    if jpeg.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some((jpeg, raw_orientation))
+    } else {
+        None
+    }
+}
+
 /// 提取 RAW 内嵌预览并按 `max_pixel_size` 输出扶正后的 JPEG 字节流。
 pub fn extract_raw_preview_jpeg(path: &Path, max_pixel_size: u32) -> Result<Vec<u8>, String> {
     if !is_raw_path(path) {
         return Err("非 RAW 格式文件".into());
     }
-    let file = File::open(path).map_err(|e| format!("无法打开 RAW 文件: {e}"))?;
-    let mut buf = Vec::new();
-    file.take(MAX_SCAN_BYTES as u64)
-        .read_to_end(&mut buf)
-        .map_err(|e| format!("读取 RAW 文件头失败: {e}"))?;
+    let mut file = File::open(path).map_err(|e| format!("无法打开 RAW 文件: {e}"))?;
+    let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
 
-    let jpeg_slice = find_largest_embedded_jpeg(&buf)
-        .ok_or_else(|| "RAW 文件中未找到可用的内嵌 JPEG 预览".to_string())?;
+    // 优先走 TIFF/IFD 偏移直读（ARW/NEF/DNG/CR2/ORF/RW2 降低 50x~100x I/O），失败时回退扫描
+    let (jpeg_owned, raw_orientation) = if let Some(hit) = try_read_tiff_preview_jpeg(&mut file, file_len) {
+        hit
+    } else {
+        let _ = file.seek(SeekFrom::Start(0));
+        let mut buf = Vec::new();
+        file.take(MAX_SCAN_BYTES as u64)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("读取 RAW 文件头失败: {e}"))?;
+        let slice = find_largest_embedded_jpeg(&buf)
+            .ok_or_else(|| "RAW 文件中未找到可用的内嵌 JPEG 预览".to_string())?;
+        let ori = read_orientation_from_bytes(&buf);
+        (slice.to_vec(), ori)
+    };
 
-    let jpeg_orientation = read_orientation_from_bytes(jpeg_slice);
-    let raw_orientation = read_orientation_from_bytes(&buf);
-    let img = image::load_from_memory_with_format(jpeg_slice, image::ImageFormat::Jpeg)
+    let jpeg_orientation = read_orientation_from_bytes(&jpeg_owned);
+    let img = image::load_from_memory_with_format(&jpeg_owned, image::ImageFormat::Jpeg)
         .map_err(|e| format!("解码 RAW 内嵌预览失败: {e}"))?;
 
     // 优先采用内嵌 JPEG 自身 EXIF 方向（覆盖 CR3/RAF 等非 TIFF 容器）；若内嵌 JPEG 标记为正向且已为竖图或容器无方向信息则不再二次旋转

@@ -18,7 +18,14 @@ const [a, b, c] = current.split(".").map(Number);
 const choices = new Map([["patch", [a,b,c+1]], ["minor", [a,b+1,0]], ["major", [a+1,0,0]], ["current", [a,b,c]]]);
 const version = choices.get(mode)?.join(".") ?? mode;
 if (extra !== undefined || !semver.test(version)) fail("用法：pnpm release [patch|minor|major|current|x.y.z] [--dry-run]");
-const compare = (x,y) => x.localeCompare(y, "en", { numeric: true });
+const compare = (x, y) => {
+  const px = x.split(".").map(Number);
+  const py = y.split(".").map(Number);
+  for (let i = 0; i < 3; i++) {
+    if (px[i] !== py[i]) return px[i] - py[i];
+  }
+  return 0;
+};
 if (compare(version, current) < 0) fail("不能降低版本");
 const tag = "v" + version;
 const patterns = [/("version": ")([^"]+)"/, /("version": ")([^"]+)"/, /(\[package\]\nname = "kurobox"\nversion = ")([^"]+)"/, /(\[\[package\]\]\nname = "kurobox"\nversion = ")([^"]+)"/];
@@ -30,7 +37,7 @@ const branch = git("branch", "--show-current");
 if (!branch) fail("请先切换到发布分支");
 const latest = git("tag", "--list", "v*", "--sort=-version:refname").split("\n").find(t => semver.test(t.slice(1)));
 if (latest && compare(version, latest.slice(1)) <= 0) fail("版本必须高于 " + latest);
-console.log(`${current} → ${tag}，先推送 origin/${branch}，再推送标签，触发 macOS Apple Silicon 构建`);
+console.log(`${current} → ${tag}，先推送 origin/${branch}，再推送标签，触发 macOS + Windows 联合构建`);
 if (dry) {
   console.log("仅预览，未修改文件或访问远端");
   process.exit(0);

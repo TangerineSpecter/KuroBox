@@ -70,15 +70,17 @@ pub struct ImageOpticalMetrics {
     pub mean_luma: f32,
 }
 
-/// 从解码后的预览图计算局部主体锐度与高光/暗部剪裁占比。
+/// 从解码后的预览图计算局部主体锐度与高光/暗部剪裁占比（零多余 clone + 原始字节切片单遍统计）。
 pub fn analyze_optical_metrics(img: &DynamicImage) -> ImageOpticalMetrics {
-    let resized = if img.width().max(img.height()) > 640 {
-        img.thumbnail(640, 640)
+    let owned;
+    let src = if img.width().max(img.height()) > 640 {
+        owned = img.thumbnail(640, 640);
+        &owned
     } else {
-        img.clone()
+        img
     };
-    let gray = resized.to_luma8();
-    let (w, h) = gray.dimensions();
+    let gray = src.to_luma8();
+    let (w, h) = (gray.width() as usize, gray.height() as usize);
     if w < 12 || h < 12 {
         return ImageOpticalMetrics {
             subject_sharpness: 50.0,
@@ -89,15 +91,14 @@ pub fn analyze_optical_metrics(img: &DynamicImage) -> ImageOpticalMetrics {
         };
     }
 
-    let mut total_px = 0usize;
+    let raw = gray.as_raw();
+    let total_px = raw.len();
     let mut highlight_px = 0usize;
     let mut shadow_px = 0usize;
-    let mut luma_sum = 0.0f64;
+    let mut luma_sum = 0u64;
 
-    for p in gray.pixels() {
-        let v = p[0];
-        total_px += 1;
-        luma_sum += v as f64;
+    for &v in raw {
+        luma_sum += v as u64;
         if v >= 250 {
             highlight_px += 1;
         } else if v <= 6 {
@@ -110,39 +111,40 @@ pub fn analyze_optical_metrics(img: &DynamicImage) -> ImageOpticalMetrics {
     let mut cell_scores = [0.0f32; 9];
 
     for gy in 0..3 {
+        let y0 = (gy * cell_h).max(1);
+        let y1 = if gy == 2 { h - 1 } else { ((gy + 1) * cell_h).min(h - 1) };
         for gx in 0..3 {
             let x0 = (gx * cell_w).max(1);
-            let y0 = (gy * cell_h).max(1);
             let x1 = if gx == 2 { w - 1 } else { ((gx + 1) * cell_w).min(w - 1) };
-            let y1 = if gy == 2 { h - 1 } else { ((gy + 1) * cell_h).min(h - 1) };
 
             let mut grad_sum = 0.0f64;
             let mut count = 0usize;
             for y in (y0..y1).step_by(2) {
+                let row_u = &raw[(y - 1) * w..y * w];
+                let row_c = &raw[y * w..(y + 1) * w];
+                let row_d = &raw[(y + 1) * w..(y + 2) * w];
                 for x in (x0..x1).step_by(2) {
-                    let c = gray.get_pixel(x, y)[0] as f64;
-                    let l = gray.get_pixel(x - 1, y)[0] as f64;
-                    let r = gray.get_pixel(x + 1, y)[0] as f64;
-                    let u = gray.get_pixel(x, y - 1)[0] as f64;
-                    let d = gray.get_pixel(x, y + 1)[0] as f64;
-                    let lap = (l + r + u + d - 4.0 * c).abs();
-                    let gx_v = (r - l).abs();
-                    let gy_v = (d - u).abs();
+                    let c = row_c[x] as i32;
+                    let l = row_c[x - 1] as i32;
+                    let r = row_c[x + 1] as i32;
+                    let u = row_u[x] as i32;
+                    let d = row_d[x] as i32;
+                    let lap = (l + r + u + d - 4 * c).abs() as f64;
+                    let gx_v = (r - l).abs() as f64;
+                    let gy_v = (d - u).abs() as f64;
                     grad_sum += lap * 0.55 + (gx_v + gy_v) * 0.225;
                     count += 1;
                 }
             }
             let mean_grad = if count > 0 { grad_sum / count as f64 } else { 0.0 };
-            // 经验映射：梯度均值 2.5 极糊 -> ~10 分，14+ 极锐 -> ~90+ 分
             let norm = ((mean_grad.ln_1p() - 0.65) / 2.25 * 100.0).clamp(0.0, 100.0) as f32;
-            cell_scores[(gy * 3 + gx) as usize] = norm;
+            cell_scores[gy * 3 + gx] = norm;
         }
     }
 
     let center = cell_scores[4];
     let mut sorted = cell_scores;
     sorted.sort_by(|a, b| b.total_cmp(a));
-    // 取最锐利的两个区域与中心区域加权：大光圈人像即使背景 70% 全虚化，焦点所在格仍会给出高分
     let top2_avg = (sorted[0] + sorted[1]) * 0.5;
     let subject_sharpness = (top2_avg * 0.78 + center * 0.22).clamp(0.0, 100.0);
     let global_sharpness = (cell_scores.iter().sum::<f32>() / 9.0).clamp(0.0, 100.0);
@@ -153,7 +155,7 @@ pub fn analyze_optical_metrics(img: &DynamicImage) -> ImageOpticalMetrics {
         global_sharpness: (global_sharpness * 10.0).round() / 10.0,
         highlight_clip_pct: ((highlight_px as f32 / denom * 100.0) * 10.0).round() / 10.0,
         shadow_clip_pct: ((shadow_px as f32 / denom * 100.0) * 10.0).round() / 10.0,
-        mean_luma: (luma_sum / denom as f64) as f32,
+        mean_luma: (luma_sum as f64 / denom as f64) as f32,
     }
 }
 
@@ -220,51 +222,59 @@ pub struct CullingDecision {
     pub reasons: Vec<String>,
 }
 
-/// 分主题自动 1~5 星 + 废片评判引擎。
+/// 分主题自动 1~5 星 + 废片评判引擎（过滤 NaN/Inf，禁止非最优连拍将废片提拔为非废片）。
 pub fn evaluate_culling(input: &CullingInput) -> CullingDecision {
+    let finite = |v: f32, fallback: f32, lo: f32, hi: f32| {
+        if v.is_finite() { v.clamp(lo, hi) } else { fallback }
+    };
+    let subject_sharpness = finite(input.subject_sharpness, 0.0, 0.0, 100.0);
+    let global_sharpness = finite(input.global_sharpness, 0.0, 0.0, 100.0);
+    let highlight_clip_pct = finite(input.highlight_clip_pct, 0.0, 0.0, 100.0);
+    let shadow_clip_pct = finite(input.shadow_clip_pct, 0.0, 0.0, 100.0);
+
     let mut reasons: Vec<String> = Vec::new();
     let aesthetic_100 = input
         .aesthetic_score
+        .filter(|v| v.is_finite())
         .map(|a| ((a + 1.0) * 50.0).clamp(0.0, 100.0))
-        .or(input.overall_score)
+        .or_else(|| input.overall_score.filter(|v| v.is_finite()).map(|s| s.clamp(0.0, 100.0)))
         .unwrap_or(58.0);
 
     // 1. 按主题计算曝光健康度与锐度权重
     let (sharpness_score, exposure_score, reject_sharp_thresh, hi_thresh, sh_thresh) =
         match input.theme {
             PhotoTheme::Portrait => (
-                input.subject_sharpness, // 人像完全看主体/焦点锐度，无视大光圈虚化
-                (100.0 - input.highlight_clip_pct * 2.4 - input.shadow_clip_pct * 0.9).clamp(0.0, 100.0),
+                subject_sharpness,
+                (100.0 - highlight_clip_pct * 2.4 - shadow_clip_pct * 0.9).clamp(0.0, 100.0),
                 20.0f32,
                 16.0f32,
                 48.0f32,
             ),
             PhotoTheme::Landscape => (
-                input.subject_sharpness * 0.55 + input.global_sharpness * 0.45,
-                (100.0 - input.highlight_clip_pct * 2.8 - input.shadow_clip_pct * 1.6).clamp(0.0, 100.0),
+                subject_sharpness * 0.55 + global_sharpness * 0.45,
+                (100.0 - highlight_clip_pct * 2.8 - shadow_clip_pct * 1.6).clamp(0.0, 100.0),
                 22.0f32,
                 14.0f32,
                 32.0f32,
             ),
             PhotoTheme::Animal => (
-                input.subject_sharpness * 0.85 + input.global_sharpness * 0.15,
-                (100.0 - input.highlight_clip_pct * 2.2 - input.shadow_clip_pct * 1.2).clamp(0.0, 100.0),
+                subject_sharpness * 0.85 + global_sharpness * 0.15,
+                (100.0 - highlight_clip_pct * 2.2 - shadow_clip_pct * 1.2).clamp(0.0, 100.0),
                 21.0f32,
                 18.0f32,
                 42.0f32,
             ),
             PhotoTheme::Night => (
-                input.subject_sharpness,
-                // 夜景放宽暗部阈值，避免把暗夜背景误判成欠曝废片
-                (100.0 - input.highlight_clip_pct * 2.2 - (input.shadow_clip_pct - 45.0).max(0.0) * 1.5)
+                subject_sharpness,
+                (100.0 - highlight_clip_pct * 2.2 - (shadow_clip_pct - 45.0).max(0.0) * 1.5)
                     .clamp(0.0, 100.0),
                 17.0f32,
                 18.0f32,
                 82.0f32,
             ),
             PhotoTheme::Food | PhotoTheme::General => (
-                input.subject_sharpness * 0.75 + input.global_sharpness * 0.25,
-                (100.0 - input.highlight_clip_pct * 2.3 - input.shadow_clip_pct * 1.3).clamp(0.0, 100.0),
+                subject_sharpness * 0.75 + global_sharpness * 0.25,
+                (100.0 - highlight_clip_pct * 2.3 - shadow_clip_pct * 1.3).clamp(0.0, 100.0),
                 19.0f32,
                 18.0f32,
                 45.0f32,
@@ -285,13 +295,13 @@ pub fn evaluate_culling(input: &CullingInput) -> CullingDecision {
         hard_reject = true;
         reasons.push("人物闭眼".into());
     }
-    if input.highlight_clip_pct >= hi_thresh {
+    if highlight_clip_pct >= hi_thresh {
         hard_reject = true;
-        reasons.push(format!("高光过曝 {:.0}%", input.highlight_clip_pct));
+        reasons.push(format!("高光过曝 {:.0}%", highlight_clip_pct));
     }
-    if input.shadow_clip_pct >= sh_thresh {
+    if shadow_clip_pct >= sh_thresh {
         hard_reject = true;
-        reasons.push(format!("暗部死黑 {:.0}%", input.shadow_clip_pct));
+        reasons.push(format!("暗部死黑 {:.0}%", shadow_clip_pct));
     }
     if input.is_utility {
         hard_reject = true;
@@ -300,7 +310,7 @@ pub fn evaluate_culling(input: &CullingInput) -> CullingDecision {
 
     // 3. 综合分计算
     let face_bonus = if input.has_face && !input.has_closed_eye {
-        let q = input.face_quality.unwrap_or(0.65).clamp(0.0, 1.0) * 100.0;
+        let q = input.face_quality.filter(|v| v.is_finite()).unwrap_or(0.65).clamp(0.0, 1.0) * 100.0;
         let smile = if input.has_smile { 8.0 } else { 0.0 };
         (q + smile).min(100.0)
     } else {
@@ -328,6 +338,7 @@ pub fn evaluate_culling(input: &CullingInput) -> CullingDecision {
     if input.is_raw {
         score = (score + 2.0).min(100.0);
     }
+    score = finite(score, 0.0, 0.0, 100.0);
 
     // 4. 映射为 1~5 星 + 留用/废片标记（结合连拍组相对竞争）
     let (mut rating, mut pick_flag) = if hard_reject {
@@ -354,10 +365,10 @@ pub fn evaluate_culling(input: &CullingInput) -> CullingDecision {
             }
             pick_flag = 1;
             reasons.push("连拍组最优".into());
-        } else {
-            // 同组非最优连拍降一档，避免整组全是 5 星
-            rating = (rating - 1).clamp(2, 4);
-            if rating <= 3 {
+        } else if rating > 1 {
+            // 同组非最优连拍降一档（绝不将原本 1 星废片反向提拔为 2 星）
+            rating = (rating - 1).clamp(1, 4);
+            if pick_flag > 0 && rating <= 3 {
                 pick_flag = 0;
             }
         }
@@ -465,29 +476,53 @@ fn patch_existing_xmp(existing: &str, rating: i32, label: &str) -> String {
             }
         }
     }
-    if !label.is_empty() {
-        if out.contains("xmp:Label=") {
-            out = replace_xml_attr(&out, "xmp:Label", label);
-        } else if let Some(pos) = out.find("xmp:Rating=") {
-            out.insert_str(pos, &format!("xmp:Label=\"{label}\" "));
-        }
+    if label.is_empty() {
+        out = remove_xml_attr(&out, "xmp:Label");
+    } else if find_xml_attr_span(&out, "xmp:Label").is_some() {
+        out = replace_xml_attr(&out, "xmp:Label", label);
+    } else if let Some(pos) = out.find("xmp:Rating=") {
+        out.insert_str(pos, &format!("xmp:Label=\"{label}\" "));
     }
     out
 }
 
-fn replace_xml_attr(xml: &str, attr_name: &str, new_val: &str) -> String {
-    let needle = format!("{attr_name}=\"");
-    if let Some(start) = xml.find(&needle) {
-        let val_start = start + needle.len();
-        if let Some(val_end_rel) = xml[val_start..].find('"') {
-            let mut res = String::with_capacity(xml.len() + 16);
-            res.push_str(&xml[..val_start]);
-            res.push_str(new_val);
-            res.push_str(&xml[val_start + val_end_rel..]);
-            return res;
+fn find_xml_attr_span(xml: &str, attr_name: &str) -> Option<(usize, usize, usize, char)> {
+    for quote in ['"', '\''] {
+        let needle = format!("{attr_name}={quote}");
+        if let Some(start) = xml.find(&needle) {
+            let val_start = start + needle.len();
+            if let Some(val_end_rel) = xml[val_start..].find(quote) {
+                return Some((start, val_start, val_start + val_end_rel, quote));
+            }
         }
     }
+    None
+}
+
+fn replace_xml_attr(xml: &str, attr_name: &str, new_val: &str) -> String {
+    if let Some((_, val_start, val_end, _)) = find_xml_attr_span(xml, attr_name) {
+        let mut res = String::with_capacity(xml.len() + new_val.len());
+        res.push_str(&xml[..val_start]);
+        res.push_str(new_val);
+        res.push_str(&xml[val_end..]);
+        return res;
+    }
     xml.to_string()
+}
+
+fn remove_xml_attr(xml: &str, attr_name: &str) -> String {
+    let Some((attr_start, _, val_end, _)) = find_xml_attr_span(xml, attr_name) else {
+        return xml.to_string();
+    };
+    let mut cut_start = attr_start;
+    let bytes = xml.as_bytes();
+    while cut_start > 0 && matches!(bytes[cut_start - 1], b' ' | b'\t' | b'\n' | b'\r') {
+        cut_start -= 1;
+    }
+    let mut res = String::with_capacity(xml.len());
+    res.push_str(&xml[..cut_start]);
+    res.push_str(&xml[val_end + 1..]);
+    res
 }
 
 #[cfg(test)]

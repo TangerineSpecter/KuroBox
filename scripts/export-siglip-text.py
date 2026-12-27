@@ -225,14 +225,6 @@ def load_reference_prompts() -> dict[str, list[float]]:
     return refs
 
 
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def build_lookup_tables(
     pieces: list[list[object]], eos_id: int, pad_id: int
 ) -> tuple[dict[str, tuple[int, float]], dict[int, int]]:
@@ -418,19 +410,9 @@ def main() -> int:
     OUT_ROOT.mkdir(parents=True, exist_ok=True)
     if ZIP_PATH.exists():
         ZIP_PATH.unlink()
-    with zipfile.ZipFile(ZIP_PATH, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        for file_path in sorted(STAGE_DIR.rglob("*")):
-            if file_path.is_file():
-                arcname = file_path.relative_to(OUT_ROOT)
-                zf.write(file_path, arcname)
+    from _model_export_common import zip_dir_with_report
 
-    zip_size = ZIP_PATH.stat().st_size
-    zip_sha = sha256_file(ZIP_PATH)
-    print("\n============================================================")
-    print(f"导出完成: {ZIP_PATH}")
-    print(f"压缩包大小: {zip_size / (1024 * 1024):.2f} MB ({zip_size:,} bytes)")
-    print(f"SHA-256:    {zip_sha}")
-    print("============================================================")
+    zip_dir_with_report(STAGE_DIR, ZIP_PATH, include_root=True)
     print("下一步：")
     print("1. 可直接在黑猫相册 -> 偏好设置 -> 本地智能搜图 -> 离线导入，选择:")
     print(f"   {STAGE_DIR}")

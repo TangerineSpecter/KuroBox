@@ -1,5 +1,5 @@
 mod index;
-pub use index::{clear as clear_index, search_by_vector};
+pub use index::search_by_vector;
 pub mod graph;
 mod model;
 pub mod text;

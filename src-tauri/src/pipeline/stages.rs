@@ -3,7 +3,7 @@ use crate::engine::cluster::{
     cluster_by_feature_vectors, cluster_by_phash, DisjointSet, HashCandidate, SimilarityLevel,
 };
 use crate::engine::dedup::{
-    compute_dhash_64, compute_full_blake3, compute_partial_hash, compute_quality_metrics,
+    compute_dhash_and_quality, compute_full_blake3, compute_partial_hash, compute_quality_metrics,
     hamming_distance,
 };
 use crate::engine::scoring::{
@@ -141,8 +141,7 @@ pub fn run_all_stages(
                 let Ok(img) = image::load_from_memory(&jpeg_bytes) else {
                     return (asset, None);
                 };
-                let dhash = compute_dhash_64(&img);
-                let (blur, exposure) = compute_quality_metrics(&img);
+                let (dhash, blur, exposure) = compute_dhash_and_quality(&img);
                 let (w, h) = if asset.width > 0 && asset.height > 0 {
                     (asset.width, asset.height)
                 } else {
@@ -427,7 +426,7 @@ pub fn run_all_stages(
     );
 
     let (groups_count, dup_count) =
-        run_clustering_and_scoring_with_progress(app, state, similarity_level)?;
+        run_clustering_and_scoring_inner(app, state, similarity_level, Some(exact_groups))?;
     emit_stage(app, state, 4, "Stage 4 · 生成分组与刷新标签", 0, 0);
     state.db.refresh_content_tags(|| cancelled(state))?;
     state.update_progress(|p| {
@@ -460,14 +459,33 @@ pub fn run_clustering_and_scoring_with_progress(
     state: &AppState,
     similarity_level: &str,
 ) -> Result<(usize, usize), String> {
+    run_clustering_and_scoring_inner(app, state, similarity_level, None)
+}
+
+fn run_clustering_and_scoring_inner(
+    app: Option<&AppHandle>,
+    state: &AppState,
+    similarity_level: &str,
+    precomputed_exact: Option<Vec<Vec<i64>>>,
+) -> Result<(usize, usize), String> {
     let mut assets = state.db.load_active_assets_for_pipeline()?;
-    let generated = state.db.with_conn(|c| {
+    let generated = state.db.with_read_conn(|c| {
         let mut stmt = c.prepare("SELECT target FROM ink_outputs")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         rows.collect::<Result<HashSet<_>, _>>()
     })?;
     assets.retain(|a| !generated.contains(&a.external_id));
-    let exact_groups = run_stage1_exact_dedup(state, &assets);
+    let exact_groups = match precomputed_exact {
+        Some(mut groups) => {
+            let active_ids: HashSet<i64> = assets.iter().map(|a| a.id).collect();
+            groups.retain_mut(|group| {
+                group.retain(|id| active_ids.contains(id));
+                group.len() >= 2
+            });
+            groups
+        }
+        None => run_stage1_exact_dedup(state, &assets),
+    };
     let dup_extra_count: usize = exact_groups.iter().map(|g| g.len().saturating_sub(1)).sum();
 
     let mut grouped_member_ids: HashSet<i64> = HashSet::new();
@@ -962,12 +980,41 @@ pub fn run_batch_vision_scoring(
             .filter_map(|row| score_single_row_with_vision(state, row))
             .collect();
 
-        for (row, aes, is_vis_util, blur, exposure, overall) in results {
-            if state
+        if !results.is_empty() {
+            let db_ok = state
                 .db
-                .update_asset_aesthetics_and_score(row.id, aes, is_vis_util, blur, exposure, overall)
-                .is_ok()
-            {
+                .with_conn(|conn| {
+                    let tx = conn.transaction()?;
+                    {
+                        let mut an_stmt = tx.prepare_cached(
+                            "INSERT INTO asset_analysis (asset_id, aesthetic_score, is_utility, blur_score, exposure_score, overall_score)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                             ON CONFLICT(asset_id) DO UPDATE SET
+                               aesthetic_score = excluded.aesthetic_score,
+                               is_utility = CASE WHEN excluded.is_utility = 1 THEN 1 ELSE asset_analysis.is_utility END,
+                               blur_score = COALESCE(excluded.blur_score, asset_analysis.blur_score),
+                               exposure_score = COALESCE(excluded.exposure_score, asset_analysis.exposure_score),
+                               overall_score = excluded.overall_score",
+                        )?;
+                        let mut stage_stmt = tx.prepare_cached(
+                            "UPDATE assets SET scan_stage = MAX(scan_stage, 3) WHERE id = ?1",
+                        )?;
+                        for (row, aes, is_vis_util, blur, exposure, overall) in &results {
+                            an_stmt.execute(rusqlite::params![
+                                row.id,
+                                aes,
+                                i32::from(*is_vis_util),
+                                blur,
+                                exposure,
+                                overall
+                            ])?;
+                            stage_stmt.execute(rusqlite::params![row.id])?;
+                        }
+                    }
+                    tx.commit()
+                })
+                .is_ok();
+            if db_ok {
                 updated_any = true;
             }
         }
@@ -1013,71 +1060,88 @@ fn run_stage1_exact_dedup(state: &AppState, assets: &[AssetScanRow]) -> Vec<Vec<
         .flatten()
         .collect();
 
-    // 并发算头尾 16KB 局部哈希
-    let partial_results: Vec<(i64, String, Option<[u8; 32]>)> = same_size_candidates
-        .par_iter()
-        .map(|a| {
-            let h = compute_partial_hash(Path::new(&a.external_id)).ok();
-            (a.id, a.external_id.clone(), h)
-        })
-        .collect();
-
-    let mut partial_buckets: HashMap<[u8; 32], Vec<(i64, String)>> = HashMap::new();
-    let mut partial_to_save: Vec<(i64, [u8; 32])> = Vec::new();
-    for (id, path, hash_opt) in partial_results {
-        if let Some(h) = hash_opt {
-            partial_to_save.push((id, h));
-            partial_buckets.entry(h).or_default().push((id, path));
+    // 优先复用数据库已持久化的 partial_hash，仅对缺失哈希的文件读盘计算
+    let mut partial_buckets: HashMap<[u8; 32], Vec<&AssetScanRow>> = HashMap::new();
+    let mut need_partial: Vec<&AssetScanRow> = Vec::new();
+    for &a in &same_size_candidates {
+        if let Some(h) = a.partial_hash {
+            partial_buckets.entry(h).or_default().push(a);
+        } else {
+            need_partial.push(a);
         }
     }
-    if !partial_to_save.is_empty() {
-        let _ = state.db.with_conn(|conn| {
-            let tx = conn.transaction()?;
-            {
-                let mut stmt = tx.prepare_cached(
-                    "UPDATE assets SET partial_hash = ?2, scan_stage = MAX(scan_stage, 1) WHERE id = ?1",
-                )?;
-                for (id, h) in &partial_to_save {
-                    stmt.execute(rusqlite::params![id, h.as_slice()])?;
-                }
+
+    if !need_partial.is_empty() {
+        let partial_results: Vec<(&AssetScanRow, Option<[u8; 32]>)> = need_partial
+            .par_iter()
+            .map(|&a| (a, compute_partial_hash(Path::new(&a.external_id)).ok()))
+            .collect();
+        let mut partial_to_save: Vec<(i64, [u8; 32])> = Vec::new();
+        for (asset, hash_opt) in partial_results {
+            if let Some(h) = hash_opt {
+                partial_to_save.push((asset.id, h));
+                partial_buckets.entry(h).or_default().push(asset);
             }
-            tx.commit()
-        });
+        }
+        if !partial_to_save.is_empty() {
+            let _ = state.db.with_conn(|conn| {
+                let tx = conn.transaction()?;
+                {
+                    let mut stmt = tx.prepare_cached(
+                        "UPDATE assets SET partial_hash = ?2, scan_stage = MAX(scan_stage, 1) WHERE id = ?1",
+                    )?;
+                    for (id, h) in &partial_to_save {
+                        stmt.execute(rusqlite::params![id, h.as_slice()])?;
+                    }
+                }
+                tx.commit()
+            });
+        }
     }
 
-    let collision_candidates: Vec<(i64, String)> = partial_buckets
+    let collision_candidates: Vec<&AssetScanRow> = partial_buckets
         .into_values()
         .filter(|g| g.len() >= 2)
         .flatten()
         .collect();
 
-    // 仅对局部哈希碰撞者算全量 BLAKE3
-    let full_results: Vec<(i64, Option<[u8; 32]>)> = collision_candidates
-        .par_iter()
-        .map(|(id, path)| (*id, compute_full_blake3(Path::new(path)).ok()))
-        .collect();
-
+    // 优先复用数据库已持久化的 blake3_hash，仅对缺失者读盘计算全量 BLAKE3
     let mut exact_buckets: HashMap<[u8; 32], Vec<i64>> = HashMap::new();
-    let mut full_to_save: Vec<(i64, [u8; 32])> = Vec::new();
-    for (id, hash_opt) in full_results {
-        if let Some(h) = hash_opt {
-            full_to_save.push((id, h));
-            exact_buckets.entry(h).or_default().push(id);
+    let mut need_full: Vec<&AssetScanRow> = Vec::new();
+    for &a in &collision_candidates {
+        if let Some(h) = a.blake3_hash {
+            exact_buckets.entry(h).or_default().push(a.id);
+        } else {
+            need_full.push(a);
         }
     }
-    if !full_to_save.is_empty() {
-        let _ = state.db.with_conn(|conn| {
-            let tx = conn.transaction()?;
-            {
-                let mut stmt = tx.prepare_cached(
-                    "UPDATE assets SET blake3_hash = ?2, scan_stage = MAX(scan_stage, 1) WHERE id = ?1",
-                )?;
-                for (id, h) in &full_to_save {
-                    stmt.execute(rusqlite::params![id, h.as_slice()])?;
-                }
+
+    if !need_full.is_empty() {
+        let full_results: Vec<(i64, Option<[u8; 32]>)> = need_full
+            .par_iter()
+            .map(|&a| (a.id, compute_full_blake3(Path::new(&a.external_id)).ok()))
+            .collect();
+        let mut full_to_save: Vec<(i64, [u8; 32])> = Vec::new();
+        for (id, hash_opt) in full_results {
+            if let Some(h) = hash_opt {
+                full_to_save.push((id, h));
+                exact_buckets.entry(h).or_default().push(id);
             }
-            tx.commit()
-        });
+        }
+        if !full_to_save.is_empty() {
+            let _ = state.db.with_conn(|conn| {
+                let tx = conn.transaction()?;
+                {
+                    let mut stmt = tx.prepare_cached(
+                        "UPDATE assets SET blake3_hash = ?2, scan_stage = MAX(scan_stage, 1) WHERE id = ?1",
+                    )?;
+                    for (id, h) in &full_to_save {
+                        stmt.execute(rusqlite::params![id, h.as_slice()])?;
+                    }
+                }
+                tx.commit()
+            });
+        }
     }
 
     exact_buckets
@@ -1093,13 +1157,17 @@ struct VideoHashCandidate {
     duration: f64,
 }
 
-/// 按视频时长排序后使用 1.2s 滑动窗口比对封面 dHash，避免大视频库 O(V^2) 退化。
+/// 按视频时长排序后使用 1.2s 滑动窗口比对封面 dHash（过滤 NaN/负时长防止破坏窗口单调性）。
 fn cluster_duplicate_videos(candidates: &[VideoHashCandidate]) -> Vec<Vec<i64>> {
-    if candidates.len() < 2 {
+    let mut sorted: Vec<VideoHashCandidate> = candidates
+        .iter()
+        .copied()
+        .filter(|c| c.duration.is_finite() && c.duration >= 0.0)
+        .collect();
+    if sorted.len() < 2 {
         return Vec::new();
     }
 
-    let mut sorted = candidates.to_vec();
     sorted.sort_by(|a, b| a.duration.total_cmp(&b.duration));
 
     let mut dsu = DisjointSet::new(sorted.len());
@@ -1190,6 +1258,52 @@ mod tests {
     use crate::db::repository::AssetQueryFilter;
     use crate::db::Database;
     use crate::scanner::local::LocalDirectorySource;
+
+    #[test]
+    fn replacing_same_size_file_invalidates_exact_group_and_cached_hashes() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(Database::open(Path::new(":memory:")).unwrap(), dir.path().join("thumbs"));
+        let mut items = ["a.jpg", "b.jpg"].map(|name| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"same").unwrap();
+            crate::scanner::MediaDescriptor {
+                source_type: "local".into(),
+                source_root: dir.path().to_string_lossy().into_owned(),
+                external_id: path.to_string_lossy().into_owned(),
+                filename: name.into(),
+                format_ext: "jpg".into(),
+                media_type: "image".into(),
+                is_cloud_only: false,
+                file_size: 4,
+                duration: 0.0,
+                mtime: 1,
+                taken_at: 1,
+                width: 1,
+                height: 1,
+                media_subtypes: 0,
+                content_id: None,
+            }
+        });
+        let load = || state.db.load_active_assets_for_pipeline().unwrap();
+        state.db.upsert_assets_batch(&items).unwrap();
+        assert_eq!(run_stage1_exact_dedup(&state, &load()).len(), 1);
+        state.db.with_conn(|conn| {
+            conn.execute_batch(
+                "INSERT INTO asset_groups(group_id, asset_id, group_type) SELECT 1, id, 'exact' FROM assets;
+                 UPDATE assets SET phash = 42, scan_stage = 3;",
+            )
+        }).unwrap();
+
+        std::fs::write(&items[1].external_id, b"diff").unwrap();
+        items[1].mtime += 1;
+        state.db.upsert_assets_batch(&items).unwrap();
+        let rows = load();
+        assert!(rows[0].partial_hash.is_some() && rows[0].blake3_hash.is_some());
+        assert!(rows[1].partial_hash.is_none() && rows[1].blake3_hash.is_none());
+        assert!(rows[1].phash.is_none());
+        assert!(state.db.query_asset_groups(None, 10).unwrap().is_empty());
+        assert!(run_stage1_exact_dedup(&state, &rows).is_empty());
+    }
 
     #[test]
     fn e2e_local_directory_pipeline_detects_exact_burst_raw_and_utility() {
@@ -1378,6 +1492,8 @@ mod tests {
             height: 900,
             media_subtypes: 0,
             content_id: None,
+            partial_hash: None,
+            blake3_hash: None,
             phash: Some(id),
             scan_stage,
             aesthetic_score: None,

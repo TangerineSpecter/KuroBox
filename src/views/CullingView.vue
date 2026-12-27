@@ -168,17 +168,18 @@ interface PruneSnapshot {
   prevActiveIndex: number;
 }
 
-const pendingMutationByAsset = new Map<number, Promise<void>>();
-const mutationSeqByAsset = new Map<number, number>();
+import { FieldMutationTracker } from "@/utils/stateInvariants";
 
-function nextMutationSeq(assetId: number): number {
-  const next = (mutationSeqByAsset.get(assetId) ?? 0) + 1;
-  mutationSeqByAsset.set(assetId, next);
-  return next;
+const fieldTracker = new FieldMutationTracker();
+const pendingMutationByAsset = new Map<number, Promise<void>>();
+let loadRequestSeq = 0;
+
+function nextMutationSeq(assetId: number, field: string): number {
+  return fieldTracker.begin(assetId, field);
 }
 
-function isLatestMutation(assetId: number, seq: number): boolean {
-  return mutationSeqByAsset.get(assetId) === seq;
+function isLatestMutation(assetId: number, field: string, seq: number): boolean {
+  return fieldTracker.isLatest(assetId, field, seq);
 }
 
 function enqueueAssetMutation(assetId: number, task: () => Promise<void>): Promise<void> {
@@ -222,6 +223,7 @@ function restorePrunedAsset(asset: CullingAssetDto, snapshot: PruneSnapshot | nu
 }
 
 async function loadAssets(keepAssetId?: number) {
+  const reqSeq = ++loadRequestSeq;
   loading.value = true;
   try {
     const page = await fetchCullingAssets({
@@ -235,6 +237,7 @@ async function loadAssets(keepAssetId?: number) {
       limit: 500,
       offset: 0
     });
+    if (reqSeq !== loadRequestSeq) return;
     items.value = page.items;
     totalCount.value = page.totalCount;
     summary.value = page.summary;
@@ -245,9 +248,13 @@ async function loadAssets(keepAssetId?: number) {
       activeIndex.value = Math.min(activeIndex.value, Math.max(0, page.items.length - 1));
     }
   } catch (err) {
-    library.showToast(`加载选片列表失败：${String(err)}`);
+    if (reqSeq === loadRequestSeq) {
+      library.showToast(`加载选片列表失败：${String(err)}`);
+    }
   } finally {
-    loading.value = false;
+    if (reqSeq === loadRequestSeq) {
+      loading.value = false;
+    }
   }
 }
 
@@ -274,55 +281,60 @@ async function handleRunAutoCulling() {
   }
 }
 
-async function applyRating(asset: CullingAssetDto, rating: number) {
-  const seq = nextMutationSeq(asset.id);
-  const prevAiRating = asset.aiRating;
-  const wasUnculled = prevAiRating === null;
-  const prevRating = asset.effectiveRating;
-  const prevUserRating = asset.userRating;
-  const prevFlag = asset.pickFlag;
-  const nextFlag =
-    rating === 0
-      ? prevFlag > 0
-        ? 0
-        : prevFlag
-      : rating >= 4
-        ? 1
-        : prevFlag < 0
-          ? 0
-          : prevFlag;
-
-  // 乐观更新当前条目与顶部统计计数，避免连续按键触发全量重载与焦点跳动
+async function runAssetMutation(
+  asset: CullingAssetDto,
+  field: "rating" | "pick" | "theme",
+  errorLabel: string,
+  applyOptimistic: () => { rollback: () => void; payload: Parameters<typeof invokeUpdateAssetCulling>[1] }
+) {
+  const seq = nextMutationSeq(asset.id, field);
+  const wasUnculled = asset.aiRating === null;
   if (wasUnculled) {
     asset.aiRating = 0;
     summary.value.culledCount += 1;
   }
-  if (prevRating !== rating) {
-    adjustRatingBucket(summary.value, prevRating, -1);
-    adjustRatingBucket(summary.value, rating, 1);
-  }
-  if (prevFlag !== nextFlag) {
-    adjustPickBucket(summary.value, prevFlag, asset.fileSize, -1);
-    adjustPickBucket(summary.value, nextFlag, asset.fileSize, 1);
-  }
-  asset.userRating = rating;
-  asset.effectiveRating = rating;
-  asset.pickFlag = nextFlag;
+  const { rollback, payload } = applyOptimistic();
   const pruned = pruneIfFilteredOut(asset);
 
   await enqueueAssetMutation(asset.id, async () => {
     try {
-      await invokeUpdateAssetCulling([asset.id], {
-        userRating: rating,
-        pickFlag: nextFlag
-      });
+      await invokeUpdateAssetCulling([asset.id], payload);
     } catch (err) {
-      if (isLatestMutation(asset.id, seq)) {
-        // 回滚乐观状态与列表位置
+      if (isLatestMutation(asset.id, field, seq)) {
         if (wasUnculled) {
           asset.aiRating = null;
           summary.value.culledCount = Math.max(0, summary.value.culledCount - 1);
         }
+        rollback();
+        restorePrunedAsset(asset, pruned);
+      }
+      library.showToast(`${errorLabel}：${String(err)}`);
+    }
+  });
+}
+
+async function applyRating(asset: CullingAssetDto, rating: number) {
+  const prevRating = asset.effectiveRating;
+  const prevUserRating = asset.userRating;
+  const prevFlag = asset.pickFlag;
+  const nextFlag =
+    rating === 0 ? (prevFlag > 0 ? 0 : prevFlag) : rating >= 4 ? 1 : prevFlag < 0 ? 0 : prevFlag;
+
+  await runAssetMutation(asset, "rating", "更新星级失败", () => {
+    if (prevRating !== rating) {
+      adjustRatingBucket(summary.value, prevRating, -1);
+      adjustRatingBucket(summary.value, rating, 1);
+    }
+    if (prevFlag !== nextFlag) {
+      adjustPickBucket(summary.value, prevFlag, asset.fileSize, -1);
+      adjustPickBucket(summary.value, nextFlag, asset.fileSize, 1);
+    }
+    asset.userRating = rating;
+    asset.effectiveRating = rating;
+    asset.pickFlag = nextFlag;
+    return {
+      payload: { userRating: rating, pickFlag: nextFlag },
+      rollback: () => {
         if (prevRating !== rating) {
           adjustRatingBucket(summary.value, rating, -1);
           adjustRatingBucket(summary.value, prevRating, 1);
@@ -334,56 +346,34 @@ async function applyRating(asset: CullingAssetDto, rating: number) {
         asset.userRating = prevUserRating;
         asset.effectiveRating = prevRating;
         asset.pickFlag = prevFlag;
-        restorePrunedAsset(asset, pruned);
       }
-      library.showToast(`更新星级失败：${String(err)}`);
-    }
+    };
   });
 }
 
 async function applyPickFlag(asset: CullingAssetDto, flag: -1 | 0 | 1) {
-  const seq = nextMutationSeq(asset.id);
-  const prevAiRating = asset.aiRating;
-  const wasUnculled = prevAiRating === null;
   const prevRating = asset.effectiveRating;
   const prevUserRating = asset.userRating;
   const prevFlag = asset.pickFlag;
   const nextRating = flag < 0 ? 1 : prevRating;
 
-  if (wasUnculled) {
-    asset.aiRating = 0;
-    summary.value.culledCount += 1;
-  }
-  if (prevFlag !== flag) {
-    adjustPickBucket(summary.value, prevFlag, asset.fileSize, -1);
-    adjustPickBucket(summary.value, flag, asset.fileSize, 1);
-  }
-  if (prevRating !== nextRating) {
-    adjustRatingBucket(summary.value, prevRating, -1);
-    adjustRatingBucket(summary.value, nextRating, 1);
-  }
-  asset.pickFlag = flag;
-  if (flag < 0) {
-    asset.userRating = 1;
-    asset.effectiveRating = 1;
-  } else {
-    asset.userRating = prevUserRating;
-    asset.effectiveRating = nextRating;
-  }
-  const pruned = pruneIfFilteredOut(asset);
-
-  await enqueueAssetMutation(asset.id, async () => {
-    try {
-      await invokeUpdateAssetCulling([asset.id], {
-        pickFlag: flag,
-        userRating: flag < 0 ? 1 : undefined
-      });
-    } catch (err) {
-      if (isLatestMutation(asset.id, seq)) {
-        if (wasUnculled) {
-          asset.aiRating = null;
-          summary.value.culledCount = Math.max(0, summary.value.culledCount - 1);
-        }
+  await runAssetMutation(asset, "pick", "更新留用/废片标记失败", () => {
+    if (prevFlag !== flag) {
+      adjustPickBucket(summary.value, prevFlag, asset.fileSize, -1);
+      adjustPickBucket(summary.value, flag, asset.fileSize, 1);
+    }
+    if (prevRating !== nextRating) {
+      adjustRatingBucket(summary.value, prevRating, -1);
+      adjustRatingBucket(summary.value, nextRating, 1);
+    }
+    asset.pickFlag = flag;
+    if (flag < 0) {
+      asset.userRating = 1;
+      asset.effectiveRating = 1;
+    }
+    return {
+      payload: { pickFlag: flag, userRating: flag < 0 ? 1 : undefined },
+      rollback: () => {
         if (prevFlag !== flag) {
           adjustPickBucket(summary.value, flag, asset.fileSize, -1);
           adjustPickBucket(summary.value, prevFlag, asset.fileSize, 1);
@@ -395,46 +385,26 @@ async function applyPickFlag(asset: CullingAssetDto, flag: -1 | 0 | 1) {
         asset.pickFlag = prevFlag;
         asset.userRating = prevUserRating;
         asset.effectiveRating = prevRating;
-        restorePrunedAsset(asset, pruned);
       }
-      library.showToast(`更新留用/废片标记失败：${String(err)}`);
-    }
+    };
   });
 }
 
 async function applyTheme(asset: CullingAssetDto, theme: PhotoThemeKey) {
   const prevTheme = asset.photoTheme;
   if (prevTheme === theme) return;
-
-  const seq = nextMutationSeq(asset.id);
-  const prevAiRating = asset.aiRating;
-  const wasUnculled = prevAiRating === null;
-
-  if (wasUnculled) {
-    asset.aiRating = 0;
-    summary.value.culledCount += 1;
-  }
-  adjustThemeBucket(summary.value, prevTheme, -1);
-  adjustThemeBucket(summary.value, theme, 1);
-  asset.photoTheme = theme;
-  const pruned = pruneIfFilteredOut(asset);
-
-  await enqueueAssetMutation(asset.id, async () => {
-    try {
-      await invokeUpdateAssetCulling([asset.id], { photoTheme: theme });
-    } catch (err) {
-      if (isLatestMutation(asset.id, seq)) {
-        if (wasUnculled) {
-          asset.aiRating = null;
-          summary.value.culledCount = Math.max(0, summary.value.culledCount - 1);
-        }
+  await runAssetMutation(asset, "theme", "更新题材失败", () => {
+    adjustThemeBucket(summary.value, prevTheme, -1);
+    adjustThemeBucket(summary.value, theme, 1);
+    asset.photoTheme = theme;
+    return {
+      payload: { photoTheme: theme },
+      rollback: () => {
         adjustThemeBucket(summary.value, theme, -1);
         adjustThemeBucket(summary.value, prevTheme, 1);
         asset.photoTheme = prevTheme;
-        restorePrunedAsset(asset, pruned);
       }
-      library.showToast(`更新题材失败：${String(err)}`);
-    }
+    };
   });
 }
 
@@ -1169,6 +1139,7 @@ onBeforeUnmount(() => {
     <Teleport to="body">
       <div
         v-if="cleanupConfirmOpen"
+        data-modal-open="true"
         class="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(24,22,18,0.5)] p-4 backdrop-blur-[2px]"
         role="dialog"
         aria-modal="true"

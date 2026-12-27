@@ -80,20 +80,25 @@ private func analyzeImage(
         return -2
     }
 
-    // 1. 提取 FeaturePrint 768 维浮点向量
+    // 1. 提取 FeaturePrint 768 维浮点向量（以实际 copyCount 作为长度，避免读取未初始化尾部内存 UB）
     if let observation = featureRequest.results?.first as? VNFeaturePrintObservation {
         let count = observation.elementCount
         if count > 0, observation.elementType == .float {
-            let ptr = UnsafeMutablePointer<Float>.allocate(capacity: count)
-            observation.data.withUnsafeBytes { rawBuffer in
+            let copyCount = observation.data.withUnsafeBytes { rawBuffer -> Int in
                 let floats = rawBuffer.bindMemory(to: Float.self)
-                let copyCount = min(count, floats.count)
-                for i in 0..<copyCount {
-                    ptr[i] = floats[i]
-                }
+                return min(count, floats.count)
             }
-            outResult.pointee.feature_vec_ptr = ptr
-            outResult.pointee.feature_vec_len = count
+            if copyCount > 0 {
+                let ptr = UnsafeMutablePointer<Float>.allocate(capacity: copyCount)
+                observation.data.withUnsafeBytes { rawBuffer in
+                    let floats = rawBuffer.bindMemory(to: Float.self)
+                    if let base = floats.baseAddress {
+                        ptr.initialize(from: base, count: copyCount)
+                    }
+                }
+                outResult.pointee.feature_vec_ptr = ptr
+                outResult.pointee.feature_vec_len = copyCount
+            }
         }
     }
 
@@ -212,14 +217,9 @@ public func mac_analyze_faces(
             }
         }
 
-        // 仅当 Vision 检测到人脸时再运行高开销的 CIDetector 提取闭眼/微笑属性
+        // 仅当 Vision 检测到人脸时再运行高开销的复用 CIDetector 提取闭眼/微笑属性
         if outResult.pointee.has_face, let ciImage = CIImage(data: data) {
-            let detector = CIDetector(
-                ofType: CIDetectorTypeFace,
-                context: nil,
-                options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]
-            )
-            let features = detector?.features(
+            let features = sharedFaceDetector?.features(
                 in: ciImage,
                 options: [
                     CIDetectorEyeBlink: true,
@@ -238,6 +238,20 @@ public func mac_analyze_faces(
     }
 }
 
+private let sharedFaceDetector: CIDetector? = CIDetector(
+    ofType: CIDetectorTypeFace,
+    context: nil,
+    options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]
+)
+
+private func makeOcrRequest() -> VNRecognizeTextRequest {
+    let textReq = VNRecognizeTextRequest()
+    textReq.recognitionLevel = .accurate
+    textReq.usesLanguageCorrection = false
+    textReq.recognitionLanguages = ["zh-Hans", "en-US"]
+    return textReq
+}
+
 /// 轻量单用途 Apple Vision 文字识别（中英双语高精度），用于后台全量 OCR 补全与大图按需提字。
 @_cdecl("mac_recognize_text_only")
 public func mac_recognize_text_only(
@@ -253,10 +267,7 @@ public func mac_recognize_text_only(
     return autoreleasepool {
         let data = Data(bytes: imageBytes, count: imageLen)
         let handler = VNImageRequestHandler(data: data, options: [:])
-        let textReq = VNRecognizeTextRequest()
-        textReq.recognitionLevel = .accurate
-        textReq.usesLanguageCorrection = false
-        textReq.recognitionLanguages = ["zh-Hans", "en-US"]
+        let textReq = makeOcrRequest()
 
         do {
             try handler.perform([textReq])

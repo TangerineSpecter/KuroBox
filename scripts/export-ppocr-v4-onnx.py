@@ -14,11 +14,11 @@
 
 from __future__ import annotations
 
-import hashlib
 import shutil
 import sys
-import zipfile
 from pathlib import Path
+
+from _model_export_common import zip_dir_with_report
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 OUT_ROOT = REPO_ROOT / ".kurobox"
@@ -28,14 +28,6 @@ ZIP_PATH = OUT_ROOT / "PP-OCRv4-onnx-offline.zip"
 DET_NAME = "ch_PP-OCRv4_det_infer.onnx"
 REC_NAME = "ch_PP-OCRv4_rec_infer.onnx"
 DICT_NAME = "ppocr_keys_v1.txt"
-
-
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def extract_dict_from_onnx(rec_onnx: Path, dest_dict: Path) -> bool:
@@ -88,15 +80,7 @@ def main() -> int:
     OUT_ROOT.mkdir(parents=True, exist_ok=True)
     if ZIP_PATH.exists():
         ZIP_PATH.unlink()
-    with zipfile.ZipFile(ZIP_PATH, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        for file_path in sorted(STAGE_DIR.rglob("*")):
-            if file_path.is_file():
-                zf.write(file_path, arcname=file_path.relative_to(STAGE_DIR).as_posix())
-
-    print("\n================ 打包完成 ================")
-    print(f"文件: {ZIP_PATH}")
-    print(f"大小: {ZIP_PATH.stat().st_size:,} bytes")
-    print(f"SHA256: {sha256_file(ZIP_PATH)}")
+    zip_dir_with_report(STAGE_DIR, ZIP_PATH, include_root=False)
     print("请上传至 GitHub Release tag: ppocr-v4-onnx-v1")
     return 0
 

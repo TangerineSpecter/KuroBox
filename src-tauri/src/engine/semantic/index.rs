@@ -95,7 +95,7 @@ pub fn sync(state: &AppState, app: Option<&AppHandle>) -> Result<(), String> {
 }
 
 pub fn open_view(state: &AppState) -> Result<Option<Index>, String> {
-    let has_vectors: bool = state.db.with_conn(|c| {
+    let has_vectors: bool = state.db.with_read_conn(|c| {
         c.query_row(
             "SELECT EXISTS(SELECT 1 FROM semantic_vectors WHERE model=?1)",
             [MODEL],
@@ -154,7 +154,7 @@ pub fn neighbors_with_scores(
     limit: usize,
     max_distance: f32,
 ) -> Result<Vec<(i64, f32)>, String> {
-    let exists: bool = state.db.with_conn(|c| {
+    let exists: bool = state.db.with_read_conn(|c| {
         c.query_row(
             "SELECT EXISTS(SELECT 1 FROM semantic_vectors WHERE asset_id=?1 AND model=?2)",
             (id, MODEL),
@@ -167,27 +167,7 @@ pub fn neighbors_with_scores(
     let Some(index) = open_view(state)? else {
         return Err("请先在偏好设置中完成增强分类".into());
     };
-    let mut query = vec![0f32; DIM];
-    if index
-        .get(id as u64, &mut query)
-        .map_err(|e| e.to_string())?
-        == 0
-    {
-        return Err("这张照片尚未建立语义索引".into());
-    }
-    let result = index
-        .search(&query, limit.saturating_add(1).max(2))
-        .map_err(|e| e.to_string())?;
-    let mut hits: Vec<(i64, f32)> = result
-        .keys
-        .into_iter()
-        .zip(result.distances)
-        .filter(|(k, d)| *k != id as u64 && *d <= max_distance)
-        .map(|(k, d)| (k as i64, (1.0 - d).clamp(0.0, 1.0)))
-        .collect();
-    hits.sort_by(|a, b| b.1.total_cmp(&a.1));
-    hits.truncate(limit);
-    Ok(hits)
+    search_in_view(&index, id, limit, max_distance)
 }
 
 pub fn neighbors(state: &AppState, id: i64) -> Result<Vec<i64>, String> {

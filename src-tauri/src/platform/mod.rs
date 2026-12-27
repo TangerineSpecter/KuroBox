@@ -3,6 +3,7 @@
 //! Windows 走 `platform::windows`（Win32/WIC/Shell + ONNX Runtime DirectML/CPU + PP-OCRv4）。
 
 pub mod exif_util;
+pub mod model_pkg;
 pub mod net;
 pub mod raw_preview;
 
@@ -106,6 +107,19 @@ pub fn decode_thumbnail_rust_oriented(path: &Path, max_pixel_size: u32) -> Resul
     Ok(cursor.into_inner())
 }
 
+#[cfg(target_os = "macos")]
+macro_rules! platform_dispatch {
+    ($mac:expr, $win:expr, $fallback:expr) => { $mac };
+}
+#[cfg(target_os = "windows")]
+macro_rules! platform_dispatch {
+    ($mac:expr, $win:expr, $fallback:expr) => { $win };
+}
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+macro_rules! platform_dispatch {
+    ($mac:expr, $win:expr, $fallback:expr) => { $fallback };
+}
+
 /// 跨平台视觉综合分析（特征向量、美学/工具图、场景标签、条码、OCR）。
 pub fn analyze_image_vision(
     image_bytes: &[u8],
@@ -113,109 +127,59 @@ pub fn analyze_image_vision(
     tags_only: bool,
     classify: bool,
 ) -> Result<VisionAnalysis, String> {
-    #[cfg(target_os = "macos")]
-    {
-        macos::analyze_image_vision(image_bytes, run_ocr, tags_only, classify)
-    }
-    #[cfg(target_os = "windows")]
-    {
-        windows::vision::analyze_image_vision(image_bytes, run_ocr, tags_only, classify)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = (image_bytes, run_ocr, tags_only, classify);
-        Err("当前平台不支持视觉分析".into())
-    }
+    platform_dispatch!(
+        macos::analyze_image_vision(image_bytes, run_ocr, tags_only, classify),
+        windows::vision::analyze_image_vision(image_bytes, run_ocr, tags_only, classify),
+        { let _ = (image_bytes, run_ocr, tags_only, classify); Err("当前平台不支持视觉分析".into()) }
+    )
 }
 
 /// 跨平台轻量美学评分与工具图判定。
 pub fn score_image_aesthetics(image_bytes: &[u8]) -> Result<(f32, bool), String> {
-    #[cfg(target_os = "macos")]
-    {
-        macos::score_image_aesthetics(image_bytes)
-    }
-    #[cfg(target_os = "windows")]
-    {
-        windows::vision::score_image_aesthetics(image_bytes)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = image_bytes;
-        Err("当前平台不支持美学评分".into())
-    }
+    platform_dispatch!(
+        macos::score_image_aesthetics(image_bytes),
+        windows::vision::score_image_aesthetics(image_bytes),
+        { let _ = image_bytes; Err("当前平台不支持美学评分".into()) }
+    )
 }
 
 /// 跨平台人脸质量/闭眼/微笑分析。
 pub fn analyze_faces(image_bytes: &[u8]) -> Result<FaceAnalysis, String> {
-    #[cfg(target_os = "macos")]
-    {
-        macos::analyze_faces(image_bytes)
-    }
-    #[cfg(target_os = "windows")]
-    {
-        windows::vision::analyze_faces(image_bytes)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = image_bytes;
-        Ok(FaceAnalysis::default())
-    }
+    platform_dispatch!(
+        macos::analyze_faces(image_bytes),
+        windows::vision::analyze_faces(image_bytes),
+        { let _ = image_bytes; Ok(FaceAnalysis::default()) }
+    )
 }
 
 /// 跨平台全文 OCR 文字识别（上限 4000 字符，按换行拼接）。
 pub fn recognize_text_only(image_bytes: &[u8]) -> Result<Option<String>, String> {
-    #[cfg(target_os = "macos")]
-    {
-        macos::recognize_text_only(image_bytes)
-    }
-    #[cfg(target_os = "windows")]
-    {
-        windows::ocr::recognize_text_only(image_bytes)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = image_bytes;
-        Err("当前平台不支持 OCR 文字识别".into())
-    }
+    platform_dispatch!(
+        macos::recognize_text_only(image_bytes),
+        windows::ocr::recognize_text_only(image_bytes),
+        { let _ = image_bytes; Err("当前平台不支持 OCR 文字识别".into()) }
+    )
 }
 
 /// 跨平台应用动态 SVG 图标设置。
 pub fn set_app_icon_svg(app: Option<&AppHandle>, svg_bytes: &[u8]) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = app;
-        macos::set_app_icon_svg(svg_bytes)
-    }
-    #[cfg(target_os = "windows")]
-    {
-        windows::icon::set_app_icon_svg(app, svg_bytes)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = (app, svg_bytes);
-        Ok(())
-    }
+    platform_dispatch!(
+        { let _ = app; macos::set_app_icon_svg(svg_bytes) },
+        windows::icon::set_app_icon_svg(app, svg_bytes),
+        { let _ = (app, svg_bytes); Ok(()) }
+    )
 }
 
 /// 在系统文件管理器中定位并高亮文件。
 pub fn reveal_in_file_manager(path: &str) -> Result<(), String> {
-    let p = Path::new(path);
-    if !p.exists() {
+    if !Path::new(path).exists() {
         return Err("文件不存在或已被移动".into());
     }
-    #[cfg(target_os = "macos")]
-    {
-        macos::reveal_in_file_manager(path)
-    }
-    #[cfg(target_os = "windows")]
-    {
-        windows::fs::reveal_in_file_manager(path)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = path;
-        Ok(())
-    }
+    platform_dispatch!(
+        macos::reveal_in_file_manager(path),
+        windows::fs::reveal_in_file_manager(path),
+        { let _ = path; Ok(()) }
+    )
 }
 
 /// 打开指定目录（用于导出完成后展示目标文件夹）。

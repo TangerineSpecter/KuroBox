@@ -358,15 +358,7 @@ const OCR_FILES: &[(&str, u64, &str)] = &[
 ];
 
 fn verify_archive_sha(path: &Path, expected: &str) -> bool {
-    if expected.is_empty() {
-        return false;
-    }
-    use sha2::{Digest, Sha256};
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return false;
-    };
-    let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher).is_ok() && format!("{:x}", hasher.finalize()) == expected
+    crate::platform::model_pkg::verify_file_sha256(path, expected)
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

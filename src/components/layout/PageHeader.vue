@@ -86,10 +86,13 @@ function onInputEsc(e: KeyboardEvent) {
 
 function onShortcutKey(e: KeyboardEvent) {
   if (
+    e.defaultPrevented ||
+    e.isComposing ||
     lightbox.isOpen ||
     cleanup.modalOpen ||
     settingsStore.settingsModalOpen ||
-    settingsStore.scanSourceModalOpen
+    settingsStore.scanSourceModalOpen ||
+    Boolean(document.querySelector('dialog[open], [data-modal-open="true"]'))
   ) {
     return;
   }

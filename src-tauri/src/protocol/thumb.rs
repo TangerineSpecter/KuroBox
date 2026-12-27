@@ -375,7 +375,7 @@ fn cached_jpeg_max_side(bytes: &[u8]) -> Option<u32> {
     Some(w.max(h))
 }
 
-fn min_acceptable_side(max_pixel_size: u32, asset_max_side: u32) -> u32 {
+pub(crate) fn min_acceptable_side(max_pixel_size: u32, asset_max_side: u32) -> u32 {
     let expected = if asset_max_side > 0 {
         max_pixel_size.min(asset_max_side)
     } else {
@@ -385,7 +385,7 @@ fn min_acceptable_side(max_pixel_size: u32, asset_max_side: u32) -> u32 {
     (expected * ratio) / 100
 }
 
-fn is_thumb_undersized(bytes: &[u8], max_pixel_size: u32, asset_max_side: u32) -> bool {
+pub(crate) fn is_thumb_undersized(bytes: &[u8], max_pixel_size: u32, asset_max_side: u32) -> bool {
     let Some(actual_max_side) = cached_jpeg_max_side(bytes) else {
         return false;
     };

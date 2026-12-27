@@ -14,10 +14,11 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import shutil
 import zipfile
 from pathlib import Path
+
+from _model_export_common import quantize_weights_dq_int8, sha256_file
 
 MODEL_ID = "google/siglip2-base-patch16-256"
 REVISION = "3f9f96cb90da5dbc758b01813f2f6f1aee24c1ab"
@@ -28,85 +29,6 @@ STAGE_DIR = OUT_ROOT / "SigLIP2-onnx"
 ZIP_PATH = OUT_ROOT / "SigLIP2-onnx-offline.zip"
 LICENSE_FILE = REPO_ROOT / "src-tauri" / "resources" / "SigLIP-LICENSE"
 NOTICE_FILE = REPO_ROOT / "src-tauri" / "resources" / "SigLIP-NOTICE"
-
-
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def quantize_weights_dq_int8(model_in: Path, model_out: Path, min_elems: int = 512) -> int:
-    """标准 ONNX opset 17 per-channel 对称 INT8 仅权重量化（DequantizeLinear + FP32 算子）。
-
-    与 macOS CoreML `linear_quantize_weights` 数学等价，避免动态激活量化带来的精度退化，
-    且 100% 为标准 ONNX 算子，兼容 Windows DirectML GPU 与 CPU。
-    """
-    import numpy as np
-    import onnx
-    from onnx import TensorProto, helper, numpy_helper
-
-    model = onnx.load(str(model_in))
-    graph = model.graph
-    new_inits = []
-    dq_nodes = []
-    replaced: dict[str, str] = {}
-    q_count = 0
-
-    for init in graph.initializer:
-        if init.data_type == TensorProto.FLOAT and len(init.dims) >= 2:
-            arr = numpy_helper.to_array(init)
-            if arr.size >= min_elems:
-                axis = 0
-                for node in graph.node:
-                    if init.name in node.input:
-                        if node.op_type == "MatMul" and len(node.input) > 1 and node.input[1] == init.name and arr.ndim == 2:
-                            axis = 1
-                        break
-                reduce_axes = tuple(i for i in range(arr.ndim) if i != axis)
-                max_abs = np.max(np.abs(arr), axis=reduce_axes)
-                scale = np.where(max_abs > 1e-12, max_abs / 127.0, 1.0).astype(np.float32)
-                bcast_shape = [1] * arr.ndim
-                bcast_shape[axis] = arr.shape[axis]
-                q = np.clip(np.round(arr / scale.reshape(bcast_shape)), -127, 127).astype(np.int8)
-
-                q_name = f"{init.name}_int8"
-                s_name = f"{init.name}_scale"
-                zp_name = f"{init.name}_zp"
-                dq_out = f"{init.name}_dq"
-
-                new_inits.append(numpy_helper.from_array(q, name=q_name))
-                new_inits.append(numpy_helper.from_array(scale, name=s_name))
-                new_inits.append(numpy_helper.from_array(np.zeros_like(scale, dtype=np.int8), name=zp_name))
-                dq_nodes.append(
-                    helper.make_node(
-                        "DequantizeLinear",
-                        inputs=[q_name, s_name, zp_name],
-                        outputs=[dq_out],
-                        name=f"{init.name}_DequantizeLinear",
-                        axis=axis,
-                    )
-                )
-                replaced[init.name] = dq_out
-                q_count += 1
-                continue
-        new_inits.append(init)
-
-    for node in graph.node:
-        for i, inp in enumerate(node.input):
-            if inp in replaced:
-                node.input[i] = replaced[inp]
-
-    del graph.initializer[:]
-    graph.initializer.extend(new_inits)
-    for idx, dq in enumerate(dq_nodes):
-        graph.node.insert(idx, dq)
-
-    onnx.save(model, str(model_out))
-    onnx.checker.check_model(str(model_out))
-    return q_count
 
 
 def main() -> None:

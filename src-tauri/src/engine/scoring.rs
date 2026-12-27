@@ -41,13 +41,18 @@ pub struct SingleAssetScoreInput<'a> {
     pub is_utility: bool,
 }
 
+#[inline]
+fn sanitize_opt(opt: Option<f32>, default: f32, lo: f32, hi: f32) -> f32 {
+    opt.filter(|v| v.is_finite()).unwrap_or(default).clamp(lo, hi)
+}
+
 fn compute_score_internal(input: &SingleAssetScoreInput<'_>, px_ratio: f32) -> f32 {
-    let blur = input.blur_score.unwrap_or(55.0).clamp(0.0, 100.0);
-    let exposure = input.exposure_score.unwrap_or(75.0).clamp(0.0, 100.0);
+    let blur = sanitize_opt(input.blur_score, 55.0, 0.0, 100.0);
+    let exposure = sanitize_opt(input.exposure_score, 75.0, 0.0, 100.0);
     let q_i = blur * 0.72 + exposure * 0.28;
 
     let f_i = if input.has_face {
-        let base = input.face_quality.unwrap_or(0.6).clamp(0.0, 1.0) * 85.0;
+        let base = sanitize_opt(input.face_quality, 0.6, 0.0, 1.0) * 85.0;
         let smile_bonus = if input.has_smile { 15.0 } else { 0.0 };
         (base + smile_bonus).min(100.0)
     } else {
@@ -66,10 +71,11 @@ fn compute_score_internal(input: &SingleAssetScoreInput<'_>, px_ratio: f32) -> f
     if input.media_subtypes & SUBTYPE_LIVE_PHOTO != 0 {
         m_i += 5.0;
     }
-    m_i += px_ratio.clamp(0.0, 1.0) * 20.0;
+    let safe_px_ratio = if px_ratio.is_finite() { px_ratio.clamp(0.0, 1.0) } else { 0.0 };
+    m_i += safe_px_ratio * 20.0;
     let m_i = m_i.min(100.0);
 
-    let raw_score = match input.aesthetic_score {
+    let raw_score = match input.aesthetic_score.filter(|v| v.is_finite()) {
         Some(raw) => {
             let a_i = ((raw + 1.0) * 50.0).clamp(0.0, 100.0);
             if input.has_face {
@@ -98,15 +104,19 @@ fn compute_score_internal(input: &SingleAssetScoreInput<'_>, px_ratio: f32) -> f
         penalty += 18.0;
     }
 
-    let final_score = (raw_score - penalty).clamp(0.0, 100.0);
+    let final_score = if raw_score.is_finite() {
+        (raw_score - penalty).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
     (final_score * 10.0).round() / 10.0
 }
 
 /// 单张图片的 0~100 综合评分（融合 Apple Vision 美学分、清晰度/曝光、人脸质量与元数据）。
 pub fn compute_asset_overall_score(input: &SingleAssetScoreInput<'_>) -> f32 {
-    let pixels = (input.width.max(0) as f32) * (input.height.max(0) as f32);
-    let px_ratio = if pixels > 0.0 {
-        (pixels / 12_000_000.0).clamp(0.25, 1.0)
+    let pixels = (input.width.max(0) as i64) * (input.height.max(0) as i64);
+    let px_ratio = if pixels > 0 {
+        (pixels as f32 / 12_000_000.0).clamp(0.25, 1.0)
     } else {
         0.5
     };
@@ -122,26 +132,27 @@ pub fn score_group_candidates(candidates: &[ScoringCandidate]) -> Vec<ScoredCand
 
     let max_pixels = candidates
         .iter()
-        .map(|c| (c.width as i64) * (c.height as i64))
+        .map(|c| (c.width.max(0) as i64) * (c.height.max(0) as i64))
         .max()
         .unwrap_or(1)
         .max(1) as f32;
 
     let max_blur = candidates
         .iter()
-        .filter_map(|c| c.blur_score)
+        .filter_map(|c| c.blur_score.filter(|v| v.is_finite()))
         .fold(0.0f32, f32::max);
 
     let max_aesthetic = candidates
         .iter()
-        .filter_map(|c| c.aesthetic_score)
+        .filter_map(|c| c.aesthetic_score.filter(|v| v.is_finite()))
         .fold(f32::NEG_INFINITY, f32::max);
 
     let mut scored: Vec<ScoredCandidate> = candidates
         .iter()
         .map(|c| {
-            let px_ratio =
-                (((c.width as i64) * (c.height as i64)) as f32 / max_pixels).clamp(0.0, 1.0);
+            let px_ratio = (((c.width.max(0) as i64) * (c.height.max(0) as i64)) as f32
+                / max_pixels)
+                .clamp(0.0, 1.0);
             let final_score = compute_score_internal(
                 &SingleAssetScoreInput {
                     width: c.width,

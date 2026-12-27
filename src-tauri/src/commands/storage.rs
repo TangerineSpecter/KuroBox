@@ -415,15 +415,24 @@ impl Inventory {
     }
     fn remove(&self, accept: impl Fn(&Entry) -> bool, all: bool) -> Vec<String> {
         let mut errors = vec![];
+        // 对同一父目录仅校验一次祖先符号链接，消除 5 万缩略图场景下的 40 万次冗余 lstat
+        let mut verified_parents: HashMap<PathBuf, bool> = HashMap::new();
         for f in self.files.iter().filter(|f| accept(f)) {
             let p = &f.path;
+            let parent_ok = match p.parent() {
+                Some(par) => *verified_parents
+                    .entry(par.to_path_buf())
+                    .or_insert_with(|| safe_root(par)),
+                None => false,
+            };
             let check = fs::symlink_metadata(p);
             match check {
                 Ok(m)
-                    if m.is_file()
+                    if parent_ok
+                        && m.is_file()
+                        && !m.file_type().is_symlink()
                         && identity(&m, p) == f.id
-                        && m.modified().ok() == Some(f.modified)
-                        && safe_root(p) =>
+                        && m.modified().ok() == Some(f.modified) =>
                 {
                     if let Err(e) = fs::remove_file(p) {
                         warn(&mut errors, p, e)

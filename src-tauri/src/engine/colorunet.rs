@@ -4,7 +4,6 @@ use image::{
     GrayImage, RgbImage,
 };
 use ort::{session::Session, value::Tensor};
-use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 
 const ARCHIVE_URL: &str = "https://github.com/TangerineSpecter/KuroBox/releases/download/colorunet-fp16-v1/ColorUNet-offline.zip";
@@ -32,11 +31,7 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 fn valid(path: &Path, sha: &str) -> bool {
-    let Ok(mut f) = fs::File::open(path) else {
-        return false;
-    };
-    let mut hash = Sha256::new();
-    std::io::copy(&mut f, &mut hash).is_ok() && format!("{:x}", hash.finalize()) == sha
+    crate::platform::model_pkg::verify_file_sha256(path, sha)
 }
 pub fn installed(dir: &Path, reference: bool) -> bool {
     FILES[..if reference { 3 } else { 2 }]

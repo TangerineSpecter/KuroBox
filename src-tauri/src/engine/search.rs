@@ -193,9 +193,13 @@ pub fn parse_query(raw: &str) -> ParsedQuery {
 }
 
 fn remove_case_insensitive(input: &str, needle: &str) -> String {
+    if needle.is_empty() {
+        return input.to_string();
+    }
     if needle.is_ascii() {
-        let lower = input.to_lowercase();
-        let needle_l = needle.to_lowercase();
+        // 使用 to_ascii_lowercase 保证字节长度与 UTF-8 字符边界与 input 严格 1:1（避免 'İ' 等展开字符 panic）
+        let lower = input.to_ascii_lowercase();
+        let needle_l = needle.to_ascii_lowercase();
         let mut out = String::with_capacity(input.len());
         let mut cursor = 0;
         while let Some(pos) = lower[cursor..].find(&needle_l) {
@@ -302,7 +306,7 @@ fn append_asset_filters(
     }
 }
 
-/// 从完整 OCR 文本中提取包含关键词的上下文片段（约 80 字符）。
+/// 从完整 OCR 文本中提取包含关键词的上下文片段（约 80 字符；安全处理所有 Unicode 展开字符）。
 pub fn extract_ocr_snippet(ocr_text: &str, terms: &[String]) -> Option<String> {
     let trimmed = ocr_text.trim();
     if trimmed.is_empty() {
@@ -314,18 +318,30 @@ pub fn extract_ocr_snippet(ocr_text: &str, terms: &[String]) -> Option<String> {
         .filter(|l| !l.is_empty())
         .collect::<Vec<_>>()
         .join(" · ");
-    let lower = compact.to_lowercase();
     let chars: Vec<char> = compact.chars().collect();
+    // 构造逐字符小写化并记录对应的原始字符索引，防止 'İ' 等 1->N 小写展开引发越界 panic
+    let mut lower_chars: Vec<char> = Vec::with_capacity(chars.len());
+    let mut lower_to_orig: Vec<usize> = Vec::with_capacity(chars.len());
+    for (orig_idx, &ch) in chars.iter().enumerate() {
+        for lc in ch.to_lowercase() {
+            lower_chars.push(lc);
+            lower_to_orig.push(orig_idx);
+        }
+    }
 
     for term in terms {
-        let t = term.to_lowercase();
-        if t.is_empty() {
+        let t_chars: Vec<char> = term.to_lowercase().chars().collect();
+        if t_chars.is_empty() || t_chars.len() > lower_chars.len() {
             continue;
         }
-        if let Some(byte_pos) = lower.find(&t) {
-            let char_pos = lower[..byte_pos].chars().count();
-            let start = char_pos.saturating_sub(24);
-            let end = (char_pos + term.chars().count() + 48).min(chars.len());
+        if let Some(match_pos) = lower_chars
+            .windows(t_chars.len())
+            .position(|w| w == t_chars.as_slice())
+        {
+            let orig_start = lower_to_orig[match_pos];
+            let orig_end = lower_to_orig[match_pos + t_chars.len() - 1] + 1;
+            let start = orig_start.saturating_sub(24);
+            let end = (orig_end + 48).min(chars.len());
             let mut snippet: String = chars[start..end].iter().collect();
             if start > 0 {
                 snippet = format!("…{snippet}");
@@ -419,7 +435,7 @@ pub fn hybrid_search(state: &AppState, req: &SearchRequest) -> Result<SearchResp
              LIMIT ?{lim_p}",
             clauses.join(" AND ")
         );
-        let ids: Vec<i64> = state.db.with_conn(|conn| {
+        let ids: Vec<i64> = state.db.with_read_conn(|conn| {
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt
                 .query_map(params_from_iter(binds.iter()), |r| r.get(0))?
@@ -462,7 +478,7 @@ pub fn hybrid_search(state: &AppState, req: &SearchRequest) -> Result<SearchResp
     let mut ocr_ranks: HashMap<i64, (usize, String, bool)> = HashMap::new(); // id -> (rank, ocr_text, hit_in_ocr)
     if mode != "semantic" && !terms.is_empty() {
         let all_ge_3 = terms.iter().all(|t| t.chars().count() >= 3);
-        let ocr_rows: Vec<(i64, String, String)> = state.db.with_conn(|conn| {
+        let ocr_rows: Vec<(i64, String, String)> = state.db.with_read_conn(|conn| {
             if all_ge_3 {
                 let match_expr = terms
                     .iter()
@@ -498,39 +514,81 @@ pub fn hybrid_search(state: &AppState, req: &SearchRequest) -> Result<SearchResp
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 Ok(rows)
             } else {
-                // 1~2 字中文短词走精准 INSTR 回退，并将所有词的 AND 条件与结构化过滤全部下推到 SQL
-                let mut clauses = vec!["a.deleted_at IS NULL".to_string()];
-                let mut binds: Vec<Value> = Vec::new();
+                // 1~2 字中文短词：先走 ocr_status = 1 稀疏部分索引（跳过 85%+ 无字图）再与文件名匹配并集
+                let mut ocr_clauses = vec![
+                    "a.deleted_at IS NULL".to_string(),
+                    "an.ocr_status = 1".to_string(),
+                ];
+                let mut ocr_binds: Vec<Value> = Vec::new();
                 for term in &terms {
-                    let p = binds.len() + 1;
-                    binds.push(Value::Text(term.to_lowercase()));
-                    clauses.push(format!(
-                        "(INSTR(LOWER(COALESCE(an.ocr_text, an.ocr_summary, '')), ?{p}) > 0 OR INSTR(LOWER(a.filename), ?{p}) > 0)"
+                    let p = ocr_binds.len() + 1;
+                    ocr_binds.push(Value::Text(term.to_lowercase()));
+                    ocr_clauses.push(format!(
+                        "INSTR(LOWER(COALESCE(an.ocr_text, an.ocr_summary, '')), ?{p}) > 0"
                     ));
                 }
                 append_asset_filters(
-                    &mut clauses,
-                    &mut binds,
+                    &mut ocr_clauses,
+                    &mut ocr_binds,
                     effective_media_type.as_deref(),
                     &parsed,
                     req.source_root.as_deref(),
                 );
-                let sql = format!(
-                    "SELECT a.id, COALESCE(a.filename, ''), COALESCE(an.ocr_text, an.ocr_summary, '')
-                     FROM assets a
-                     LEFT JOIN asset_analysis an ON an.asset_id = a.id
+                let ocr_sql = format!(
+                    "SELECT a.id, COALESCE(a.filename, ''), COALESCE(an.ocr_text, an.ocr_summary, ''), COALESCE(a.taken_at, a.mtime) AS ts
+                     FROM asset_analysis an
+                     JOIN assets a ON a.id = an.asset_id
                      WHERE {}
-                     ORDER BY (INSTR(LOWER(COALESCE(an.ocr_text, an.ocr_summary, '')), ?1) > 0) DESC,
-                              COALESCE(a.taken_at, a.mtime) DESC
+                     ORDER BY ts DESC
                      LIMIT 240",
-                    clauses.join(" AND ")
+                    ocr_clauses.join(" AND ")
                 );
-                let mut stmt = conn.prepare(&sql)?;
-                let rows = stmt
-                    .query_map(params_from_iter(binds.iter()), |r| {
+                let mut stmt = conn.prepare(&ocr_sql)?;
+                let mut rows: Vec<(i64, String, String)> = stmt
+                    .query_map(params_from_iter(ocr_binds.iter()), |r| {
                         Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                     })?
-                    .collect::<rusqlite::Result<Vec<(i64, String, String)>>>()?;
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+
+                if rows.len() < 240 {
+                    let remain = (240 - rows.len()) as i64;
+                    let mut fn_clauses = vec!["a.deleted_at IS NULL".to_string()];
+                    let mut fn_binds: Vec<Value> = Vec::new();
+                    for term in &terms {
+                        let p = fn_binds.len() + 1;
+                        fn_binds.push(Value::Text(term.to_lowercase()));
+                        fn_clauses.push(format!("INSTR(LOWER(a.filename), ?{p}) > 0"));
+                    }
+                    append_asset_filters(
+                        &mut fn_clauses,
+                        &mut fn_binds,
+                        effective_media_type.as_deref(),
+                        &parsed,
+                        req.source_root.as_deref(),
+                    );
+                    let lim_p = fn_binds.len() + 1;
+                    fn_binds.push(Value::Integer(remain));
+                    let fn_sql = format!(
+                        "SELECT a.id, COALESCE(a.filename, ''), ''
+                         FROM assets a
+                         WHERE {}
+                         ORDER BY COALESCE(a.taken_at, a.mtime) DESC
+                         LIMIT ?{lim_p}",
+                        fn_clauses.join(" AND ")
+                    );
+                    let mut fn_stmt = conn.prepare(&fn_sql)?;
+                    let fn_rows = fn_stmt
+                        .query_map(params_from_iter(fn_binds.iter()), |r| {
+                            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                        })?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    let mut seen: HashSet<i64> = rows.iter().map(|r| r.0).collect();
+                    for r in fn_rows {
+                        if seen.insert(r.0) {
+                            rows.push(r);
+                        }
+                    }
+                }
                 Ok(rows)
             }
         })?;

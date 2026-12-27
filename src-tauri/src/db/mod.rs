@@ -3,15 +3,19 @@ pub mod repository;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 const MIGRATION_VERSION_KEY: &str = "db_migration_version";
-const CURRENT_MIGRATION_VERSION: i64 = 1;
+const HASH_MIGRATION_VERSION: i64 = 2;
 
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
     read_conn: Arc<Mutex<Option<Connection>>>,
+    mutation_gen: Arc<AtomicU64>,
+    overview_cache: Arc<Mutex<Option<(u64, i64, repository::LibraryOverview)>>>,
+    ocr_counts_cache: Arc<Mutex<Option<(u64, (i64, i64, i64, i64))>>>,
 }
 
 impl Database {
@@ -26,25 +30,14 @@ impl Database {
 
         let conn = Connection::open(db_path)
             .map_err(|e| format!("failed to open SQLite database: {e}"))?;
+        let _ = conn.execute_batch("PRAGMA busy_timeout = 5000;");
 
         ensure_migrations(&conn).map_err(|e| format!("failed to migrate SQLite schema: {e}"))?;
 
-        conn.execute_batch(include_str!("schema.sql"))
-            .map_err(|e| format!("failed to initialize SQLite schema: {e}"))?;
+        let current_ver = initialize_schema(&conn)
+            .map_err(|e| format!("初始化数据库失败：{e}"))?;
 
-        let current_ver: i64 = conn
-            .query_row(
-                "SELECT value FROM app_settings WHERE key = ?1",
-                [MIGRATION_VERSION_KEY],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()
-            .ok()
-            .flatten()
-            .and_then(|s| s.parse::<i64>().ok())
-            .unwrap_or(0);
-
-        if current_ver < CURRENT_MIGRATION_VERSION {
+        if current_ver < 1 {
             backfill_overall_scores(&conn)
                 .map_err(|e| format!("failed to backfill overall scores: {e}"))?;
 
@@ -60,12 +53,8 @@ impl Database {
             backfill_cleanup_log_filenames(&conn)
                 .map_err(|e| format!("failed to backfill cleanup log filenames: {e}"))?;
 
-            conn.execute(
-                "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (MIGRATION_VERSION_KEY, CURRENT_MIGRATION_VERSION.to_string()),
-            )
-            .map_err(|e| format!("failed to record migration version: {e}"))?;
+            // 旧版回填成功后再记录版本，失败时下次启动仍会重试。
+            record_migration_version(&conn).map_err(|e| format!("记录迁移版本失败：{e}"))?;
         } else {
             // 仅做轻量增量检查：将新满 90 天的普通截图归入 old_screenshot（走窄条件，不扫全表）
             let _ = backfill_rolling_old_screenshots(&conn);
@@ -92,7 +81,44 @@ impl Database {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             read_conn: Arc::new(Mutex::new(reader)),
+            mutation_gen: Arc::new(AtomicU64::new(1)),
+            overview_cache: Arc::new(Mutex::new(None)),
+            ocr_counts_cache: Arc::new(Mutex::new(None)),
         })
+    }
+
+    pub fn mutation_gen(&self) -> u64 {
+        self.mutation_gen.load(Ordering::Acquire)
+    }
+
+    pub fn cached_overview(&self, threshold_mb: i64) -> Option<repository::LibraryOverview> {
+        let gen = self.mutation_gen();
+        let guard = self.overview_cache.lock().ok()?;
+        let (cached_gen, cached_mb, ref ov) = *guard.as_ref()?;
+        (cached_gen == gen && cached_mb == threshold_mb).then(|| ov.clone())
+    }
+
+    pub fn store_overview(&self, gen: u64, threshold_mb: i64, ov: repository::LibraryOverview) {
+        if self.mutation_gen() == gen {
+            if let Ok(mut guard) = self.overview_cache.lock() {
+                *guard = Some((gen, threshold_mb, ov));
+            }
+        }
+    }
+
+    pub fn cached_ocr_counts(&self) -> Option<(i64, i64, i64, i64)> {
+        let gen = self.mutation_gen();
+        let guard = self.ocr_counts_cache.lock().ok()?;
+        let (cached_gen, counts) = *guard.as_ref()?;
+        (cached_gen == gen).then_some(counts)
+    }
+
+    pub fn store_ocr_counts(&self, gen: u64, counts: (i64, i64, i64, i64)) {
+        if self.mutation_gen() == gen {
+            if let Ok(mut guard) = self.ocr_counts_cache.lock() {
+                *guard = Some((gen, counts));
+            }
+        }
     }
 
     pub fn detach(&self) -> Result<(), String> {
@@ -120,7 +146,11 @@ impl Database {
             .conn
             .lock()
             .map_err(|_| "database mutex poisoned".to_string())?;
-        f(&mut guard).map_err(|e| format!("sqlite error: {e}"))
+        let res = f(&mut guard).map_err(|e| format!("sqlite error: {e}"));
+        if res.is_ok() {
+            self.mutation_gen.fetch_add(1, Ordering::Release);
+        }
+        res
     }
 
     /// 只读查询优先走独立的 WAL 只读连接，不与后台写入争抢写连接锁；内存库或已 detach 时自动回退到主连接。
@@ -135,6 +165,54 @@ impl Database {
         }
         self.with_conn(f)
     }
+}
+
+fn record_migration_version(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (MIGRATION_VERSION_KEY, HASH_MIGRATION_VERSION.to_string()),
+    )?;
+    Ok(())
+}
+
+fn initialize_schema(conn: &Connection) -> rusqlite::Result<i64> {
+    // 连接级设置必须在事务外执行。
+    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")?;
+    let tx = conn.unchecked_transaction()?;
+    let version = if table_exists(&tx, "app_settings")? {
+        tx.query_row(
+            "SELECT value FROM app_settings WHERE key = ?1",
+            [MIGRATION_VERSION_KEY],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(0)
+    } else {
+        0
+    };
+
+    if version < HASH_MIGRATION_VERSION {
+        tx.execute_batch(
+            "DROP TRIGGER IF EXISTS invalidate_replaced_photo;
+             DROP TRIGGER IF EXISTS assets_ocr_fts_an_ai;",
+        )?;
+    }
+    tx.execute_batch(include_str!("schema.sql"))?;
+    if version < HASH_MIGRATION_VERSION {
+        // v2 改用区域均值 dHash，旧版字节哈希也可能来自同路径的旧文件。
+        // 保留 scan_stage、缩略图和 Vision 分析，下次扫描按缺失哈希补算。
+        tx.execute_batch(
+            "UPDATE assets SET partial_hash = NULL, blake3_hash = NULL, phash = NULL
+             WHERE partial_hash IS NOT NULL OR blake3_hash IS NOT NULL OR phash IS NOT NULL;",
+        )?;
+        if version >= 1 {
+            record_migration_version(&tx)?;
+        }
+    }
+    tx.commit()?;
+    Ok(version)
 }
 
 /// 兼容旧版本已落盘数据库，按需补齐新增列（在创建新索引之前执行）。
@@ -157,33 +235,41 @@ fn ensure_migrations(conn: &Connection) -> rusqlite::Result<()> {
 
     if table_exists(conn, "assets")? {
         let cols = table_columns(conn, "assets")?;
-        if !cols.contains("source_root") {
-            conn.execute("ALTER TABLE assets ADD COLUMN source_root TEXT DEFAULT ''", [])?;
+        let legacy_cols = [
+            ("source_root", "TEXT DEFAULT ''"),
+            ("format_ext", "TEXT DEFAULT ''"),
+            ("media_type", "TEXT DEFAULT 'image'"),
+            ("is_cloud_only", "INTEGER DEFAULT 0"),
+            ("duration", "REAL DEFAULT 0"),
+            ("taken_at", "INTEGER"),
+            ("width", "INTEGER DEFAULT 0"),
+            ("height", "INTEGER DEFAULT 0"),
+            ("media_subtypes", "INTEGER DEFAULT 0"),
+            ("content_id", "TEXT"),
+            ("partial_hash", "BLOB"),
+            ("blake3_hash", "BLOB"),
+            ("phash", "INTEGER"),
+            ("scan_stage", "INTEGER DEFAULT 0"),
+            ("reviewed", "INTEGER DEFAULT 0"),
+            ("deleted_at", "INTEGER"),
+            ("keep_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("last_reviewed_at", "INTEGER"),
+            ("cooldown_until", "INTEGER"),
+            ("is_locked", "INTEGER NOT NULL DEFAULT 0"),
+        ];
+        for (col, ddl) in legacy_cols {
+            if !cols.contains(col) {
+                conn.execute(&format!("ALTER TABLE assets ADD COLUMN {col} {ddl}"), [])?;
+            }
         }
         if !cols.contains("rel_dir") {
-            conn.execute(
+            let tx = conn.unchecked_transaction()?;
+            tx.execute(
                 "ALTER TABLE assets ADD COLUMN rel_dir TEXT NOT NULL DEFAULT ''",
                 [],
             )?;
-            backfill_rel_dirs(conn)?;
-        }
-        if !cols.contains("keep_count") {
-            conn.execute(
-                "ALTER TABLE assets ADD COLUMN keep_count INTEGER NOT NULL DEFAULT 0",
-                [],
-            )?;
-        }
-        if !cols.contains("last_reviewed_at") {
-            conn.execute("ALTER TABLE assets ADD COLUMN last_reviewed_at INTEGER", [])?;
-        }
-        if !cols.contains("cooldown_until") {
-            conn.execute("ALTER TABLE assets ADD COLUMN cooldown_until INTEGER", [])?;
-        }
-        if !cols.contains("is_locked") {
-            conn.execute(
-                "ALTER TABLE assets ADD COLUMN is_locked INTEGER NOT NULL DEFAULT 0",
-                [],
-            )?;
+            backfill_rel_dirs(&tx)?;
+            tx.commit()?;
         }
     }
 
@@ -384,17 +470,13 @@ fn backfill_rel_dirs(conn: &Connection) -> rusqlite::Result<()> {
     if rows.is_empty() {
         return Ok(());
     }
-    let tx = conn.unchecked_transaction()?;
-    {
-        let mut upd = tx.prepare_cached("UPDATE assets SET rel_dir = ?2 WHERE id = ?1")?;
-        for (id, root, ext_id) in rows {
-            let rel = compute_rel_dir(&root, &ext_id);
-            if !rel.is_empty() {
-                upd.execute(rusqlite::params![id, rel])?;
-            }
+    let mut upd = conn.prepare_cached("UPDATE assets SET rel_dir = ?2 WHERE id = ?1")?;
+    for (id, root, ext_id) in rows {
+        let rel = compute_rel_dir(&root, &ext_id);
+        if !rel.is_empty() {
+            upd.execute(rusqlite::params![id, rel])?;
         }
     }
-    tx.commit()?;
     Ok(())
 }
 
@@ -663,6 +745,64 @@ fn backfill_cleanup_log_filenames(conn: &Connection) -> rusqlite::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrade_v1_invalidates_hashes_once_and_replaces_triggers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("upgrade.db");
+        let db = Database::open(&path).unwrap();
+        db.with_conn(|conn| {
+            conn.execute_batch(
+                "UPDATE app_settings SET value = '1' WHERE key = 'db_migration_version';
+                 DROP TRIGGER invalidate_replaced_photo;
+                 CREATE TRIGGER invalidate_replaced_photo AFTER UPDATE OF mtime ON assets
+                 BEGIN DELETE FROM asset_analysis WHERE asset_id = NEW.id; END;
+                 DROP TRIGGER assets_ocr_fts_an_ai;
+                 CREATE TRIGGER assets_ocr_fts_an_ai AFTER INSERT ON asset_analysis
+                 BEGIN SELECT 1; END;
+                 INSERT INTO assets(id, source_type, external_id, filename, file_size, mtime,
+                                    partial_hash, blake3_hash, phash, scan_stage)
+                 VALUES (1, 'local', '/a.jpg', 'a.jpg', 20, 1, zeroblob(32), zeroblob(32), 42, 3),
+                        (2, 'photokit', 'b', 'b.jpg', 20, 1, NULL, NULL, 43, 3);
+                 INSERT INTO asset_analysis(asset_id, aesthetic_score) VALUES (1, 0.75);
+                 INSERT INTO asset_culling(asset_id, pick_flag) VALUES (1, -1);",
+            )
+        }).unwrap();
+        drop(db);
+
+        let db = Database::open(&path).unwrap();
+        let rows = db.load_active_assets_for_pipeline().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|a| a.phash.is_none() && a.scan_stage == 3));
+        assert_eq!(rows[0].aesthetic_score, Some(0.75));
+        assert!(rows[0].partial_hash.is_none() && rows[0].blake3_hash.is_none());
+        db.with_conn(|conn| {
+            let flag: i32 = conn.query_row("SELECT pick_flag FROM asset_culling", [], |r| r.get(0))?;
+            assert_eq!(flag, -1);
+            conn.execute_batch(
+                "INSERT INTO asset_analysis(asset_id, ocr_text) VALUES (2, '文字');
+                 UPDATE assets SET partial_hash = zeroblob(32), blake3_hash = zeroblob(32),
+                                   phash = 77 WHERE id = 1;",
+            )?;
+            let text: String = conn.query_row(
+                "SELECT ocr_text FROM assets_ocr_fts WHERE rowid = 2", [], |r| r.get(0),
+            )?;
+            assert_eq!(text, "文字");
+            Ok(())
+        }).unwrap();
+        drop(db);
+
+        let db = Database::open(&path).unwrap();
+        let rows = db.load_active_assets_for_pipeline().unwrap();
+        assert_eq!(rows[0].phash, Some(77));
+        assert!(rows[0].partial_hash.is_some() && rows[0].blake3_hash.is_some());
+        db.with_conn(|conn| {
+            conn.execute("UPDATE assets SET mtime = 2 WHERE id = 1", [])?;
+            let count: i64 = conn.query_row("SELECT COUNT(*) FROM asset_culling", [], |r| r.get(0))?;
+            assert_eq!(count, 0);
+            Ok(())
+        }).unwrap();
+    }
 
     #[test]
     fn reconcile_blurry_utility_rules_clears_screenshots_and_migrates_memes() {

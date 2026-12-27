@@ -3,11 +3,28 @@ import Photos
 import ImageIO
 import UniformTypeIdentifiers
 
-// Rust 在工作线程调用。回调只持有任务编号，取消后迟到的 PhotoKit 回调不能写入缓存。
-private final class OriginalRequest: @unchecked Sendable {
+// Rust 在工作线程调用。回调只持有任务编号，加锁保护可变状态避免迟到回调产生数据竞争。
+final class OriginalRequest: @unchecked Sendable {
+    let lock = NSLock()
     let ready = DispatchSemaphore(value: 0)
-    var data: Data?
-    var cloud = false
+    private var _data: Data?
+    private var _cloud = false
+
+    func store(data: Data?, cloud: Bool) {
+        lock.lock()
+        _cloud = cloud
+        if let data {
+            _data = data
+        }
+        lock.unlock()
+    }
+
+    func snapshot() -> (data: Data?, cloud: Bool) {
+        lock.lock()
+        let out = (_data, _cloud)
+        lock.unlock()
+        return out
+    }
 }
 
 enum OriginalFailure: Int32, Error {
@@ -29,11 +46,11 @@ func requestFullPhoto(
         if !progress(fraction) { stop.pointee = true }
     }
     let id = start(options) { bytes, info in
-        request.cloud = info?[PHImageResultIsInCloudKey] as? Bool ?? false
-        if info?[PHImageCancelledKey] as? Bool != true,
-           info?[PHImageResultIsDegradedKey] as? Bool != true, info?[PHImageErrorKey] == nil {
-            request.data = bytes
-        }
+        let isCloud = info?[PHImageResultIsInCloudKey] as? Bool ?? false
+        let accepted = info?[PHImageCancelledKey] as? Bool != true
+            && info?[PHImageResultIsDegradedKey] as? Bool != true
+            && info?[PHImageErrorKey] == nil
+        request.store(data: accepted ? bytes : nil, cloud: isCloud)
         request.ready.signal()
     }
     let deadline = DispatchTime.now() + 300
@@ -44,8 +61,9 @@ func requestFullPhoto(
         }
     }
     guard progress(-1) else { return .failure(.cancelled) }
-    guard let bytes = request.data, !bytes.isEmpty else {
-        return .failure(request.cloud && !network ? .needsNetwork : .unavailable)
+    let (data, cloud) = request.snapshot()
+    guard let bytes = data, !bytes.isEmpty else {
+        return .failure(cloud && !network ? .needsNetwork : .unavailable)
     }
     return .success(bytes)
 }
@@ -99,7 +117,8 @@ public func kuroOriginal(_ source: UnsafePointer<CChar>, _ destination: UnsafePo
 }
 
 @_cdecl("kuro_save_copy")
-public func kuroSaveCopy(_ path: UnsafePointer<CChar>, _ identifier: UnsafeMutablePointer<CChar>, _ size: Int) -> Bool {
+public func kuroSaveCopy(_ path: UnsafePointer<CChar>?, _ identifier: UnsafeMutablePointer<CChar>?, _ size: Int) -> Bool {
+    guard let path, let identifier, size > 1 else { return false }
     let url = URL(fileURLWithPath: String(cString: path))
     do {
         var created: String?
@@ -109,8 +128,12 @@ public func kuroSaveCopy(_ path: UnsafePointer<CChar>, _ identifier: UnsafeMutab
             created = change.placeholderForCreatedAsset?.localIdentifier
         }
         guard let id = created else { return false }
-        guard id.utf8.count < size else { return false }
-        _ = id.withCString { strcpy(identifier, $0) }
+        let utf8 = Array(id.utf8)
+        guard utf8.count < size else { return false }
+        for (i, b) in utf8.enumerated() {
+            identifier[i] = CChar(bitPattern: b)
+        }
+        identifier[utf8.count] = 0
         return true
     } catch { return false }
 }

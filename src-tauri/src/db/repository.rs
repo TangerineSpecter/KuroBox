@@ -324,6 +324,8 @@ pub struct AssetScanRow {
     pub height: i32,
     pub media_subtypes: u32,
     pub content_id: Option<String>,
+    pub partial_hash: Option<[u8; 32]>,
+    pub blake3_hash: Option<[u8; 32]>,
     pub phash: Option<i64>,
     pub scan_stage: i32,
     pub aesthetic_score: Option<f32>,
@@ -546,6 +548,8 @@ impl Database {
                         height = CASE WHEN excluded.height > 0 THEN excluded.height ELSE assets.height END,
                         media_subtypes = excluded.media_subtypes,
                         content_id = excluded.content_id,
+                        partial_hash = NULL,
+                        blake3_hash = NULL,
                         phash = NULL,
                         scan_stage = 0,
                         deleted_at = NULL",
@@ -675,7 +679,7 @@ impl Database {
     }
 
     pub fn load_active_assets_for_pipeline(&self) -> Result<Vec<AssetScanRow>, String> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT a.id, a.source_type, COALESCE(a.source_root, ''), a.external_id,
                         a.filename, a.media_type, a.is_cloud_only,
@@ -686,7 +690,8 @@ impl Database {
                         COALESCE(an.has_face, 0), an.face_quality,
                         COALESCE(an.has_closed_eye, 0), COALESCE(an.has_smile, 0),
                         COALESCE(an.is_utility, 0), an.overall_score,
-                        COALESCE(a.format_ext, '')
+                        COALESCE(a.format_ext, ''),
+                        a.partial_hash, a.blake3_hash
                  FROM assets a
                  LEFT JOIN asset_analysis an ON an.asset_id = a.id
                  WHERE a.deleted_at IS NULL
@@ -701,7 +706,7 @@ impl Database {
 
     /// 优先加载已成组候选、再按拍摄时间倒序加载尚未做 Apple Vision 美学评分的活跃图片。
     pub fn load_images_for_vision_scoring(&self, limit: usize) -> Result<Vec<AssetScanRow>, String> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let mut sql = String::from(
                 "SELECT a.id, a.source_type, COALESCE(a.source_root, ''), a.external_id,
                         a.filename, a.media_type, a.is_cloud_only,
@@ -712,7 +717,8 @@ impl Database {
                         COALESCE(an.has_face, 0), an.face_quality,
                         COALESCE(an.has_closed_eye, 0), COALESCE(an.has_smile, 0),
                         COALESCE(an.is_utility, 0), an.overall_score,
-                        COALESCE(a.format_ext, '')
+                        COALESCE(a.format_ext, ''),
+                        a.partial_hash, a.blake3_hash
                  FROM assets a
                  LEFT JOIN asset_analysis an ON an.asset_id = a.id
                  WHERE a.deleted_at IS NULL
@@ -730,60 +736,6 @@ impl Database {
                 .query_map([], map_scan_row)?
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(rows)
-        })
-    }
-
-    pub fn update_asset_hashes(
-        &self,
-        asset_id: i64,
-        partial_hash: Option<&[u8]>,
-        blake3_hash: Option<&[u8]>,
-        stage: i32,
-    ) -> Result<(), String> {
-        self.with_conn(|conn| {
-            conn.execute(
-                "UPDATE assets SET partial_hash = COALESCE(?2, partial_hash),
-                                   blake3_hash = COALESCE(?3, blake3_hash),
-                                   scan_stage = MAX(scan_stage, ?4)
-                 WHERE id = ?1",
-                params![asset_id, partial_hash, blake3_hash, stage],
-            )?;
-            Ok(())
-        })
-    }
-
-    pub fn update_asset_phash_and_dims(
-        &self,
-        asset_id: i64,
-        phash: i64,
-        width: i32,
-        height: i32,
-        blur_score: f32,
-        exposure_score: f32,
-        overall_score: f32,
-    ) -> Result<(), String> {
-        self.with_conn(|conn| {
-            conn.execute(
-                "UPDATE assets SET phash = ?2,
-                                   width = CASE WHEN width = 0 THEN ?3 ELSE width END,
-                                   height = CASE WHEN height = 0 THEN ?4 ELSE height END,
-                                   scan_stage = MAX(scan_stage, 2)
-                 WHERE id = ?1",
-                params![asset_id, phash, width, height],
-            )?;
-            conn.execute(
-                "INSERT INTO asset_analysis (asset_id, blur_score, exposure_score, overall_score)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(asset_id) DO UPDATE SET
-                   blur_score = excluded.blur_score,
-                   exposure_score = excluded.exposure_score,
-                   overall_score = CASE
-                     WHEN asset_analysis.aesthetic_score IS NULL THEN excluded.overall_score
-                     ELSE asset_analysis.overall_score
-                   END",
-                params![asset_id, blur_score, exposure_score, overall_score],
-            )?;
-            Ok(())
         })
     }
 
@@ -1153,6 +1105,10 @@ impl Database {
     }
 
     pub fn get_library_overview(&self, large_video_threshold_mb: i64) -> Result<LibraryOverview, String> {
+        if let Some(cached) = self.cached_overview(large_video_threshold_mb) {
+            return Ok(cached);
+        }
+        let gen = self.mutation_gen();
         let large_threshold_bytes = large_video_threshold_mb.max(50) * 1024 * 1024;
         let now = Local::now();
         let now_ts = now.timestamp();
@@ -1163,7 +1119,7 @@ impl Database {
         let today_day = now.day();
         let current_year = now.year();
 
-        self.with_read_conn(|conn| {
+        let overview = self.with_read_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT a.id, a.media_type, a.is_cloud_only, a.file_size,
                         COALESCE(a.taken_at, a.mtime), a.media_subtypes, a.format_ext, a.reviewed,
@@ -1231,40 +1187,21 @@ impl Database {
             let mut orientation = OrientationStats::default();
             let mut device = DeviceStats::default();
 
-            let rows = stmt.query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i32>(2)? != 0,
-                    row.get::<_, i64>(3)?,
-                    row.get::<_, i64>(4)?,
-                    row.get::<_, i64>(5)? as u32,
-                    row.get::<_, String>(6)?,
-                    row.get::<_, i32>(7)? != 0,
-                    row.get::<_, i32>(8)? != 0,
-                    row.get::<_, Option<f32>>(9)?,
-                    row.get::<_, Option<f32>>(10)?,
-                    row.get::<_, i32>(11)?,
-                    row.get::<_, i32>(12)?,
-                    row.get::<_, f64>(13)?,
-                ))
-            })?;
-
-            for row_res in rows {
-                let (
-                    media_type,
-                    is_cloud,
-                    file_size,
-                    taken_at,
-                    subtypes,
-                    format_ext,
-                    reviewed,
-                    is_util,
-                    aesthetic_score,
-                    overall_score,
-                    width,
-                    height,
-                    duration,
-                ) = row_res?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let is_video = row.get_ref(1)?.as_str().unwrap_or("") == "video";
+                let is_cloud = row.get::<_, i32>(2)? != 0;
+                let file_size: i64 = row.get(3)?;
+                let taken_at: i64 = row.get(4)?;
+                let subtypes = row.get::<_, i64>(5)? as u32;
+                let format_ext = row.get_ref(6)?.as_str().unwrap_or("");
+                let reviewed = row.get::<_, i32>(7)? != 0;
+                let is_util = row.get::<_, i32>(8)? != 0;
+                let aesthetic_score: Option<f32> = row.get(9)?;
+                let overall_score: Option<f32> = row.get(10)?;
+                let width: i32 = row.get(11)?;
+                let height: i32 = row.get(12)?;
+                let duration: f64 = row.get(13)?;
 
                 total_count += 1;
                 if !reviewed {
@@ -1289,7 +1226,7 @@ impl Database {
                     }
                 }
 
-                if media_type == "video" {
+                if is_video {
                     videos_count += 1;
                     videos_bytes += file_size;
                     video_fmt_bytes += file_size;
@@ -1304,10 +1241,10 @@ impl Database {
                 } else {
                     photos_count += 1;
                     photos_bytes += file_size;
-                    if aesthetic_score.is_some() {
+                    if aesthetic_score.is_some_and(f32::is_finite) {
                         vision_scored_count += 1;
                     }
-                    if let Some(score) = overall_score {
+                    if let Some(score) = overall_score.filter(|v| v.is_finite()) {
                         total_scored_count += 1;
                         score_sum += score as f64;
                         let bin = if score >= 90.0 {
@@ -1318,7 +1255,7 @@ impl Database {
                         .min(9);
                         score_bins[bin] += 1;
                     }
-                    match format_ext.as_str() {
+                    match format_ext {
                         "heic" | "heif" => {
                             heic_fmt_bytes += file_size;
                             heic_fmt_count += 1;
@@ -1460,19 +1397,14 @@ impl Database {
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
 
-            let mut largest_stmt = conn.prepare(
-                "SELECT a.id, a.source_type, a.source_root, a.external_id, a.filename, a.format_ext,
-                        a.media_type, a.is_cloud_only, a.file_size, a.duration, COALESCE(a.taken_at, a.mtime),
-                        a.width, a.height, a.media_subtypes, a.scan_stage, a.reviewed,
-                        an.aesthetic_score, an.blur_score, COALESCE(an.is_utility, 0),
-                        an.utility_category, an.utility_reason, an.ocr_summary, an.overall_score,
-                        (SELECT json_group_array(tag) FROM asset_tags WHERE asset_id=a.id) AS content_tags
+            let mut largest_stmt = conn.prepare(&format!(
+                "SELECT {ASSET_SELECT_COLS}
                  FROM assets a
                  LEFT JOIN asset_analysis an ON an.asset_id = a.id
                  WHERE a.deleted_at IS NULL
                  ORDER BY a.file_size DESC
-                 LIMIT 5",
-            )?;
+                 LIMIT 5"
+            ))?;
             let largest_assets: Vec<MediaAssetDto> = largest_stmt
                 .query_map([], map_asset_row)?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -1757,7 +1689,9 @@ impl Database {
                 },
                 freed_total_bytes,
             })
-        })
+        })?;
+        self.store_overview(gen, large_video_threshold_mb, overview.clone());
+        Ok(overview)
     }
 
     pub fn query_category_assets(
@@ -1843,9 +1777,11 @@ impl Database {
         let mut bind_values: Vec<Value> = Vec::new();
 
         if let Some(tags) = filter.content_tags.as_ref().filter(|t| !t.is_empty()) {
+            let p = bind_values.len() + 1;
             bind_values.push(Value::Text(serde_json::to_string(tags).map_err(|e| e.to_string())?));
-            conditions.push("a.id IN (SELECT asset_id FROM asset_tags WHERE tag IN
-                (SELECT value FROM json_each(?1)))".into());
+            conditions.push(format!(
+                "a.id IN (SELECT asset_id FROM asset_tags WHERE tag IN (SELECT value FROM json_each(?{p})))"
+            ));
         }
 
         if let Some(ids) = &filter.semantic_ids {
@@ -2002,17 +1938,7 @@ impl Database {
         let limit_idx = bind_values.len() + 1;
         let offset_idx = bind_values.len() + 2;
         let query_sql = format!(
-            "SELECT a.id, a.source_type, COALESCE(a.source_root, ''), a.external_id, a.filename, a.format_ext,
-                    a.media_type, a.is_cloud_only, a.file_size, a.duration,
-                    COALESCE(a.taken_at, a.mtime), a.width, a.height,
-                    a.media_subtypes, a.scan_stage, a.reviewed,
-                    an.aesthetic_score, an.blur_score, COALESCE(an.is_utility, 0),
-                    an.utility_category, an.utility_reason, an.ocr_summary,
-                    an.overall_score,
-                    (SELECT json_group_array(tag) FROM asset_tags WHERE asset_id = a.id) AS content_tags,
-                    COALESCE(a.keep_count, 0) AS keep_count,
-                    a.cooldown_until AS cooldown_until,
-                    COALESCE(a.is_locked, 0) AS is_locked
+            "SELECT {ASSET_SELECT_COLS}
              FROM assets a
              LEFT JOIN asset_analysis an ON an.asset_id = a.id
              WHERE {where_sql}
@@ -2059,14 +1985,7 @@ impl Database {
                     params_vec.push(Value::Text(ext_id.clone()));
                 }
                 let sql = format!(
-                    "SELECT a.id, a.source_type, COALESCE(a.source_root, ''), a.external_id, a.filename, a.format_ext,
-                            a.media_type, a.is_cloud_only, a.file_size, a.duration,
-                            COALESCE(a.taken_at, a.mtime), a.width, a.height,
-                            a.media_subtypes, a.scan_stage, a.reviewed,
-                            an.aesthetic_score, an.blur_score, COALESCE(an.is_utility, 0),
-                            an.utility_category, an.utility_reason, an.ocr_summary,
-                            an.overall_score,
-                        (SELECT json_group_array(tag) FROM asset_tags WHERE asset_id=a.id) AS content_tags
+                    "SELECT {ASSET_SELECT_COLS}
                      FROM assets a
                      LEFT JOIN asset_analysis an ON an.asset_id = a.id
                      WHERE a.deleted_at IS NULL
@@ -2130,16 +2049,11 @@ impl Database {
             for chunk in group_ids.chunks(400) {
                 let placeholders: Vec<String> = (1..=chunk.len()).map(|i| format!("?{i}")).collect();
                 let sql = format!(
-                    "SELECT a.id, a.source_type, COALESCE(a.source_root, ''), a.external_id, a.filename, a.format_ext,
-                            a.media_type, a.is_cloud_only, a.file_size, a.duration,
-                            COALESCE(a.taken_at, a.mtime), a.width, a.height,
-                            a.media_subtypes, a.scan_stage, a.reviewed,
-                            an.aesthetic_score, an.blur_score, COALESCE(an.is_utility, 0),
-                            an.utility_category, an.utility_reason, an.ocr_summary,
-                            an.overall_score,
-                            g.best_score, g.is_recommended, g.reason_tags,
-                            (SELECT json_group_array(tag) FROM asset_tags WHERE asset_id=a.id) AS content_tags,
-                            g.group_id
+                    "SELECT {ASSET_SELECT_COLS},
+                            g.best_score AS best_score,
+                            g.is_recommended AS is_recommended,
+                            g.reason_tags AS reason_tags,
+                            g.group_id AS group_id
                      FROM asset_groups g
                      JOIN assets a ON a.id = g.asset_id
                      LEFT JOIN asset_analysis an ON an.asset_id = a.id
@@ -2151,12 +2065,12 @@ impl Database {
                 let mut member_stmt = conn.prepare(&sql)?;
                 let rows = member_stmt.query_map(params_from_iter(params_vec.iter()), |row| {
                     let asset = map_asset_row(row)?;
-                    let best_score: f32 = row.get(23)?;
-                    let is_recommended = row.get::<_, i32>(24)? != 0;
-                    let tags_raw: String = row.get(25)?;
+                    let best_score: f32 = row.get("best_score")?;
+                    let is_recommended = row.get::<_, i32>("is_recommended")? != 0;
+                    let tags_raw: String = row.get("reason_tags")?;
                     let reason_tags: Vec<String> =
                         serde_json::from_str(&tags_raw).unwrap_or_default();
-                    let gid: i64 = row.get(27)?;
+                    let gid: i64 = row.get("group_id")?;
                     Ok((
                         gid,
                         GroupMemberDto {
@@ -2314,7 +2228,11 @@ impl Database {
 
     /// 统计当前照片库的 OCR 索引覆盖进度：(total_images, indexed_count, with_text_count, pending_local_count)。
     pub fn get_ocr_index_counts(&self) -> Result<(i64, i64, i64, i64), String> {
-        self.with_conn(|conn| {
+        if let Some(cached) = self.cached_ocr_counts() {
+            return Ok(cached);
+        }
+        let gen = self.mutation_gen();
+        let counts = self.with_read_conn(|conn| {
             conn.query_row(
                 "SELECT
                     COUNT(*),
@@ -2334,7 +2252,9 @@ impl Database {
                     ))
                 },
             )
-        })
+        })?;
+        self.store_ocr_counts(gen, counts);
+        Ok(counts)
     }
 
     /// 优先加载截图与近期本地图片，用于后台批量 OCR 回填（跳过纯云端原图，绝不触发 iCloud 下载）。
@@ -2384,17 +2304,7 @@ impl Database {
                     params_vec.push(Value::Integer(id));
                 }
                 let sql = format!(
-                    "SELECT a.id, a.source_type, COALESCE(a.source_root, ''), a.external_id, a.filename, a.format_ext,
-                            a.media_type, a.is_cloud_only, a.file_size, a.duration,
-                            COALESCE(a.taken_at, a.mtime), a.width, a.height,
-                            a.media_subtypes, a.scan_stage, a.reviewed,
-                            an.aesthetic_score, an.blur_score, COALESCE(an.is_utility, 0),
-                            an.utility_category, an.utility_reason, an.ocr_summary,
-                            an.overall_score,
-                            (SELECT json_group_array(tag) FROM asset_tags WHERE asset_id = a.id) AS content_tags,
-                            COALESCE(a.keep_count, 0) AS keep_count,
-                            a.cooldown_until AS cooldown_until,
-                            COALESCE(a.is_locked, 0) AS is_locked
+                    "SELECT {ASSET_SELECT_COLS}
                      FROM assets a
                      LEFT JOIN asset_analysis an ON an.asset_id = a.id
                      WHERE a.deleted_at IS NULL
@@ -2435,6 +2345,10 @@ impl Database {
     }
 }
 
+fn blob_to_hash32(blob: Option<Vec<u8>>) -> Option<[u8; 32]> {
+    blob.and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
+}
+
 fn map_scan_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AssetScanRow> {
     Ok(AssetScanRow {
         id: row.get(0)?,
@@ -2452,6 +2366,8 @@ fn map_scan_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AssetScanRow> {
         height: row.get(11)?,
         media_subtypes: row.get::<_, i64>(12)? as u32,
         content_id: row.get(13)?,
+        partial_hash: blob_to_hash32(row.get(26)?),
+        blake3_hash: blob_to_hash32(row.get(27)?),
         phash: row.get(14)?,
         scan_stage: row.get(15)?,
         aesthetic_score: row.get(16)?,
@@ -2465,6 +2381,17 @@ fn map_scan_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AssetScanRow> {
         overall_score: row.get(24)?,
     })
 }
+
+const ASSET_SELECT_COLS: &str =
+    "a.id, a.source_type, COALESCE(a.source_root, ''), a.external_id, a.filename, a.format_ext,
+     a.media_type, a.is_cloud_only, a.file_size, a.duration, COALESCE(a.taken_at, a.mtime),
+     a.width, a.height, a.media_subtypes, a.scan_stage, a.reviewed,
+     an.aesthetic_score, an.blur_score, COALESCE(an.is_utility, 0),
+     an.utility_category, an.utility_reason, an.ocr_summary, an.overall_score,
+     (SELECT json_group_array(tag) FROM asset_tags WHERE asset_id = a.id) AS content_tags,
+     COALESCE(a.keep_count, 0) AS keep_count,
+     a.cooldown_until AS cooldown_until,
+     COALESCE(a.is_locked, 0) AS is_locked";
 
 fn map_asset_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaAssetDto> {
     let id: i64 = row.get(0)?;

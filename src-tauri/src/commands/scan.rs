@@ -112,19 +112,26 @@ pub fn request_photokit_permission() -> i32 {
 }
 
 #[tauri::command]
-pub fn recluster_groups(
+pub async fn recluster_groups(
     app: AppHandle,
     state: State<'_, AppState>,
     similarity_level: String,
 ) -> Result<usize, String> {
-    let _task = state.begin_task()?;
-    let (groups_count, dup_count) = run_clustering_and_scoring(state.inner(), &similarity_level)?;
-    let progress = state.update_progress(|p| {
-        p.similar_groups_found = groups_count;
-        p.duplicates_found = dup_count;
-    });
-    let _ = app.emit(EVENT_SCAN_COMPLETED, &progress);
-    Ok(groups_count)
+    let task = state.begin_task()?;
+    let app_state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _task = task;
+        let (groups_count, dup_count) =
+            run_clustering_and_scoring(&app_state, &similarity_level)?;
+        let progress = app_state.update_progress(|p| {
+            p.similar_groups_found = groups_count;
+            p.duplicates_found = dup_count;
+        });
+        let _ = app.emit(EVENT_SCAN_COMPLETED, &progress);
+        Ok(groups_count)
+    })
+    .await
+    .map_err(|e| format!("recluster failed: {e}"))?
 }
 
 #[tauri::command]

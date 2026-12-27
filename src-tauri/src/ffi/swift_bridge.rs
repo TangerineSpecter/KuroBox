@@ -128,7 +128,6 @@ extern "C" {
         out_len: *mut usize,
     ) -> i32;
 
-    fn mac_photokit_auth_status() -> i32;
 
     fn mac_request_photokit_auth() -> i32;
 
@@ -205,18 +204,49 @@ extern "C" {
 }
 
 #[cfg(target_os = "macos")]
+fn to_cstring(s: &str, label: &str) -> Result<CString, String> {
+    CString::new(s).map_err(|e| format!("invalid {label}: {e}"))
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn take_c_string(ptr_out: *mut c_char) -> String {
+    let s = CStr::from_ptr(ptr_out).to_string_lossy().into_owned();
+    mac_free_c_string(ptr_out);
+    s
+}
+
+#[cfg(target_os = "macos")]
+fn take_c_json<T: serde::de::DeserializeOwned>(
+    rc: i32,
+    ptr_out: *mut c_char,
+    fn_name: &str,
+    label: &str,
+) -> Result<T, String> {
+    if rc != 0 || ptr_out.is_null() {
+        return Err(format!("{fn_name} failed with code {rc}"));
+    }
+    let json = unsafe { take_c_string(ptr_out) };
+    serde_json::from_str(&json).map_err(|e| format!("failed to parse {label}: {e}"))
+}
+
+#[cfg(target_os = "macos")]
+fn take_c_bytes(rc: i32, buf: *mut u8, len: usize) -> Result<Vec<u8>, i32> {
+    if rc != 0 || buf.is_null() || len == 0 {
+        return Err(rc);
+    }
+    let bytes = unsafe {
+        let vec = std::slice::from_raw_parts(buf, len).to_vec();
+        mac_free_bytes(buf, len);
+        vec
+    };
+    Ok(bytes)
+}
+
+#[cfg(target_os = "macos")]
 pub fn get_bridge_capabilities() -> Result<BridgeCapabilities, String> {
     let mut ptr_out: *mut c_char = ptr::null_mut();
     let rc = unsafe { mac_bridge_version(&mut ptr_out) };
-    if rc != 0 || ptr_out.is_null() {
-        return Err(format!("mac_bridge_version failed with code {rc}"));
-    }
-    let json = unsafe {
-        let s = CStr::from_ptr(ptr_out).to_string_lossy().into_owned();
-        mac_free_c_string(ptr_out);
-        s
-    };
-    serde_json::from_str(&json).map_err(|e| format!("failed to parse bridge capabilities: {e}"))
+    take_c_json(rc, ptr_out, "mac_bridge_version", "bridge capabilities")
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -232,18 +262,10 @@ pub fn get_bridge_capabilities() -> Result<BridgeCapabilities, String> {
 
 #[cfg(target_os = "macos")]
 pub fn read_media_metadata(file_path: &str, is_video: bool) -> Result<MediaMetadata, String> {
-    let c_path = CString::new(file_path).map_err(|e| format!("invalid path: {e}"))?;
+    let c_path = to_cstring(file_path, "path")?;
     let mut ptr_out: *mut c_char = ptr::null_mut();
     let rc = unsafe { mac_read_media_metadata(c_path.as_ptr(), is_video, &mut ptr_out) };
-    if rc != 0 || ptr_out.is_null() {
-        return Err(format!("mac_read_media_metadata failed with code {rc}"));
-    }
-    let json = unsafe {
-        let s = CStr::from_ptr(ptr_out).to_string_lossy().into_owned();
-        mac_free_c_string(ptr_out);
-        s
-    };
-    serde_json::from_str(&json).map_err(|e| format!("failed to parse media metadata: {e}"))
+    take_c_json(rc, ptr_out, "mac_read_media_metadata", "media metadata")
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -253,22 +275,11 @@ pub fn read_media_metadata(_file_path: &str, _is_video: bool) -> Result<MediaMet
 
 #[cfg(target_os = "macos")]
 pub fn decode_local_thumbnail(file_path: &str, max_pixel_size: u32) -> Result<Vec<u8>, String> {
-    let c_path = CString::new(file_path).map_err(|e| format!("invalid path: {e}"))?;
+    let c_path = to_cstring(file_path, "path")?;
     let mut out_buf: *mut u8 = ptr::null_mut();
     let mut out_len: usize = 0;
-
     let rc = unsafe { mac_decode_thumbnail(c_path.as_ptr(), max_pixel_size, &mut out_buf, &mut out_len) };
-    if rc != 0 || out_buf.is_null() || out_len == 0 {
-        return Err(format!("mac_decode_thumbnail failed with code {rc}"));
-    }
-
-    let bytes = unsafe {
-        let slice = std::slice::from_raw_parts(out_buf, out_len);
-        let vec = slice.to_vec();
-        mac_free_bytes(out_buf, out_len);
-        vec
-    };
-    Ok(bytes)
+    take_c_bytes(rc, out_buf, out_len).map_err(|code| format!("mac_decode_thumbnail failed with code {code}"))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -278,39 +289,16 @@ pub fn decode_local_thumbnail(_file_path: &str, _max_pixel_size: u32) -> Result<
 
 #[cfg(target_os = "macos")]
 pub fn decode_video_thumbnail(file_path: &str, max_pixel_size: u32) -> Result<Vec<u8>, String> {
-    let c_path = CString::new(file_path).map_err(|e| format!("invalid path: {e}"))?;
+    let c_path = to_cstring(file_path, "path")?;
     let mut out_buf: *mut u8 = ptr::null_mut();
     let mut out_len: usize = 0;
-
-    let rc = unsafe {
-        mac_decode_video_thumbnail(c_path.as_ptr(), max_pixel_size, &mut out_buf, &mut out_len)
-    };
-    if rc != 0 || out_buf.is_null() || out_len == 0 {
-        return Err(format!("mac_decode_video_thumbnail failed with code {rc}"));
-    }
-
-    let bytes = unsafe {
-        let slice = std::slice::from_raw_parts(out_buf, out_len);
-        let vec = slice.to_vec();
-        mac_free_bytes(out_buf, out_len);
-        vec
-    };
-    Ok(bytes)
+    let rc = unsafe { mac_decode_video_thumbnail(c_path.as_ptr(), max_pixel_size, &mut out_buf, &mut out_len) };
+    take_c_bytes(rc, out_buf, out_len).map_err(|code| format!("mac_decode_video_thumbnail failed with code {code}"))
 }
 
 #[cfg(not(target_os = "macos"))]
 pub fn decode_video_thumbnail(_file_path: &str, _max_pixel_size: u32) -> Result<Vec<u8>, String> {
     Err("Swift AVFoundation bridge is only available on macOS".into())
-}
-
-#[cfg(target_os = "macos")]
-pub fn photokit_auth_status() -> i32 {
-    unsafe { mac_photokit_auth_status() }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn photokit_auth_status() -> i32 {
-    -1
 }
 
 #[cfg(target_os = "macos")]
@@ -330,15 +318,7 @@ pub fn enumerate_photokit_albums() -> Result<Vec<PhotoKitAlbumDto>, String> {
     if rc == -10 {
         return Ok(Vec::new());
     }
-    if rc != 0 || ptr_out.is_null() {
-        return Err(format!("mac_enumerate_photokit_albums failed with code {rc}"));
-    }
-    let json = unsafe {
-        let s = CStr::from_ptr(ptr_out).to_string_lossy().into_owned();
-        mac_free_c_string(ptr_out);
-        s
-    };
-    serde_json::from_str(&json).map_err(|e| format!("failed to parse PhotoKit albums JSON: {e}"))
+    take_c_json(rc, ptr_out, "mac_enumerate_photokit_albums", "PhotoKit albums JSON")
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -348,21 +328,13 @@ pub fn enumerate_photokit_albums() -> Result<Vec<PhotoKitAlbumDto>, String> {
 
 #[cfg(target_os = "macos")]
 pub fn enumerate_photokit_album_asset_ids(album_local_id: &str) -> Result<Vec<String>, String> {
-    let c_id = CString::new(album_local_id).map_err(|e| format!("invalid album id: {e}"))?;
+    let c_id = to_cstring(album_local_id, "album id")?;
     let mut ptr_out: *mut c_char = ptr::null_mut();
     let rc = unsafe { mac_enumerate_photokit_album_asset_ids(c_id.as_ptr(), &mut ptr_out) };
     if rc == -10 {
         return Err("尚未获得系统“照片”访问权限，请在系统设置中授权后重试".into());
     }
-    if rc != 0 || ptr_out.is_null() {
-        return Err(format!("mac_enumerate_photokit_album_asset_ids failed with code {rc}"));
-    }
-    let json = unsafe {
-        let s = CStr::from_ptr(ptr_out).to_string_lossy().into_owned();
-        mac_free_c_string(ptr_out);
-        s
-    };
-    serde_json::from_str(&json).map_err(|e| format!("failed to parse PhotoKit album asset IDs: {e}"))
+    take_c_json(rc, ptr_out, "mac_enumerate_photokit_album_asset_ids", "PhotoKit album asset IDs")
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -388,15 +360,7 @@ pub fn enumerate_photokit_assets(
     if rc == -10 {
         return Err("尚未获得系统“照片”访问权限，请在系统设置中授权后重试".into());
     }
-    if rc != 0 || ptr_out.is_null() {
-        return Err(format!("mac_enumerate_photokit_assets failed with code {rc}"));
-    }
-    let json = unsafe {
-        let s = CStr::from_ptr(ptr_out).to_string_lossy().into_owned();
-        mac_free_c_string(ptr_out);
-        s
-    };
-    serde_json::from_str(&json).map_err(|e| format!("failed to parse PhotoKit assets JSON: {e}"))
+    take_c_json(rc, ptr_out, "mac_enumerate_photokit_assets", "PhotoKit assets JSON")
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -416,27 +380,8 @@ pub fn fetch_photokit_thumbnail(
     let c_id = CString::new(local_id).map_err(|_| -1)?;
     let mut out_buf: *mut u8 = ptr::null_mut();
     let mut out_len: usize = 0;
-
-    let rc = unsafe {
-        mac_fetch_photokit_thumbnail(
-            c_id.as_ptr(),
-            max_pixel_size,
-            allow_network,
-            &mut out_buf,
-            &mut out_len,
-        )
-    };
-    if rc != 0 || out_buf.is_null() || out_len == 0 {
-        return Err(rc);
-    }
-
-    let bytes = unsafe {
-        let slice = std::slice::from_raw_parts(out_buf, out_len);
-        let vec = slice.to_vec();
-        mac_free_bytes(out_buf, out_len);
-        vec
-    };
-    Ok(bytes)
+    let rc = unsafe { mac_fetch_photokit_thumbnail(c_id.as_ptr(), max_pixel_size, allow_network, &mut out_buf, &mut out_len) };
+    take_c_bytes(rc, out_buf, out_len)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -453,15 +398,8 @@ pub fn fetch_photokit_gif(local_id: &str, network: bool, limit: usize) -> Result
     let id = CString::new(local_id).map_err(|_| -1)?;
     let mut buf = ptr::null_mut();
     let mut len = 0;
-    unsafe {
-        let rc = mac_fetch_photokit_gif(id.as_ptr(), network, limit, &mut buf, &mut len);
-        if rc != 0 || buf.is_null() || len == 0 {
-            return Err(rc);
-        }
-        let bytes = std::slice::from_raw_parts(buf, len).to_vec();
-        mac_free_bytes(buf, len);
-        Ok(bytes)
-    }
+    let rc = unsafe { mac_fetch_photokit_gif(id.as_ptr(), network, limit, &mut buf, &mut len) };
+    take_c_bytes(rc, buf, len)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -613,17 +551,9 @@ pub fn recognize_text_only(image_bytes: &[u8]) -> Result<Option<String>, String>
     if out_ptr.is_null() {
         return Ok(None);
     }
-    let text = unsafe {
-        let s = CStr::from_ptr(out_ptr).to_string_lossy().into_owned();
-        mac_free_c_string(out_ptr);
-        s
-    };
+    let text = unsafe { take_c_string(out_ptr) };
     let trimmed = text.trim();
-    if trimmed.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(trimmed.to_string()))
-    }
+    if trimmed.is_empty() { Ok(None) } else { Ok(Some(trimmed.to_string())) }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -639,12 +569,7 @@ pub fn foundation_review_utility(context_json: &str) -> Result<String, String> {
     if rc != 0 || out_ptr.is_null() {
         return Err(format!("mac_foundation_review_utility failed with code {rc}"));
     }
-    let summary = unsafe {
-        let s = CStr::from_ptr(out_ptr).to_string_lossy().into_owned();
-        mac_free_c_string(out_ptr);
-        s
-    };
-    Ok(summary)
+    Ok(unsafe { take_c_string(out_ptr) })
 }
 
 #[cfg(not(target_os = "macos"))]

@@ -580,703 +580,143 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.cat-speech-bubble {
-  transform-origin: calc(100% - 48px) 100%;
-}
-
-.cat-bubble-enter-active {
-  transition:
-    opacity 0.24s ease-out,
-    transform 0.3s cubic-bezier(0.22, 1.35, 0.36, 1);
-}
-
-.cat-bubble-leave-active {
-  transition:
-    opacity 0.2s ease-in,
-    transform 0.2s ease-in;
-}
-
-.cat-bubble-enter-from {
-  opacity: 0;
-  transform: translateY(6px) scale(0.86);
-}
-
-.cat-bubble-leave-to {
-  opacity: 0;
-  transform: translateY(3px) scale(0.94);
-}
-
-.cat-bubble-text {
-  animation: catBubbleTextPop 0.24s cubic-bezier(0.22, 1.35, 0.36, 1);
-}
-
-@keyframes catBubbleTextPop {
-  0% {
-    opacity: 0.35;
-    transform: translateY(2px) scale(0.97);
-  }
-  100% {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
+.cat-speech-bubble { transform-origin: calc(100% - 48px) 100%; }
+.cat-bubble-enter-active { transition: opacity 0.24s ease-out, transform 0.3s cubic-bezier(0.22, 1.35, 0.36, 1); }
+.cat-bubble-leave-active { transition: opacity 0.2s ease-in, transform 0.2s ease-in; }
+.cat-bubble-enter-from { opacity: 0; transform: translateY(6px) scale(0.86); }
+.cat-bubble-leave-to { opacity: 0; transform: translateY(3px) scale(0.94); }
+.cat-bubble-text { animation: catBubbleTextPop 0.24s cubic-bezier(0.22, 1.35, 0.36, 1); }
+@keyframes catBubbleTextPop { 0% { opacity: 0.35; transform: translateY(2px) scale(0.97); } 100% { opacity: 1; transform: translateY(0) scale(1); } }
 
 /* Idle Action Layers (pixel transform-origin for WKWebView compatibility) */
-.cat-head-stage {
-  transform-origin: 86px 78px;
-}
-
-.cat-eyes-squeeze {
-  opacity: 0;
-}
-
-.cat-blep-tongue {
-  opacity: 0;
-  transform-origin: 86px 68.5px;
-}
-
-.cat-whiskers {
-  transform-origin: 86px 66px;
-}
-
-.cat-box-group {
-  transform-origin: 86px 110px;
-}
-
-.cat-paw-left {
-  transform-origin: 64px 82px;
-}
-
-.cat-paw-right {
-  transform-origin: 108px 82px;
-}
-
-.cat-yarn-ball {
-  transform-origin: 0px 0px;
-}
-
-.cat-zzz {
-  opacity: 0;
-  font-family: var(--font-display);
-}
-
-.cat-zzz-1 {
-  transform-origin: 116px 34px;
-}
-
-.cat-zzz-2 {
-  transform-origin: 124px 24px;
-}
-
-.cat-zzz-3 {
-  transform-origin: 133px 14px;
-}
+.cat-head-stage { transform-origin: 86px 78px; }
+.cat-eyes-squeeze { opacity: 0; }
+.cat-blep-tongue { opacity: 0; transform-origin: 86px 68.5px; }
+.cat-whiskers { transform-origin: 86px 66px; }
+.cat-box-group { transform-origin: 86px 110px; }
+.cat-paw-left { transform-origin: 64px 82px; }
+.cat-paw-right { transform-origin: 108px 82px; }
+.cat-yarn-ball { transform-origin: 0px 0px; }
+.cat-zzz { opacity: 0; font-family: var(--font-display); }
+.cat-zzz-1 { transform-origin: 116px 34px; }
+.cat-zzz-2 { transform-origin: 124px 24px; }
+.cat-zzz-3 { transform-origin: 133px 14px; }
 
 /* 1. Peek into cardboard box (3.2s) */
-.cat-svg.idle-peek .cat-head-stage {
-  animation: catIdlePeekHead 3.2s cubic-bezier(0.36, 0.08, 0.25, 1) both;
-}
-
-.cat-svg.idle-peek .cat-paw-left {
-  animation: catIdlePeekPaw 3.2s ease-in-out both;
-}
-
-.cat-svg.idle-peek .cat-paw-right {
-  animation: catIdlePeekPaw 3.2s ease-in-out 0.06s both;
-}
-
-.cat-svg.idle-peek .cat-tail {
-  animation: catIdlePeekTail 0.65s ease-in-out infinite;
-}
-
+.cat-svg.idle-peek .cat-head-stage { animation: catIdlePeekHead 3.2s cubic-bezier(0.36, 0.08, 0.25, 1) both; }
+.cat-svg.idle-peek .cat-paw-left { animation: catIdlePeekPaw 3.2s ease-in-out both; }
+.cat-svg.idle-peek .cat-paw-right { animation: catIdlePeekPaw 3.2s ease-in-out 0.06s both; }
+.cat-svg.idle-peek .cat-tail { animation: catIdlePeekTail 0.65s ease-in-out infinite; }
 @keyframes catIdlePeekHead {
-  0%,
-  100% {
-    transform: translateY(0px) rotate(0deg);
-  }
-  18% {
-    transform: translateY(25px) rotate(0deg);
-  }
-  38% {
-    transform: translateY(25px) rotate(0deg);
-  }
-  52% {
-    transform: translateY(10px) rotate(-3deg);
-  }
-  68% {
-    transform: translateY(10px) rotate(-2deg);
-  }
-  80% {
-    transform: translateY(-4px) rotate(1.5deg);
-  }
-  90% {
-    transform: translateY(1px) rotate(0deg);
-  }
+  0%, 100% { transform: translateY(0px) rotate(0deg); }
+  18%, 38% { transform: translateY(25px) rotate(0deg); }
+  52% { transform: translateY(10px) rotate(-3deg); }
+  68% { transform: translateY(10px) rotate(-2deg); }
+  80% { transform: translateY(-4px) rotate(1.5deg); }
+  90% { transform: translateY(1px) rotate(0deg); }
 }
-
-@keyframes catIdlePeekPaw {
-  0%,
-  100% {
-    transform: translateY(0px);
-  }
-  20%,
-  65% {
-    transform: translateY(1.8px);
-  }
-  80% {
-    transform: translateY(-1.2px);
-  }
-}
-
-@keyframes catIdlePeekTail {
-  0%,
-  100% {
-    transform: rotate(0deg);
-  }
-  50% {
-    transform: rotate(7deg);
-  }
-}
+@keyframes catIdlePeekPaw { 0%, 100% { transform: translateY(0px); } 20%, 65% { transform: translateY(1.8px); } 80% { transform: translateY(-1.2px); } }
+@keyframes catIdlePeekTail { 0%, 100% { transform: rotate(0deg); } 50% { transform: rotate(7deg); } }
 
 /* 2. Curious head tilt + yarn roll (2.8s) */
-.cat-svg.idle-tilt .cat-head-stage {
-  animation: catIdleTiltHead 2.8s ease-in-out both;
-}
-
-.cat-svg.idle-tilt .cat-ear-left {
-  animation: catIdleTiltEarLeft 2.8s ease-in-out both;
-}
-
-.cat-svg.idle-tilt .cat-whiskers {
-  animation: catIdleTiltWhiskers 2.8s ease-in-out both;
-}
-
-.cat-svg.idle-tilt .cat-yarn-ball {
-  animation: catIdleTiltYarn 2.8s ease-in-out both;
-}
-
-@keyframes catIdleTiltHead {
-  0%,
-  100% {
-    transform: rotate(0deg);
-  }
-  18%,
-  42% {
-    transform: rotate(-11deg);
-  }
-  60%,
-  82% {
-    transform: rotate(9deg);
-  }
-}
-
-@keyframes catIdleTiltEarLeft {
-  0%,
-  100% {
-    transform: rotate(0deg);
-  }
-  20%,
-  40% {
-    transform: rotate(-10deg);
-  }
-  65% {
-    transform: rotate(4deg);
-  }
-}
-
+.cat-svg.idle-tilt .cat-head-stage { animation: catIdleTiltHead 2.8s ease-in-out both; }
+.cat-svg.idle-tilt .cat-ear-left { animation: catIdleTiltEarLeft 2.8s ease-in-out both; }
+.cat-svg.idle-tilt .cat-whiskers { animation: catIdleTiltWhiskers 2.8s ease-in-out both; }
+.cat-svg.idle-tilt .cat-yarn-ball { animation: catIdleTiltYarn 2.8s ease-in-out both; }
+@keyframes catIdleTiltHead { 0%, 100% { transform: rotate(0deg); } 18%, 42% { transform: rotate(-11deg); } 60%, 82% { transform: rotate(9deg); } }
+@keyframes catIdleTiltEarLeft { 0%, 100% { transform: rotate(0deg); } 20%, 40% { transform: rotate(-10deg); } 65% { transform: rotate(4deg); } }
 @keyframes catIdleTiltWhiskers {
-  0%,
-  18%,
-  46%,
-  64%,
-  100% {
-    transform: rotate(0deg);
-  }
-  24% {
-    transform: rotate(-4deg);
-  }
-  30% {
-    transform: rotate(3deg);
-  }
-  36% {
-    transform: rotate(-2deg);
-  }
-  70% {
-    transform: rotate(3.5deg);
-  }
-  76% {
-    transform: rotate(-2deg);
-  }
+  0%, 18%, 46%, 64%, 100% { transform: rotate(0deg); }
+  24% { transform: rotate(-4deg); }
+  30% { transform: rotate(3deg); }
+  36%, 76% { transform: rotate(-2deg); }
+  70% { transform: rotate(3.5deg); }
 }
-
-@keyframes catIdleTiltYarn {
-  0%,
-  100% {
-    transform: translateX(0px) rotate(0deg);
-  }
-  30%,
-  48% {
-    transform: translateX(-6px) rotate(-28deg);
-  }
-  76% {
-    transform: translateX(1.5px) rotate(6deg);
-  }
-}
+@keyframes catIdleTiltYarn { 0%, 100% { transform: translateX(0px) rotate(0deg); } 30%, 48% { transform: translateX(-6px) rotate(-28deg); } 76% { transform: translateX(1.5px) rotate(6deg); } }
 
 /* 3. Kneading paws on box edge (2.6s) */
-.cat-svg.idle-knead .cat-paw-left {
-  animation: catIdleKneadLeft 2.6s ease-in-out both;
-}
-
-.cat-svg.idle-knead .cat-paw-right {
-  animation: catIdleKneadRight 2.6s ease-in-out both;
-}
-
-.cat-svg.idle-knead .cat-paw-left .cat-paw-shadow {
-  animation: catIdleKneadShadowLeft 2.6s ease-in-out both;
-}
-
-.cat-svg.idle-knead .cat-paw-right .cat-paw-shadow {
-  animation: catIdleKneadShadowRight 2.6s ease-in-out both;
-}
-
-.cat-svg.idle-knead .cat-head-stage {
-  animation: catIdleKneadHead 2.6s ease-in-out both;
-}
-
-.cat-svg.idle-knead .cat-box-group {
-  animation: catIdleKneadBox 2.6s ease-in-out both;
-}
-
-@keyframes catIdleKneadLeft {
-  0%,
-  22%,
-  36%,
-  56%,
-  70%,
-  90%,
-  100% {
-    transform: translateY(0px);
-  }
-  12%,
-  46%,
-  80% {
-    transform: translateY(-6px);
-  }
-}
-
-@keyframes catIdleKneadRight {
-  0%,
-  14%,
-  38%,
-  48%,
-  72%,
-  82%,
-  100% {
-    transform: translateY(0px);
-  }
-  28%,
-  62%,
-  92% {
-    transform: translateY(-6px);
-  }
-}
-
-@keyframes catIdleKneadShadowLeft {
-  0%,
-  22%,
-  36%,
-  56%,
-  70%,
-  90%,
-  100% {
-    opacity: 0.28;
-  }
-  12%,
-  46%,
-  80% {
-    opacity: 0.08;
-  }
-}
-
-@keyframes catIdleKneadShadowRight {
-  0%,
-  14%,
-  38%,
-  48%,
-  72%,
-  82%,
-  100% {
-    opacity: 0.28;
-  }
-  28%,
-  62%,
-  92% {
-    opacity: 0.08;
-  }
-}
-
-@keyframes catIdleKneadHead {
-  0%,
-  100% {
-    transform: translateY(0px) rotate(0deg);
-  }
-  14%,
-  46%,
-  80% {
-    transform: translateY(1.2px) rotate(-2.8deg);
-  }
-  30%,
-  62%,
-  92% {
-    transform: translateY(1.2px) rotate(2.8deg);
-  }
-}
-
-@keyframes catIdleKneadBox {
-  0%,
-  100% {
-    transform: translateY(0px);
-  }
-  22%,
-  38%,
-  56%,
-  72%,
-  88% {
-    transform: translateY(1px);
-  }
-}
+.cat-svg.idle-knead .cat-paw-left { animation: catIdleKneadLeft 2.6s ease-in-out both; }
+.cat-svg.idle-knead .cat-paw-right { animation: catIdleKneadRight 2.6s ease-in-out both; }
+.cat-svg.idle-knead .cat-paw-left .cat-paw-shadow { animation: catIdleKneadShadowLeft 2.6s ease-in-out both; }
+.cat-svg.idle-knead .cat-paw-right .cat-paw-shadow { animation: catIdleKneadShadowRight 2.6s ease-in-out both; }
+.cat-svg.idle-knead .cat-head-stage { animation: catIdleKneadHead 2.6s ease-in-out both; }
+.cat-svg.idle-knead .cat-box-group { animation: catIdleKneadBox 2.6s ease-in-out both; }
+@keyframes catIdleKneadLeft { 0%, 22%, 36%, 56%, 70%, 90%, 100% { transform: translateY(0px); } 12%, 46%, 80% { transform: translateY(-6px); } }
+@keyframes catIdleKneadRight { 0%, 14%, 38%, 48%, 72%, 82%, 100% { transform: translateY(0px); } 28%, 62%, 92% { transform: translateY(-6px); } }
+@keyframes catIdleKneadShadowLeft { 0%, 22%, 36%, 56%, 70%, 90%, 100% { opacity: 0.28; } 12%, 46%, 80% { opacity: 0.08; } }
+@keyframes catIdleKneadShadowRight { 0%, 14%, 38%, 48%, 72%, 82%, 100% { opacity: 0.28; } 28%, 62%, 92% { opacity: 0.08; } }
+@keyframes catIdleKneadHead { 0%, 100% { transform: translateY(0px) rotate(0deg); } 14%, 46%, 80% { transform: translateY(1.2px) rotate(-2.8deg); } 30%, 62%, 92% { transform: translateY(1.2px) rotate(2.8deg); } }
+@keyframes catIdleKneadBox { 0%, 100% { transform: translateY(0px); } 22%, 38%, 56%, 72%, 88% { transform: translateY(1px); } }
 
 /* 4. Lucky cat wave (2.6s) */
-.cat-svg.idle-wave .cat-paw-left {
-  animation: catIdleWavePaw 2.6s ease-in-out both;
-}
-
-.cat-svg.idle-wave .cat-paw-left .cat-paw-shadow {
-  animation: catIdleWaveShadow 2.6s ease-in-out both;
-}
-
-.cat-svg.idle-wave .cat-head-stage {
-  animation: catIdleWaveHead 2.6s ease-in-out both;
-}
-
-.cat-svg.idle-wave .cat-tail {
-  animation: catIdleWaveTail 0.72s ease-in-out infinite;
-}
-
+.cat-svg.idle-wave .cat-paw-left { animation: catIdleWavePaw 2.6s ease-in-out both; }
+.cat-svg.idle-wave .cat-paw-left .cat-paw-shadow { animation: catIdleWaveShadow 2.6s ease-in-out both; }
+.cat-svg.idle-wave .cat-head-stage { animation: catIdleWaveHead 2.6s ease-in-out both; }
+.cat-svg.idle-wave .cat-tail { animation: catIdleWaveTail 0.72s ease-in-out infinite; }
 @keyframes catIdleWavePaw {
-  0%,
-  100% {
-    transform: translate(0px, 0px) rotate(0deg);
-  }
-  18% {
-    transform: translate(-3px, -15px) rotate(-26deg);
-  }
-  30% {
-    transform: translate(-5px, -17px) rotate(-36deg);
-  }
-  44% {
-    transform: translate(-1px, -14px) rotate(-14deg);
-  }
-  58% {
-    transform: translate(-5px, -17px) rotate(-36deg);
-  }
-  72% {
-    transform: translate(-1px, -14px) rotate(-14deg);
-  }
-  84% {
-    transform: translate(-3px, -12px) rotate(-20deg);
-  }
+  0%, 100% { transform: translate(0px, 0px) rotate(0deg); }
+  18% { transform: translate(-3px, -15px) rotate(-26deg); }
+  30%, 58% { transform: translate(-5px, -17px) rotate(-36deg); }
+  44%, 72% { transform: translate(-1px, -14px) rotate(-14deg); }
+  84% { transform: translate(-3px, -12px) rotate(-20deg); }
 }
-
-@keyframes catIdleWaveShadow {
-  0%,
-  100% {
-    opacity: 0.28;
-  }
-  16%,
-  84% {
-    opacity: 0;
-  }
-}
-
-@keyframes catIdleWaveHead {
-  0%,
-  100% {
-    transform: rotate(0deg);
-  }
-  18%,
-  82% {
-    transform: rotate(5deg);
-  }
-}
-
-@keyframes catIdleWaveTail {
-  0%,
-  100% {
-    transform: rotate(-2deg);
-  }
-  50% {
-    transform: rotate(15deg);
-  }
-}
+@keyframes catIdleWaveShadow { 0%, 100% { opacity: 0.28; } 16%, 84% { opacity: 0; } }
+@keyframes catIdleWaveHead { 0%, 100% { transform: rotate(0deg); } 18%, 82% { transform: rotate(5deg); } }
+@keyframes catIdleWaveTail { 0%, 100% { transform: rotate(-2deg); } 50% { transform: rotate(15deg); } }
 
 /* 5. Playful blep tongue (3.2s) */
-.cat-svg.idle-blep .cat-head-stage {
-  animation: catIdleBlepHead 3.2s ease-in-out both;
-}
-
-.cat-svg.idle-blep .cat-eyes-open {
-  animation: catIdleBlepEyesOpen 3.2s linear both;
-}
-
-.cat-svg.idle-blep .cat-eyes-squint {
-  animation: none;
-  opacity: 0;
-}
-
-.cat-svg.idle-blep .cat-eyes-squeeze {
-  animation: catIdleBlepEyesSqueeze 3.2s linear both;
-}
-
-.cat-svg.idle-blep .cat-ear-left {
-  animation: catIdleBlepEarLeft 3.2s ease-in-out both;
-}
-
-.cat-svg.idle-blep .cat-ear-right {
-  animation: catIdleBlepEarRight 3.2s ease-in-out both;
-}
-
-.cat-svg.idle-blep .cat-whiskers {
-  animation: catIdleBlepWhiskers 3.2s ease-in-out both;
-}
-
-.cat-svg.idle-blep .cat-blush {
-  animation: catIdleBlepBlush 3.2s ease-in-out both;
-}
-
-.cat-svg.idle-blep .cat-blep-tongue {
-  animation: catIdleBlepTongue 3.2s cubic-bezier(0.3, 0.08, 0.22, 1) both;
-}
-
+.cat-svg.idle-blep .cat-head-stage { animation: catIdleBlepHead 3.2s ease-in-out both; }
+.cat-svg.idle-blep .cat-eyes-open { animation: catIdleBlepEyesOpen 3.2s linear both; }
+.cat-svg.idle-blep .cat-eyes-squint { animation: none; opacity: 0; }
+.cat-svg.idle-blep .cat-eyes-squeeze { animation: catIdleBlepEyesSqueeze 3.2s linear both; }
+.cat-svg.idle-blep .cat-ear-left { animation: catIdleBlepEarLeft 3.2s ease-in-out both; }
+.cat-svg.idle-blep .cat-ear-right { animation: catIdleBlepEarRight 3.2s ease-in-out both; }
+.cat-svg.idle-blep .cat-whiskers { animation: catIdleBlepWhiskers 3.2s ease-in-out both; }
+.cat-svg.idle-blep .cat-blush { animation: catIdleBlepBlush 3.2s ease-in-out both; }
+.cat-svg.idle-blep .cat-blep-tongue { animation: catIdleBlepTongue 3.2s cubic-bezier(0.3, 0.08, 0.22, 1) both; }
 @keyframes catIdleBlepHead {
-  0%,
-  10%,
-  88%,
-  100% {
-    transform: translateY(0px) rotate(0deg) scale(1, 1);
-  }
-  24% {
-    transform: translateY(-1.8px) rotate(-2deg) scale(1.01, 1.01);
-  }
-  38%,
-  54% {
-    transform: translateY(-4px) rotate(-2.8deg) scale(1.02, 0.988);
-  }
-  68% {
-    transform: translateY(1px) rotate(1.8deg) scale(1, 1);
-  }
-  74% {
-    transform: translateY(0px) rotate(-3.5deg);
-  }
-  80% {
-    transform: translateY(0px) rotate(3deg);
-  }
+  0%, 10%, 88%, 100% { transform: translateY(0px) rotate(0deg) scale(1, 1); }
+  24% { transform: translateY(-1.8px) rotate(-2deg) scale(1.01, 1.01); }
+  38%, 54% { transform: translateY(-4px) rotate(-2.8deg) scale(1.02, 0.988); }
+  68% { transform: translateY(1px) rotate(1.8deg) scale(1, 1); }
+  74% { transform: translateY(0px) rotate(-3.5deg); }
+  80% { transform: translateY(0px) rotate(3deg); }
 }
-
-@keyframes catIdleBlepEyesOpen {
-  0%,
-  12%,
-  72%,
-  100% {
-    opacity: 1;
-  }
-  17%,
-  66% {
-    opacity: 0;
-  }
-}
-
-@keyframes catIdleBlepEyesSqueeze {
-  0%,
-  12%,
-  72%,
-  100% {
-    opacity: 0;
-  }
-  17%,
-  66% {
-    opacity: 1;
-  }
-}
-
-@keyframes catIdleBlepEarLeft {
-  0%,
-  12%,
-  76%,
-  100% {
-    transform: rotate(0deg);
-  }
-  32%,
-  56% {
-    transform: rotate(-19deg);
-  }
-}
-
-@keyframes catIdleBlepEarRight {
-  0%,
-  12%,
-  76%,
-  100% {
-    transform: rotate(0deg);
-  }
-  32%,
-  56% {
-    transform: rotate(19deg);
-  }
-}
-
-@keyframes catIdleBlepWhiskers {
-  0%,
-  18%,
-  68%,
-  100% {
-    transform: scaleX(1) translateY(0px);
-  }
-  38%,
-  54% {
-    transform: scaleX(1.05) translateY(-1.2px);
-  }
-}
-
-@keyframes catIdleBlepBlush {
-  0%,
-  14%,
-  74%,
-  100% {
-    opacity: 0.62;
-  }
-  34%,
-  58% {
-    opacity: 1;
-  }
-}
-
+@keyframes catIdleBlepEyesOpen { 0%, 12%, 72%, 100% { opacity: 1; } 17%, 66% { opacity: 0; } }
+@keyframes catIdleBlepEyesSqueeze { 0%, 12%, 72%, 100% { opacity: 0; } 17%, 66% { opacity: 1; } }
+@keyframes catIdleBlepEarLeft { 0%, 12%, 76%, 100% { transform: rotate(0deg); } 32%, 56% { transform: rotate(-19deg); } }
+@keyframes catIdleBlepEarRight { 0%, 12%, 76%, 100% { transform: rotate(0deg); } 32%, 56% { transform: rotate(19deg); } }
+@keyframes catIdleBlepWhiskers { 0%, 18%, 68%, 100% { transform: scaleX(1) translateY(0px); } 38%, 54% { transform: scaleX(1.05) translateY(-1.2px); } }
+@keyframes catIdleBlepBlush { 0%, 14%, 74%, 100% { opacity: 0.62; } 34%, 58% { opacity: 1; } }
 @keyframes catIdleBlepTongue {
-  0%,
-  18%,
-  74%,
-  100% {
-    opacity: 0;
-    transform: translateY(-2.2px) scale(0.55, 0.35);
-  }
-  30%,
-  54% {
-    opacity: 1;
-    transform: translateY(0px) scale(1, 1);
-  }
-  62% {
-    opacity: 1;
-    transform: translateY(-0.6px) scale(0.88, 0.78);
-  }
-  70% {
-    opacity: 0;
-    transform: translateY(-2.5px) scale(0.45, 0.25);
-  }
+  0%, 18%, 74%, 100% { opacity: 0; transform: translateY(-2.2px) scale(0.55, 0.35); }
+  30%, 54% { opacity: 1; transform: translateY(0px) scale(1, 1); }
+  62% { opacity: 1; transform: translateY(-0.6px) scale(0.88, 0.78); }
+  70% { opacity: 0; transform: translateY(-2.5px) scale(0.45, 0.25); }
 }
 
 /* 6. Little nap with Zzz (3.6s) */
-.cat-svg.idle-nap .cat-head-stage {
-  animation: catIdleNapHead 3.6s ease-in-out both;
-}
-
-.cat-svg.idle-nap .cat-eyes-open {
-  animation: catIdleNapEyesOpen 3.6s linear both;
-}
-
-.cat-svg.idle-nap .cat-eyes-squint {
-  animation: catIdleNapEyesSquint 3.6s linear both;
-}
-
-.cat-svg.idle-nap .cat-zzz-1 {
-  animation: catIdleZzzFloat 2.0s ease-out 0.35s both;
-}
-
-.cat-svg.idle-nap .cat-zzz-2 {
-  animation: catIdleZzzFloat 2.0s ease-out 0.85s both;
-}
-
-.cat-svg.idle-nap .cat-zzz-3 {
-  animation: catIdleZzzFloat 2.0s ease-out 1.35s both;
-}
-
+.cat-svg.idle-nap .cat-head-stage { animation: catIdleNapHead 3.6s ease-in-out both; }
+.cat-svg.idle-nap .cat-eyes-open { animation: catIdleNapEyesOpen 3.6s linear both; }
+.cat-svg.idle-nap .cat-eyes-squint { animation: catIdleNapEyesSquint 3.6s linear both; }
+.cat-svg.idle-nap .cat-zzz-1 { animation: catIdleZzzFloat 2.0s ease-out 0.35s both; }
+.cat-svg.idle-nap .cat-zzz-2 { animation: catIdleZzzFloat 2.0s ease-out 0.85s both; }
+.cat-svg.idle-nap .cat-zzz-3 { animation: catIdleZzzFloat 2.0s ease-out 1.35s both; }
 @keyframes catIdleNapHead {
-  0%,
-  100% {
-    transform: translateY(0px) rotate(0deg);
-  }
-  26% {
-    transform: translateY(4px) rotate(4deg);
-  }
-  40% {
-    transform: translateY(2.2px) rotate(2deg);
-  }
-  62% {
-    transform: translateY(7.5px) rotate(8.5deg);
-  }
-  74% {
-    transform: translateY(6.8px) rotate(8deg);
-  }
-  82% {
-    transform: translateY(-3px) rotate(-2deg);
-  }
-  91% {
-    transform: translateY(0.8px) rotate(0.5deg);
-  }
+  0%, 100% { transform: translateY(0px) rotate(0deg); }
+  26% { transform: translateY(4px) rotate(4deg); }
+  40% { transform: translateY(2.2px) rotate(2deg); }
+  62% { transform: translateY(7.5px) rotate(8.5deg); }
+  74% { transform: translateY(6.8px) rotate(8deg); }
+  82% { transform: translateY(-3px) rotate(-2deg); }
+  91% { transform: translateY(0.8px) rotate(0.5deg); }
 }
-
-@keyframes catIdleNapEyesOpen {
-  0%,
-  8%,
-  82%,
-  100% {
-    opacity: 1;
-  }
-  12%,
-  79% {
-    opacity: 0;
-  }
-}
-
-@keyframes catIdleNapEyesSquint {
-  0%,
-  8%,
-  82%,
-  100% {
-    opacity: 0;
-  }
-  12%,
-  79% {
-    opacity: 1;
-  }
-}
-
+@keyframes catIdleNapEyesOpen { 0%, 8%, 82%, 100% { opacity: 1; } 12%, 79% { opacity: 0; } }
+@keyframes catIdleNapEyesSquint { 0%, 8%, 82%, 100% { opacity: 0; } 12%, 79% { opacity: 1; } }
 @keyframes catIdleZzzFloat {
-  0% {
-    opacity: 0;
-    transform: translate(0px, 4px) scale(0.75);
-  }
-  25% {
-    opacity: 0.9;
-    transform: translate(2px, -2px) scale(1);
-  }
-  75% {
-    opacity: 0.65;
-    transform: translate(5px, -10px) scale(1.06);
-  }
-  100% {
-    opacity: 0;
-    transform: translate(8px, -16px) scale(1.1);
-  }
+  0% { opacity: 0; transform: translate(0px, 4px) scale(0.75); }
+  25% { opacity: 0.9; transform: translate(2px, -2px) scale(1); }
+  75% { opacity: 0.65; transform: translate(5px, -10px) scale(1.06); }
+  100% { opacity: 0; transform: translate(8px, -16px) scale(1.1); }
 }
 </style>

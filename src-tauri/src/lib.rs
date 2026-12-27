@@ -7,6 +7,10 @@ pub mod platform;
 pub mod protocol;
 pub mod scanner;
 pub mod state;
+#[cfg(test)]
+mod pbt;
+#[cfg(test)]
+mod bug_pbt;
 mod updates;
 
 use crate::db::Database;

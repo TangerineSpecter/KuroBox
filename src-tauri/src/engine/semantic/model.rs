@@ -1,6 +1,5 @@
 use super::{progress, DIM};
 use crate::state::AppState;
-use sha2::{Digest, Sha256};
 use std::{fs, path::Path, sync::atomic::Ordering};
 use tauri::AppHandle;
 
@@ -74,14 +73,7 @@ pub fn installed(path: &Path) -> bool {
 }
 
 fn verify(path: &Path, sha: &str) -> bool {
-    if sha.is_empty() {
-        return false;
-    }
-    let Ok(mut input) = fs::File::open(path) else {
-        return false;
-    };
-    let mut digest = Sha256::new();
-    std::io::copy(&mut input, &mut digest).is_ok() && format!("{:x}", digest.finalize()) == sha
+    crate::platform::model_pkg::verify_file_sha256(path, sha)
 }
 
 #[cfg(target_os = "windows")]

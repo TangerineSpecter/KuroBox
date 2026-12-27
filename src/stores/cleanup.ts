@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
+import { resolveCleanupRetention } from "@/utils/stateInvariants";
 import { useLibraryStore } from "@/stores/library";
 import { useSettingsStore } from "@/stores/settings";
 import type { AssetPageDto, AssetQueryFilter, CategoryKey, ContentTag, MediaAssetDto } from "@/types/media";
@@ -90,8 +91,10 @@ export const useCleanupStore = defineStore("cleanup", () => {
     return swipeDeck.value[clamped] || null;
   });
 
+  const markedSwipeIdSet = computed(() => new Set(swipeMarkedIds.value));
+
   const markedSwipeAssets = computed(() =>
-    swipeDeck.value.filter((p) => swipeMarkedIds.value.includes(p.id))
+    swipeDeck.value.filter((p) => markedSwipeIdSet.value.has(p.id))
   );
 
   const markedSwipeBytes = computed(() =>
@@ -316,8 +319,12 @@ export const useCleanupStore = defineStore("cleanup", () => {
     const library = useLibraryStore();
     const nextCount = (cur.keepCount ?? 0) + 1;
     const cooldownDays = nextCount === 1 ? 30 : nextCount === 2 ? 90 : 365;
-    // 单张划卡保留采用乐观更新 + 防抖刷新，避免每次点击都阻塞在全量 6+ 次 IPC 上。
-    await library.markAssetsReviewed([cur.id], true, { deferRefresh: true });
+    try {
+      await library.markAssetsReviewed([cur.id], true, { deferRefresh: true });
+    } catch (err) {
+      library.showToast(`保存保留状态失败：${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
     cur.keepCount = nextCount;
     cur.reviewed = true;
     swipeMarkedIds.value = swipeMarkedIds.value.filter((id) => id !== cur.id);
@@ -404,23 +411,32 @@ export const useCleanupStore = defineStore("cleanup", () => {
     return true;
   }
 
+  let finishingMarked = false;
   async function finishSwipeMarkedCleanup() {
     const targets = markedSwipeAssets.value;
-    if (targets.length === 0) return;
-    const library = useLibraryStore();
-    const res = await library.cleanAssets(targets, "swipe");
-    if (res.deletedCount === 0) return;
+    if (targets.length === 0 || finishingMarked) return;
+    finishingMarked = true;
+    try {
+      const library = useLibraryStore();
+      const res = await library.cleanAssets(targets, "swipe");
+      if (res.deletedCount === 0) return;
 
-    const failedSet = new Set(res.failedIds);
-    const removedSet = new Set(
-      targets.filter((t) => !failedSet.has(t.id)).map((t) => t.id)
-    );
-    swipeDeck.value = swipeDeck.value.filter((p) => !removedSet.has(p.id));
-    swipeMarkedIds.value = swipeMarkedIds.value.filter((id) => !removedSet.has(id));
-    swipeIndex.value = Math.min(
-      swipeIndex.value,
-      Math.max(0, swipeDeck.value.length - 1)
-    );
+      const { removedIds, retainedIds } = resolveCleanupRetention(
+        targets.map((t) => t.id),
+        res.failedIds,
+        Boolean(res.cancelled)
+      );
+      if (removedIds.size === 0) return;
+      swipeDeck.value = swipeDeck.value.filter((p) => !removedIds.has(p.id));
+      const keptMarked = new Set(retainedIds);
+      swipeMarkedIds.value = swipeMarkedIds.value.filter((id) => !removedIds.has(id) || keptMarked.has(id));
+      swipeIndex.value = Math.min(
+        swipeIndex.value,
+        Math.max(0, swipeDeck.value.length - 1)
+      );
+    } finally {
+      finishingMarked = false;
+    }
   }
 
   return {

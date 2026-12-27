@@ -2,7 +2,7 @@
 """
 导出黑猫相册（KuroBox）Windows 端中英双语裁剪版 SigLIP 2 文本塔 ONNX 模型包：
 1. 与 `scripts/export-siglip-text.py` 完全共享词表裁剪逻辑与 `vocab_zh_en.json`
-2. 导出 `siglip2-text-zh-en.onnx`（INT8 动态量化，输入 `input_ids [1, 64]` int64，输出 `embedding [1, 768]`）
+2. 导出 `siglip2-text-zh-en.onnx`（per-channel 对称 INT8 仅权重量化，输入 `input_ids [1, 64]` int64，输出 `embedding [1, 768]`）
 3. 与 `src-tauri/resources/siglip-prompts.bin` 基准向量做余弦相似度校验（>= 0.985）
 4. 打包为 `.kurobox/SigLIP2-text-zh-en-onnx-offline.zip`，供上传至 GitHub Release `siglip2-text-zh-en-onnx-v1`
 
@@ -20,6 +20,8 @@ import sys
 import zipfile
 from pathlib import Path
 
+from _model_export_common import quantize_weights_dq_int8
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 OUT_ROOT = REPO_ROOT / ".kurobox"
 STAGE_DIR = OUT_ROOT / "SigLIP2-text-zh-en-onnx"
@@ -33,77 +35,6 @@ def load_base_module():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
-
-
-def quantize_weights_dq_int8(model_in: Path, model_out: Path, min_elems: int = 512) -> int:
-    """标准 ONNX opset 17 per-channel 对称 INT8 仅权重量化（DequantizeLinear + FP32 算子）。
-
-    与 macOS CoreML `linear_quantize_weights` 数学等价，避免动态激活量化带来的精度退化，
-    且 100% 为标准 ONNX 算子，兼容 Windows DirectML GPU 与 CPU。
-    """
-    import numpy as np
-    import onnx
-    from onnx import TensorProto, helper, numpy_helper
-
-    model = onnx.load(str(model_in))
-    graph = model.graph
-    new_inits = []
-    dq_nodes = []
-    replaced: dict[str, str] = {}
-    q_count = 0
-
-    for init in graph.initializer:
-        if init.data_type == TensorProto.FLOAT and len(init.dims) >= 2:
-            arr = numpy_helper.to_array(init)
-            if arr.size >= min_elems:
-                axis = 0
-                for node in graph.node:
-                    if init.name in node.input:
-                        if node.op_type == "MatMul" and len(node.input) > 1 and node.input[1] == init.name and arr.ndim == 2:
-                            axis = 1
-                        break
-                reduce_axes = tuple(i for i in range(arr.ndim) if i != axis)
-                max_abs = np.max(np.abs(arr), axis=reduce_axes)
-                scale = np.where(max_abs > 1e-12, max_abs / 127.0, 1.0).astype(np.float32)
-                bcast_shape = [1] * arr.ndim
-                bcast_shape[axis] = arr.shape[axis]
-                q = np.clip(np.round(arr / scale.reshape(bcast_shape)), -127, 127).astype(np.int8)
-
-                q_name = f"{init.name}_int8"
-                s_name = f"{init.name}_scale"
-                zp_name = f"{init.name}_zp"
-                dq_out = f"{init.name}_dq"
-
-                new_inits.append(numpy_helper.from_array(q, name=q_name))
-                new_inits.append(numpy_helper.from_array(scale, name=s_name))
-                new_inits.append(numpy_helper.from_array(np.zeros_like(scale, dtype=np.int8), name=zp_name))
-                dq_nodes.append(
-                    helper.make_node(
-                        "DequantizeLinear",
-                        inputs=[q_name, s_name, zp_name],
-                        outputs=[dq_out],
-                        name=f"{init.name}_DequantizeLinear",
-                        axis=axis,
-                    )
-                )
-                replaced[init.name] = dq_out
-                q_count += 1
-                continue
-        new_inits.append(init)
-
-    for node in graph.node:
-        for i, inp in enumerate(node.input):
-            if inp in replaced:
-                node.input[i] = replaced[inp]
-
-    del graph.initializer[:]
-    graph.initializer.extend(new_inits)
-    for idx, dq in enumerate(dq_nodes):
-        graph.node.insert(idx, dq)
-
-    onnx.save(model, str(model_out))
-    onnx.checker.check_model(str(model_out))
-    return q_count
 
 
 def main() -> int:

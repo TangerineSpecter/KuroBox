@@ -1,4 +1,5 @@
 import type { GraphEdgeDto, GraphNodeDto, SemanticGraphMode } from "@/types/media";
+import { stepSimulationBarnesHut, type PhysicsEdge } from "@/utils/forceGraphPhysics";
 
 export type ConceptFamilyId = "pet" | "people" | "nature" | "culture" | "utility";
 
@@ -87,6 +88,8 @@ export interface SimNode {
   radius: number;
   mass: number;
   pinned: boolean;
+  isConcept: boolean;
+  isFocus: boolean;
   family: ConceptFamilyMeta;
 }
 
@@ -94,6 +97,8 @@ export interface SimEdge {
   dto: GraphEdgeDto;
   source: SimNode;
   target: SimNode;
+  ideal: number;
+  stiffness: number;
 }
 
 export interface GraphCallbacks {
@@ -150,7 +155,8 @@ export class ForceGraphEngine {
   private reducedMotion = false;
 
   private thumbCache = new Map<string, ThumbEntry>();
-  private thumbTick = 0;
+  private cachedVignette: CanvasGradient | null = null;
+  private cachedDotPattern: CanvasPattern | null = null;
 
   constructor(canvas: HTMLCanvasElement, callbacks: GraphCallbacks = {}) {
     this.canvas = canvas;
@@ -178,6 +184,7 @@ export class ForceGraphEngine {
     this.height = height;
     this.canvas.width = Math.round(width * this.dpr);
     this.canvas.height = Math.round(height * this.dpr);
+    this.cachedVignette = null;
     if (this.nodes.length > 0 && (hadEmpty || Math.abs(width - prevW) > 60 || Math.abs(height - prevH) > 60)) {
       this.fitToView(false);
     } else {
@@ -265,6 +272,8 @@ export class ForceGraphEngine {
         radius,
         mass: dto.kind === "concept" ? 2.4 : dto.hop === 0 ? 3.0 : 1.0,
         pinned: false,
+        isConcept: dto.kind === "concept",
+        isFocus: dto.id === focusId && mode !== "overview",
         family: getConceptFamily(dto.tagKey ?? dto.asset?.contentTags?.[0])
       };
       nextNodes.push(simNode);
@@ -286,7 +295,20 @@ export class ForceGraphEngine {
       const s = nextMap.get(e.source);
       const t = nextMap.get(e.target);
       if (!s || !t || s === t) continue;
-      nextEdges.push({ dto: e, source: s, target: t });
+      let ideal = 130;
+      let stiffness = 0.08;
+      if (e.kind === "concept_concept") {
+        ideal = 225 - e.weight * 55;
+        stiffness = 0.055;
+      } else if (e.kind === "concept_photo") {
+        ideal = mode === "topic" ? 185 : 112;
+        stiffness = mode === "topic" ? 0.065 : 0.11;
+      } else {
+        const involvesFocus = mode === "photo" && (e.source === focusId || e.target === focusId);
+        ideal = involvesFocus ? 188 - e.weight * 48 : 158 - e.weight * 52;
+        stiffness = 0.095;
+      }
+      nextEdges.push({ dto: e, source: s, target: t, ideal, stiffness });
       nextAdj.get(e.source)?.add(e.target);
       nextAdj.get(e.target)?.add(e.source);
     }
@@ -491,123 +513,14 @@ export class ForceGraphEngine {
   }
 
   private stepSimulation(alpha: number) {
-    const count = this.nodes.length;
-    if (count === 0) return;
-
     const repulsionStrength = this.mode === "overview" ? 2600 : 1950;
-
-    // 1. 节点间斥力 + 碰撞分离
-    for (let i = 0; i < count; i += 1) {
-      const a = this.nodes[i];
-      for (let j = i + 1; j < count; j += 1) {
-        const b = this.nodes[j];
-        let dx = b.x - a.x;
-        let dy = b.y - a.y;
-        let distSq = dx * dx + dy * dy;
-        if (distSq < 1) {
-          dx = ((i + 1) % 3) - 1 || 0.7;
-          dy = ((j + 2) % 3) - 1 || -0.7;
-          distSq = dx * dx + dy * dy;
-        }
-        const dist = Math.sqrt(distSq);
-        const ux = dx / dist;
-        const uy = dy / dist;
-
-        // 电荷排斥
-        const rep = ((repulsionStrength * alpha) / Math.max(distSq, 360)) * Math.sqrt(a.mass * b.mass);
-        const fx = ux * rep;
-        const fy = uy * rep;
-        if (!a.pinned) {
-          a.vx -= fx / a.mass;
-          a.vy -= fy / a.mass;
-        }
-        if (!b.pinned) {
-          b.vx += fx / b.mass;
-          b.vy += fy / b.mass;
-        }
-
-        // 碰撞刚体分离（保证图标与标签留白）
-        const minGap =
-          a.radius +
-          b.radius +
-          (a.dto.kind === "concept" || b.dto.kind === "concept"
-            ? 30
-            : a.dto.id === this.focusId || b.dto.id === this.focusId
-              ? 46
-              : 24);
-        if (dist < minGap) {
-          const push = (minGap - dist) * 0.42;
-          if (!a.pinned && !b.pinned) {
-            a.x -= ux * push * 0.5;
-            a.y -= uy * push * 0.5;
-            b.x += ux * push * 0.5;
-            b.y += uy * push * 0.5;
-          } else if (!a.pinned) {
-            a.x -= ux * push;
-            a.y -= uy * push;
-          } else if (!b.pinned) {
-            b.x += ux * push;
-            b.y += uy * push;
-          }
-        }
-      }
-    }
-
-    // 2. 连线弹簧引力
-    for (const edge of this.edges) {
-      const a = edge.source;
-      const b = edge.target;
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const dist = Math.max(1, Math.sqrt(dx * dx + dy * dy));
-
-      let ideal = 130;
-      let stiffness = 0.08;
-      if (edge.dto.kind === "concept_concept") {
-        ideal = 225 - edge.dto.weight * 55;
-        stiffness = 0.055;
-      } else if (edge.dto.kind === "concept_photo") {
-        ideal = this.mode === "topic" ? 185 : 112;
-        stiffness = this.mode === "topic" ? 0.065 : 0.11;
-      } else {
-        const involvesFocus =
-          this.mode === "photo" &&
-          (edge.source.dto.id === this.focusId || edge.target.dto.id === this.focusId);
-        ideal = involvesFocus
-          ? 188 - edge.dto.weight * 48
-          : 158 - edge.dto.weight * 52;
-        stiffness = 0.095;
-      }
-
-      const stretch = (dist - ideal) * stiffness * alpha;
-      const fx = (dx / dist) * stretch;
-      const fy = (dy / dist) * stretch;
-      if (!a.pinned) {
-        a.vx += fx / a.mass;
-        a.vy += fy / a.mass;
-      }
-      if (!b.pinned) {
-        b.vx -= fx / b.mass;
-        b.vy -= fy / b.mass;
-      }
-    }
-
-    // 3. 向心引力与焦点锚定
-    for (const n of this.nodes) {
-      if (n.pinned) continue;
-      if (n.dto.id === this.focusId && this.mode !== "overview") {
-        n.vx += -n.x * 0.18;
-        n.vy += -n.y * 0.18;
-      } else {
-        const pull = n.dto.kind === "concept" ? 0.012 : 0.016;
-        n.vx += -n.x * pull * alpha;
-        n.vy += -n.y * pull * alpha;
-      }
-      n.vx *= 0.80;
-      n.vy *= 0.80;
-      n.x += Math.max(-24, Math.min(24, n.vx));
-      n.y += Math.max(-24, Math.min(24, n.vy));
-    }
+    stepSimulationBarnesHut(
+      this.nodes,
+      this.edges as PhysicsEdge[],
+      alpha,
+      repulsionStrength,
+      this.mode !== "overview"
+    );
   }
 
   private ensureLoop() {
@@ -677,28 +590,42 @@ export class ForceGraphEngine {
     ctx.fillStyle = "#181714";
     ctx.fillRect(0, 0, w, h);
 
-    const vignette = ctx.createRadialGradient(
-      w * 0.5,
-      h * 0.48,
-      Math.min(w, h) * 0.16,
-      w * 0.5,
-      h * 0.5,
-      Math.max(w, h) * 0.78
-    );
-    vignette.addColorStop(0, "rgba(214, 184, 108, 0.045)");
-    vignette.addColorStop(1, "rgba(12, 11, 9, 0.45)");
-    ctx.fillStyle = vignette;
+    if (!this.cachedVignette) {
+      const vignette = ctx.createRadialGradient(
+        w * 0.5,
+        h * 0.48,
+        Math.min(w, h) * 0.16,
+        w * 0.5,
+        h * 0.5,
+        Math.max(w, h) * 0.78
+      );
+      vignette.addColorStop(0, "rgba(214, 184, 108, 0.045)");
+      vignette.addColorStop(1, "rgba(12, 11, 9, 0.45)");
+      this.cachedVignette = vignette;
+    }
+    ctx.fillStyle = this.cachedVignette;
     ctx.fillRect(0, 0, w, h);
 
-    // 2. 极轻视差鎏金点阵网格
-    const step = Math.max(24, 38 * Math.min(1.4, Math.max(0.65, this.scale)));
-    const ox = ((w * 0.5 + this.tx) % step + step) % step;
-    const oy = ((h * 0.5 + this.ty) % step + step) % step;
-    ctx.fillStyle = "rgba(214, 184, 108, 0.075)";
-    for (let gx = ox; gx < w; gx += step) {
-      for (let gy = oy; gy < h; gy += step) {
-        ctx.fillRect(gx - 0.75, gy - 0.75, 1.5, 1.5);
+    // 2. 极轻视差鎏金点阵网格（使用缓存 CanvasPattern 避免每帧数百次 fillRect）
+    if (!this.cachedDotPattern) {
+      const tile = document.createElement("canvas");
+      tile.width = 38;
+      tile.height = 38;
+      const tctx = tile.getContext("2d");
+      if (tctx) {
+        tctx.fillStyle = "rgba(214, 184, 108, 0.075)";
+        tctx.fillRect(18, 18, 1.5, 1.5);
+        this.cachedDotPattern = ctx.createPattern(tile, "repeat");
       }
+    }
+    if (this.cachedDotPattern) {
+      ctx.save();
+      const ox = ((w * 0.5 + this.tx) % 38 + 38) % 38;
+      const oy = ((h * 0.5 + this.ty) % 38 + 38) % 38;
+      ctx.translate(ox - 38, oy - 38);
+      ctx.fillStyle = this.cachedDotPattern;
+      ctx.fillRect(0, 0, w + 76, h + 76);
+      ctx.restore();
     }
 
     // 进入世界坐标系
@@ -999,19 +926,13 @@ export class ForceGraphEngine {
   private warmThumb(url: string) {
     if (!url || this.thumbCache.has(url)) return;
     if (this.thumbCache.size >= MAX_THUMB_CACHE) {
-      let oldestKey: string | null = null;
-      let oldestTick = Infinity;
-      for (const [k, entry] of this.thumbCache.entries()) {
-        if (entry.lastUsed < oldestTick) {
-          oldestTick = entry.lastUsed;
-          oldestKey = k;
-        }
-      }
-      if (oldestKey) this.thumbCache.delete(oldestKey);
+      // Map 维护插入序，首键即为最久未用，O(1) LRU 淘汰
+      const oldestKey = this.thumbCache.keys().next().value;
+      if (oldestKey !== undefined) this.thumbCache.delete(oldestKey);
     }
 
     const img = new Image();
-    const entry: ThumbEntry = { img, status: "loading", lastUsed: ++this.thumbTick };
+    const entry: ThumbEntry = { img, status: "loading", lastUsed: 0 };
     this.thumbCache.set(url, entry);
     img.onload = () => {
       entry.status = "loaded";
@@ -1029,7 +950,9 @@ export class ForceGraphEngine {
       this.warmThumb(url);
       entry = this.thumbCache.get(url);
     } else {
-      entry.lastUsed = ++this.thumbTick;
+      // delete+set 刷新 Map 尾部实现 O(1) LRU
+      this.thumbCache.delete(url);
+      this.thumbCache.set(url, entry);
     }
     return entry;
   }
@@ -1166,7 +1089,7 @@ export class ForceGraphEngine {
 
   private bindEvents() {
     this.canvas.addEventListener("pointerdown", this.onPointerDown);
-    window.addEventListener("pointermove", this.onPointerMove);
+    this.canvas.addEventListener("pointermove", this.onPointerMove);
     window.addEventListener("pointerup", this.onPointerUp);
     this.canvas.addEventListener("dblclick", this.onDoubleClick);
     this.canvas.addEventListener("wheel", this.onWheel, { passive: false });
@@ -1174,7 +1097,7 @@ export class ForceGraphEngine {
 
   private unbindEvents() {
     this.canvas.removeEventListener("pointerdown", this.onPointerDown);
-    window.removeEventListener("pointermove", this.onPointerMove);
+    this.canvas.removeEventListener("pointermove", this.onPointerMove);
     window.removeEventListener("pointerup", this.onPointerUp);
     this.canvas.removeEventListener("dblclick", this.onDoubleClick);
     this.canvas.removeEventListener("wheel", this.onWheel);

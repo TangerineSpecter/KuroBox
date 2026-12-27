@@ -404,12 +404,16 @@ fn build_scope_conditions(
     if let Some(dir) = rel_dir.map(str::trim) {
         if !dir.is_empty() {
             if include_subfolders {
+                // 使用 ASCII 范围比较替代 LIKE，杜绝 '_'/'%' 通配符跨目录误选误删，同时命中 idx_assets_folder 索引
+                // ASCII '/' = 47, '0' = 48，故 [dir + "/", dir + "0") 精确覆盖 dir 的全部直接/嵌套子目录
                 let p1 = bind_values.len() + 1;
                 bind_values.push(Value::Text(dir.to_string()));
                 let p2 = bind_values.len() + 1;
-                bind_values.push(Value::Text(format!("{dir}/%")));
+                bind_values.push(Value::Text(format!("{dir}/")));
+                let p3 = bind_values.len() + 1;
+                bind_values.push(Value::Text(format!("{dir}0")));
                 conditions.push(format!(
-                    "(COALESCE(a.rel_dir, '') = ?{p1} OR COALESCE(a.rel_dir, '') LIKE ?{p2})"
+                    "(COALESCE(a.rel_dir, '') = ?{p1} OR (COALESCE(a.rel_dir, '') >= ?{p2} AND COALESCE(a.rel_dir, '') < ?{p3}))"
                 ));
             } else {
                 let p1 = bind_values.len() + 1;
@@ -425,10 +429,15 @@ pub async fn run_folder_culling(
     state: State<'_, AppState>,
     request: CullingRunRequest,
 ) -> Result<CullingRunResult, String> {
+    let guard = state.begin_task()?;
     let db = state.db.clone();
-    tauri::async_runtime::spawn_blocking(move || run_folder_culling_sync(&db, request))
-        .await
-        .map_err(|e| format!("选片任务执行失败: {e}"))?
+    let thumb_dir = state.thumb_cache_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        run_folder_culling_sync(&db, &thumb_dir, request)
+    })
+    .await
+    .map_err(|e| format!("选片任务执行失败: {e}"))?
 }
 
 struct CullingCandidate {
@@ -451,6 +460,7 @@ struct CullingCandidate {
 
 fn run_folder_culling_sync(
     db: &crate::db::Database,
+    thumb_cache_dir: &Path,
     req: CullingRunRequest,
 ) -> Result<CullingRunResult, String> {
     let started = std::time::Instant::now();
@@ -557,11 +567,15 @@ fn run_folder_culling_sync(
     let computed: Vec<ComputedCullingRow> = local_candidates
         .par_iter()
         .filter_map(|cand| {
-            let bytes = if cand.source_type == "local" {
-                platform::decode_local_thumbnail(&cand.external_id, 640).ok()
-            } else {
-                crate::ffi::swift_bridge::fetch_photokit_thumbnail(&cand.external_id, 640, false).ok()
-            }?;
+            // 优先复用已落盘的 1024px 高清缩略图缓存，避免重复解码 RAW 原图
+            let hd_cache = crate::protocol::thumb::thumb_hd_cache_file(thumb_cache_dir, cand.asset_id);
+            let bytes = std::fs::read(&hd_cache).ok().or_else(|| {
+                if cand.source_type == "local" {
+                    platform::decode_local_thumbnail(&cand.external_id, 640).ok()
+                } else {
+                    crate::ffi::swift_bridge::fetch_photokit_thumbnail(&cand.external_id, 640, false).ok()
+                }
+            })?;
             let img = image::load_from_memory(&bytes).ok()?;
             let optical = analyze_optical_metrics(&img);
 
@@ -759,6 +773,32 @@ fn map_culling_asset_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CullingAsset
     })
 }
 
+const CULLING_SELECT_BASE: &str =
+    "a.id, a.source_type, COALESCE(a.source_root, ''), COALESCE(a.rel_dir, ''),
+     a.external_id, a.filename, COALESCE(a.format_ext, ''), a.file_size,
+     COALESCE(a.taken_at, a.mtime), a.width, COALESCE(a.media_subtypes, 0),
+     a.height, a.is_cloud_only, a.content_id,
+     c.ai_rating, c.user_rating,";
+
+const CULLING_SELECT_TAIL: &str =
+    "c.pick_flag, c.quality_score, c.subject_sharpness, c.global_sharpness,
+     c.highlight_clip_pct, c.culling_reasons, c.shadow_clip_pct,
+     COALESCE(an.has_face, 0), COALESCE(an.has_closed_eye, 0), COALESCE(an.has_smile, 0),
+     (SELECT json_group_array(tag) FROM asset_tags WHERE asset_id = a.id) AS tags_json,
+     c.xmp_synced_at";
+
+fn build_culling_select_sql(theme_expr: &str, where_sql: &str, order_sql: &str, limit_clause: &str) -> String {
+    format!(
+        "SELECT {CULLING_SELECT_BASE} {theme_expr}, {CULLING_SELECT_TAIL}
+         FROM assets a
+         LEFT JOIN asset_culling c ON c.asset_id = a.id
+         LEFT JOIN asset_analysis an ON an.asset_id = a.id
+         WHERE {where_sql}
+         {order_sql}
+         {limit_clause}"
+    )
+}
+
 #[tauri::command]
 pub fn query_culling_assets(
     state: State<'_, AppState>,
@@ -849,23 +889,11 @@ pub fn query_culling_assets(
     );
     let limit_idx = list_binds.len() + 1;
     let offset_idx = list_binds.len() + 2;
-    let list_sql = format!(
-        "SELECT a.id, a.source_type, COALESCE(a.source_root, ''), COALESCE(a.rel_dir, ''),
-                a.external_id, a.filename, COALESCE(a.format_ext, ''), a.file_size,
-                COALESCE(a.taken_at, a.mtime), a.width, COALESCE(a.media_subtypes, 0),
-                a.height, a.is_cloud_only, a.content_id,
-                c.ai_rating, c.user_rating, c.photo_theme, c.pick_flag,
-                c.quality_score, c.subject_sharpness, c.global_sharpness,
-                c.highlight_clip_pct, c.culling_reasons, c.shadow_clip_pct,
-                COALESCE(an.has_face, 0), COALESCE(an.has_closed_eye, 0), COALESCE(an.has_smile, 0),
-                (SELECT json_group_array(tag) FROM asset_tags WHERE asset_id = a.id) AS tags_json,
-                c.xmp_synced_at
-         FROM assets a
-         LEFT JOIN asset_culling c ON c.asset_id = a.id
-         LEFT JOIN asset_analysis an ON an.asset_id = a.id
-         WHERE {where_list}
-         {order_sql}
-         LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
+    let list_sql = build_culling_select_sql(
+        "c.photo_theme",
+        &where_list,
+        order_sql,
+        &format!("LIMIT ?{limit_idx} OFFSET ?{offset_idx}"),
     );
 
     state.db.with_read_conn(|conn| {
@@ -923,6 +951,7 @@ pub fn update_asset_culling(
     pick_flag: Option<i32>,
     photo_theme: Option<String>,
 ) -> Result<usize, String> {
+    let _guard = state.begin_task()?;
     if asset_ids.is_empty() {
         return Ok(0);
     }
@@ -959,15 +988,29 @@ pub fn update_asset_culling(
 }
 
 #[tauri::command]
-pub fn export_culling_xmp(
+pub async fn export_culling_xmp(
     state: State<'_, AppState>,
+    request: XmpExportRequest,
+) -> Result<XmpExportResult, String> {
+    let guard = state.begin_task()?;
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        export_culling_xmp_sync(&db, request)
+    })
+    .await
+    .map_err(|e| format!("XMP 导出失败: {e}"))?
+}
+
+fn export_culling_xmp_sync(
+    db: &crate::db::Database,
     request: XmpExportRequest,
 ) -> Result<XmpExportResult, String> {
     let min_rating = request.min_rating.unwrap_or(1).clamp(0, 5);
     let include_rejects = request.include_rejects.unwrap_or(true);
     let include_subfolders = request.include_subfolders.unwrap_or(true);
 
-    let rows: Vec<(i64, String, String, i32, i32)> = state.db.with_read_conn(|conn| {
+    let rows: Vec<(i64, String, String, i32, i32)> = db.with_read_conn(|conn| {
         let mut conds = vec![
             "a.deleted_at IS NULL".to_string(),
             "a.media_type = 'image'".to_string(),
@@ -1033,7 +1076,7 @@ pub fn export_culling_xmp(
 
     if !exported_ids.is_empty() {
         let now = Utc::now().timestamp();
-        let _ = state.db.with_conn(|conn| {
+        let _ = db.with_conn(|conn| {
             let tx = conn.transaction()?;
             {
                 let mut stmt = tx.prepare_cached(
@@ -1056,8 +1099,22 @@ pub fn export_culling_xmp(
 }
 
 #[tauri::command]
-pub fn cleanup_culling_rejects(
+pub async fn cleanup_culling_rejects(
     state: State<'_, AppState>,
+    request: RejectCleanupRequest,
+) -> Result<RejectCleanupResult, String> {
+    let guard = state.begin_task()?;
+    let app_state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        cleanup_culling_rejects_sync(&app_state, request)
+    })
+    .await
+    .map_err(|e| format!("清理废片失败: {e}"))?
+}
+
+fn cleanup_culling_rejects_sync(
+    state: &AppState,
     request: RejectCleanupRequest,
 ) -> Result<RejectCleanupResult, String> {
     let include_subfolders = request.include_subfolders.unwrap_or(true);
@@ -1174,6 +1231,7 @@ pub fn cleanup_culling_rejects(
         state
             .db
             .mark_assets_deleted(&deleted_entries, "culling_rejects")?;
+        crate::commands::storage::schedule(state, true);
     }
 
     Ok(RejectCleanupResult {
@@ -1189,12 +1247,13 @@ pub fn list_persons(state: State<'_, AppState>) -> Result<Vec<PersonDto>, String
     state.db.with_read_conn(|conn| {
         let mut stmt = conn.prepare(
             "SELECT p.id, p.name, p.cover_asset_id, p.updated_at,
-                    COUNT(DISTINCT af.asset_id) AS photo_cnt,
-                    SUM(CASE WHEN COALESCE(c.user_rating, c.ai_rating, 0) >= 4 THEN 1 ELSE 0 END) AS star4_cnt
+                    COUNT(DISTINCT a.id) AS photo_cnt,
+                    COUNT(DISTINCT CASE WHEN a.id IS NOT NULL AND COALESCE(c.user_rating, c.ai_rating, 0) >= 4 THEN a.id END) AS star4_cnt
              FROM persons p
              LEFT JOIN asset_faces af ON af.person_id = p.id
              LEFT JOIN assets a ON a.id = af.asset_id AND a.deleted_at IS NULL
              LEFT JOIN asset_culling c ON c.asset_id = a.id
+             WHERE COALESCE(p.hidden, 0) = 0
              GROUP BY p.id
              ORDER BY photo_cnt DESC, p.updated_at DESC",
         )?;
@@ -1221,6 +1280,7 @@ pub fn rename_person(
     person_id: i64,
     name: String,
 ) -> Result<(), String> {
+    let _guard = state.begin_task()?;
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Err("人物名称不能为空".into());
@@ -1241,6 +1301,7 @@ pub fn merge_persons(
     source_person_id: i64,
     target_person_id: i64,
 ) -> Result<(), String> {
+    let _guard = state.begin_task()?;
     if source_person_id == target_person_id {
         return Ok(());
     }
@@ -1330,24 +1391,11 @@ pub fn get_portrait_overview(
 
         let limit_idx = binds.len() + 1;
         binds.push(Value::Integer(limit_i64));
-        let sql = format!(
-            "SELECT a.id, a.source_type, COALESCE(a.source_root, ''), COALESCE(a.rel_dir, ''),
-                    a.external_id, a.filename, COALESCE(a.format_ext, ''), a.file_size,
-                    COALESCE(a.taken_at, a.mtime), a.width, COALESCE(a.media_subtypes, 0),
-                    a.height, a.is_cloud_only, a.content_id,
-                    c.ai_rating, c.user_rating, COALESCE(c.photo_theme, 'portrait'), c.pick_flag,
-                    c.quality_score, c.subject_sharpness, c.global_sharpness,
-                    c.highlight_clip_pct, c.culling_reasons, c.shadow_clip_pct,
-                    COALESCE(an.has_face, 0), COALESCE(an.has_closed_eye, 0), COALESCE(an.has_smile, 0),
-                    (SELECT json_group_array(tag) FROM asset_tags WHERE asset_id = a.id) AS tags_json,
-                    c.xmp_synced_at
-             FROM assets a
-             LEFT JOIN asset_culling c ON c.asset_id = a.id
-             LEFT JOIN asset_analysis an ON an.asset_id = a.id
-             WHERE {}
-             ORDER BY COALESCE(c.user_rating, c.ai_rating, 0) DESC, COALESCE(a.taken_at, a.mtime) DESC, a.id DESC
-             LIMIT ?{limit_idx}",
-            conds.join(" AND ")
+        let sql = build_culling_select_sql(
+            "COALESCE(c.photo_theme, 'portrait')",
+            &conds.join(" AND "),
+            "ORDER BY COALESCE(c.user_rating, c.ai_rating, 0) DESC, COALESCE(a.taken_at, a.mtime) DESC, a.id DESC",
+            &format!("LIMIT ?{limit_idx}"),
         );
 
         let mut stmt = conn.prepare(&sql)?;

@@ -36,14 +36,23 @@ const groupedSources = computed<SourceGroup[]>(() => {
   return Array.from(map.values());
 });
 
+let folderLoadSeq = 0;
+
 async function loadFolders() {
+  const seq = ++folderLoadSeq;
   loading.value = true;
   try {
-    nodes.value = await fetchFolderNodes(roleFilter.value);
+    const result = await fetchFolderNodes(roleFilter.value);
+    if (seq !== folderLoadSeq) return;
+    nodes.value = result;
   } catch (err) {
-    library.showToast(`读取文件夹目录失败：${String(err)}`);
+    if (seq === folderLoadSeq) {
+      library.showToast(`读取文件夹目录失败：${String(err)}`);
+    }
   } finally {
-    loading.value = false;
+    if (seq === folderLoadSeq) {
+      loading.value = false;
+    }
   }
 }
 

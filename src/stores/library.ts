@@ -1,5 +1,5 @@
 import { defineStore } from "pinia";
-import { computed, ref } from "vue";
+import { computed, ref, shallowRef } from "vue";
 import {
   fetchAssetGroups,
   fetchAssetsPage,
@@ -89,13 +89,13 @@ export const useLibraryStore = defineStore("library", () => {
         } as Record<CategoryKey, MediaAssetDto[]>)
       : createDemoCategoryMap()
   );
-  const assetGroups = ref<AssetGroupDto[]>(
+  const assetGroups = shallowRef<AssetGroupDto[]>(
     inTauri ? [] : createDemoAssetGroups()
   );
-  const utilityAssets = ref<MediaAssetDto[]>(
+  const utilityAssets = shallowRef<MediaAssetDto[]>(
     inTauri ? [] : demoCategories.value.utility
   );
-  const galleryAssets = ref<MediaAssetDto[]>(
+  const galleryAssets = shallowRef<MediaAssetDto[]>(
     inTauri ? [] : demoCategories.value.all
   );
   const galleryTotalCount = ref<number>(
@@ -282,7 +282,7 @@ export const useLibraryStore = defineStore("library", () => {
         groupsError.value = true;
         return;
       }
-      current.push(...next);
+      assetGroups.value = [...current, ...next];
     } catch {
       if (current === assetGroups.value) groupsError.value = true;
     } finally {
@@ -334,7 +334,7 @@ export const useLibraryStore = defineStore("library", () => {
         largeVideoThresholdMb: settingsStore.settings.largeVideoThresholdMb
       });
       if (request !== galleryRequest) return;
-      if (append) galleryAssets.value.push(...page.items);
+      if (append) galleryAssets.value = [...galleryAssets.value, ...page.items];
       else galleryAssets.value = page.items;
       galleryTotalCount.value = page.items.length ? page.totalCount : galleryAssets.value.length;
     } catch {
@@ -664,15 +664,19 @@ export const useLibraryStore = defineStore("library", () => {
       if (options?.deferRefresh) {
         const idSet = new Set(assetIds);
         let newlyReviewed = 0;
+        let seenCount = 0;
         for (const item of galleryAssets.value) {
           if (idSet.has(item.id)) {
+            seenCount += 1;
             if (reviewed && !item.reviewed) newlyReviewed += 1;
             item.reviewed = reviewed;
             if (reviewed) item.keepCount = (item.keepCount ?? 0) + 1;
           }
         }
         if (reviewed) {
-          const delta = newlyReviewed > 0 ? newlyReviewed : assetIds.length;
+          // 仅对“本次确实由未审变为已审”或“不在当前页列表中且无法判定旧状态”的项扣减
+          const unseen = Math.max(0, assetIds.length - seenCount);
+          const delta = newlyReviewed + unseen;
           overview.value.unreviewedTotal = Math.max(
             0,
             overview.value.unreviewedTotal - delta

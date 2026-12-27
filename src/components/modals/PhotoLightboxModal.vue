@@ -237,7 +237,13 @@ watch(
 
 function onKeyDown(e: KeyboardEvent) {
   if (!lightbox.isOpen || e.isComposing) return;
-  if (working.value && e.key !== "Escape") return;
+  if (working.value) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    return;
+  }
   if (e.target instanceof Element && e.target.closest(".studio")) return;
   if (cleanup.savingReview || e.metaKey || e.ctrlKey || e.altKey) return;
   if (confirming.value) {
